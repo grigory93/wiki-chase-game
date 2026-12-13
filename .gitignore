@@ -1,0 +1,28 @@
+# Project agent skills (restorable via `npx skills install` from skills-lock.json)
+.agents/skills/
+
+# Python & uv
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+build/
+dist/
+*.egg-info/
+
+# Testing, linting & typechecking caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# OS & editor files
+.DS_Store
+.idea/
