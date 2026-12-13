@@ -5,7 +5,7 @@ Each spec-driven development iteration lives in its own folder:
 ```text
 docs/spec/
 └── NNN-short-name/
-    ├── spec.md    # What & why: goals, scope, behavior, acceptance criteria
+    ├── SPEC.md    # What & why: goals, scope, behavior, acceptance criteria
     ├── plan.md    # How: architecture, technical approach, risks
     └── tasks.md   # Ordered, verifiable implementation tasks
 ```
@@ -17,4 +17,4 @@ docs/spec/
 
 | # | Folder | Status |
 | :-- | :-- | :-- |
-| 001 | [001-v1-core-game](./001-v1-core-game/spec.md) | Spec drafted; plan & tasks pending |
+| 001 | [001-v1-core-game](./001-v1-core-game/SPEC.md) | V1 implemented, audited, and locally verified |
