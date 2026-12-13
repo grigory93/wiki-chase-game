@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Wiki Chase — Head-to-Head Wikipedia Racing</title>
+  <link rel="stylesheet" href="/static/css/styles.css" />
+</head>
+<body class="landing-body">
+  <header class="site-header">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">W</span>
+      <div>
+        <h1>Wiki Chase</h1>
+        <p class="brand-subtitle">Parallel 2-Team Wikipedia Racing</p>
+      </div>
+    </div>
+  </header>
+
+  <main class="landing-main">
+    <section class="intro-block">
+      <h2>Race from article to article using only blue links.</h2>
+      <p>
+        Two teams pick secret Wikipedia pages, flip a coin for Start and Target, and race side-by-side.
+        Watch your opponent's live prose and scroll movement while their titles, links, and images stay redacted.
+      </p>
+    </section>
+
+    <div class="landing-grid">
+      <section class="card" aria-labelledby="create-heading">
+        <h3 id="create-heading">Create a Match</h3>
+        <form id="create-room-form" class="stack-md">
+          <div class="field">
+            <label for="create-nickname">Your Nickname</label>
+            <input
+              id="create-nickname"
+              name="nickname"
+              type="text"
+              maxlength="32"
+              required
+              autocomplete="off"
+              placeholder="e.g. Alice"
+            />
+          </div>
+
+          <fieldset class="field radio-fieldset">
+            <legend>Game Mode</legend>
+            <label class="radio-option">
+              <input type="radio" name="mode" value="two_team" checked />
+              <span>
+                <strong>2-Team Race</strong>
+                <small>Split players into Team A &amp; Team B on parallel split screens</small>
+              </span>
+            </label>
+            <label class="radio-option">
+              <input type="radio" name="mode" value="solo" />
+              <span>
+                <strong>Solo Time-Trial</strong>
+                <small>Race the clock on your own with full dead-end trace history</small>
+              </span>
+            </label>
+          </fieldset>
+
+          <div class="field">
+            <label for="time-limit">Match Time Limit</label>
+            <select id="time-limit" name="time_limit">
+              <option value="" selected>Unlimited (per-team elapsed timers)</option>
+              <option value="300">5 minutes</option>
+              <option value="600">10 minutes</option>
+              <option value="900">15 minutes</option>
+            </select>
+          </div>
+
+          <button type="submit" class="btn btn-primary" id="create-btn">Create Room</button>
+          <p class="form-error" id="create-error" role="alert" hidden></p>
+        </form>
+      </section>
+
+      <section class="card" aria-labelledby="join-heading">
+        <h3 id="join-heading">Join an Existing Room</h3>
+        <form id="join-room-form" class="stack-md">
+          <div class="field">
+            <label for="join-code">Room Code</label>
+            <input
+              id="join-code"
+              name="room_code"
+              type="text"
+              maxlength="12"
+              required
+              autocomplete="off"
+              placeholder="e.g. WIKI42"
+            />
+          </div>
+
+          <div class="field">
+            <label for="join-nickname">Your Nickname</label>
+            <input
+              id="join-nickname"
+              name="nickname"
+              type="text"
+              maxlength="32"
+              required
+              autocomplete="off"
+              placeholder="e.g. Bob"
+            />
+          </div>
+
+          <button type="submit" class="btn btn-secondary">Join Room</button>
+          <p class="form-error" id="join-error" role="alert" hidden></p>
+        </form>
+
+        <div class="tip-box">
+          <strong>Local 2-Window Tip:</strong> Open two windows of this browser — each window keeps an
+          independent player session automatically.
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="attribution-footer">
+    <p>
+      Article content is retrieved live from
+      <a href="https://en.wikipedia.org/" target="_blank" rel="noopener noreferrer">Wikipedia</a>
+      and licensed under
+      <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener noreferrer">
+        CC BY-SA 4.0
+      </a>
+      by Wikipedia contributors.
+    </p>
+  </footer>
+
+  <script type="module" src="/static/js/landing.js"></script>
+</body>
+</html>

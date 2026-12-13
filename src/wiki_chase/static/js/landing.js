@@ -1,0 +1,88 @@
+/**
+ * Landing page controller: create or join a Wiki Chase room.
+ * Stores per-tab nickname in sessionStorage so two windows in the same browser
+ * operate as independent players without session collision.
+ */
+
+import { getOrCreateTabToken } from "./session.js";
+
+const createForm = document.getElementById("create-room-form");
+const createBtn = document.getElementById("create-btn");
+const createError = document.getElementById("create-error");
+
+const joinForm = document.getElementById("join-room-form");
+const joinError = document.getElementById("join-error");
+
+function showError(el, message) {
+  el.textContent = message;
+  el.hidden = false;
+}
+
+function hideError(el) {
+  el.textContent = "";
+  el.hidden = true;
+}
+
+createForm?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  hideError(createError);
+
+  const nickname = document.getElementById("create-nickname").value.trim();
+  const mode = createForm.querySelector('input[name="mode"]:checked')?.value || "two_team";
+  const rawLimit = document.getElementById("time-limit").value;
+  const timeLimitSeconds = rawLimit ? Number.parseInt(rawLimit, 10) : null;
+
+  if (!nickname) {
+    showError(createError, "Please enter a nickname.");
+    return;
+  }
+
+  createBtn.disabled = true;
+  createBtn.textContent = "Creating…";
+
+  try {
+    const resp = await fetch("/api/rooms", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode, time_limit_seconds: timeLimitSeconds }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      showError(createError, data?.error?.message || "Failed to create room.");
+      return;
+    }
+    getOrCreateTabToken();
+    sessionStorage.setItem(`wiki_chase_nick_${data.room_code}`, nickname);
+    window.location.href = data.join_url;
+  } catch {
+    showError(createError, "Network error while creating room.");
+  } finally {
+    createBtn.disabled = false;
+    createBtn.textContent = "Create Room";
+  }
+});
+
+joinForm?.addEventListener("submit", (event) => {
+  event.preventDefault();
+  hideError(joinError);
+
+  const code = document
+    .getElementById("join-code")
+    .value.trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "");
+  const nickname = document.getElementById("join-nickname").value.trim();
+
+  if (!code) {
+    showError(joinError, "Please enter a valid room code.");
+    return;
+  }
+  if (!nickname) {
+    showError(joinError, "Please enter a nickname.");
+    return;
+  }
+
+  getOrCreateTabToken();
+  sessionStorage.setItem(`wiki_chase_nick_${code}`, nickname);
+  window.location.href = `/room/${encodeURIComponent(code)}`;
+});
