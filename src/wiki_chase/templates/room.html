@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Wiki Chase — Room {{ room_code }}</title>
+  <link rel="stylesheet" href="/static/css/styles.css" />
+</head>
+<body class="room-body" data-room-code="{{ room_code }}">
+  <!-- Join Gate (shown if player opened a direct room link without nickname) -->
+  <section id="view-join" class="centered-stage" hidden>
+    <div class="card card-narrow">
+      <div class="stage-kicker">Room <code>{{ room_code }}</code></div>
+      <h2>Join Wiki Chase</h2>
+      <form id="room-join-form" class="stack-md">
+        <div class="field">
+          <label for="direct-nickname">Your Nickname</label>
+          <input id="direct-nickname" type="text" maxlength="32" required autocomplete="off" placeholder="Enter nickname" />
+        </div>
+        <button type="submit" class="btn btn-primary">Enter Lobby</button>
+        <p class="form-error" id="room-join-error" role="alert" hidden></p>
+      </form>
+    </div>
+  </section>
+
+  <!-- Lobby & Team Assignment -->
+  <section id="view-lobby" class="centered-stage" hidden>
+    <div class="card card-wide stack-lg">
+      <div class="lobby-header">
+        <div>
+          <div class="stage-kicker" id="lobby-phase-label">Lobby</div>
+          <h2>Room <code id="lobby-room-code">{{ room_code }}</code></h2>
+        </div>
+        <div class="lobby-share">
+          <button type="button" class="btn btn-secondary" id="copy-link-btn">Copy Invite Link</button>
+          <span class="copy-feedback" id="copy-feedback" role="status" aria-live="polite"></span>
+        </div>
+      </div>
+
+      <div id="lobby-roster-section">
+        <h3>Joined Players (<span id="lobby-player-count">0</span>)</h3>
+        <ul id="lobby-player-list" class="player-chips"></ul>
+        <p class="helper-text" id="lobby-hint">Waiting for at least 2 players before the host assigns teams.</p>
+      </div>
+
+      <div id="team-assignment-section" class="team-columns" hidden>
+        <div class="team-card team-a-accent">
+          <h3>Team A</h3>
+          <ul id="assign-team-a" class="player-list"></ul>
+        </div>
+        <div class="team-card team-b-accent">
+          <h3>Team B</h3>
+          <ul id="assign-team-b" class="player-list"></ul>
+        </div>
+      </div>
+
+      <div class="action-row" id="lobby-host-controls" hidden>
+        <button type="button" class="btn btn-primary" id="btn-assign-teams">Assign Teams Randomly</button>
+        <button type="button" class="btn btn-secondary" id="btn-reshuffle-teams" hidden>Reshuffle Teams</button>
+        <button type="button" class="btn btn-primary" id="btn-confirm-teams" hidden>Confirm Teams &amp; Pick Pages</button>
+      </div>
+      <p class="helper-text" id="lobby-waiting-host" hidden>Waiting for the host to start team assignment…</p>
+    </div>
+  </section>
+
+  <!-- Secret Page Pick -->
+  <section id="view-pick" class="centered-stage" hidden>
+    <div class="card card-wide stack-lg">
+      <div class="lobby-header">
+        <div>
+          <div class="stage-kicker" id="pick-kicker">Secret Page Selection</div>
+          <h2 id="pick-heading">Choose Your Wikipedia Article</h2>
+        </div>
+        <div class="pick-status-pills" id="pick-status-pills"></div>
+      </div>
+
+      <p class="helper-text" id="pick-explanation">
+        Each team secretly picks one English Wikipedia article. Once both lock in, a 50/50 coin flip decides
+        which becomes the Starting Page and which becomes the Target Page.
+      </p>
+
+      <!-- Two-team picker -->
+      <div id="two-team-picker" class="stack-md">
+        <div class="search-row">
+          <div class="autocomplete-wrap">
+            <label for="pick-search-input" class="sr-only">Search English Wikipedia articles</label>
+            <input
+              id="pick-search-input"
+              type="search"
+              autocomplete="off"
+              placeholder="Search or paste an English Wikipedia title or URL (e.g. Ancient Rome)…"
+            />
+            <ul id="pick-suggestions" class="suggestions-list" role="listbox" hidden></ul>
+          </div>
+          <button type="button" class="btn btn-secondary" id="btn-random-pick">Random Article</button>
+          <button type="button" class="btn btn-primary" id="btn-lock-pick">Lock In Pick</button>
+        </div>
+        <p class="helper-text" id="pick-viewer-note" hidden>
+          Only your team's active Driver can lock in the article pick.
+        </p>
+        <p class="locked-banner" id="pick-locked-banner" hidden></p>
+      </div>
+
+      <!-- Solo picker -->
+      <div id="solo-picker" class="stack-md" hidden>
+        <div class="solo-pick-grid">
+          <div class="field">
+            <label for="solo-start-input">Starting Article</label>
+            <div class="search-row">
+              <div class="autocomplete-wrap">
+                <input id="solo-start-input" type="search" autocomplete="off" placeholder="Search or paste Start title/URL…" />
+                <ul id="solo-start-suggestions" class="suggestions-list" role="listbox" hidden></ul>
+              </div>
+              <button type="button" class="btn btn-secondary" id="btn-solo-random-start">Random</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="solo-target-input">Target Article</label>
+            <div class="search-row">
+              <div class="autocomplete-wrap">
+                <input id="solo-target-input" type="search" autocomplete="off" placeholder="Search or paste Target title/URL…" />
+                <ul id="solo-target-suggestions" class="suggestions-list" role="listbox" hidden></ul>
+              </div>
+              <button type="button" class="btn btn-secondary" id="btn-solo-random-target">Random</button>
+            </div>
+          </div>
+        </div>
+        <button type="button" class="btn btn-primary" id="btn-solo-start">Start Solo Time-Trial</button>
+      </div>
+
+      <p class="form-error" id="pick-error" role="alert" hidden></p>
+    </div>
+  </section>
+
+  <!-- Countdown Overlay -->
+  <section id="view-countdown" class="centered-stage" hidden>
+    <div class="card card-narrow countdown-card">
+      <div class="stage-kicker">Coin Flip Result</div>
+      <div class="route-reveal">
+        <div class="route-stop">
+          <span class="route-label">Start</span>
+          <strong id="countdown-start">—</strong>
+        </div>
+        <span class="route-arrow" aria-hidden="true">→</span>
+        <div class="route-stop">
+          <span class="route-label">Target</span>
+          <strong id="countdown-target">—</strong>
+        </div>
+      </div>
+      <div class="countdown-number" id="countdown-number" aria-live="assertive">3</div>
+      <p class="helper-text">Get ready — only blue internal article links count.</p>
+    </div>
+  </section>
+
+  <!-- Active Split-Screen Race Workspace -->
+  <section id="view-race" class="race-shell" hidden>
+    <header class="race-hud">
+      <div class="hud-route">
+        <span class="hud-pill hud-start"><small>Start</small> <strong id="hud-start-title">—</strong></span>
+        <span class="hud-arrow" aria-hidden="true">→</span>
+        <span class="hud-pill hud-target"><small>Target</small> <strong id="hud-target-title">—</strong></span>
+      </div>
+
+      <div class="hud-metrics">
+        <div class="team-stat team-a-stat" id="hud-team-a">
+          <span class="team-badge team-a-bg" id="hud-team-a-name">Team A</span>
+          <span class="stat-timer" id="timer-a">00:00</span>
+          <span class="stat-pill" id="stats-a">0 hops · 0 moves · 0 back</span>
+        </div>
+        <div class="team-stat team-b-stat" id="hud-team-b">
+          <span class="team-badge team-b-bg" id="hud-team-b-name">Team B</span>
+          <span class="stat-timer" id="timer-b">00:00</span>
+          <span class="stat-pill" id="stats-b">0 hops · 0 moves · 0 back</span>
+        </div>
+        <div class="hud-controls">
+          <span class="time-cap-badge" id="hud-time-cap" hidden></span>
+          <button type="button" class="btn btn-sm btn-secondary" id="btn-toggle-minimap" aria-expanded="true">
+            Hide Trace Map
+          </button>
+          <div id="driver-handoff-wrap" class="handoff-wrap" hidden>
+            <label for="handoff-select" class="sr-only">Hand off Driver control</label>
+            <select id="handoff-select"></select>
+            <button type="button" class="btn btn-sm btn-secondary" id="btn-handoff">Pass Driver</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Winner Banner (WINNER_DECLARED / FINISHED_CONTINUE) -->
+    <div id="winner-banner" class="winner-banner" role="status" aria-live="polite" hidden>
+      <div class="winner-banner-text" id="winner-banner-text"></div>
+      <div class="winner-banner-actions" id="runner-up-actions" hidden>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-keep-playing">Keep Playing to Finish</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-go-reveal">End &amp; View Full Reveal</button>
+      </div>
+      <div class="winner-banner-actions" id="continuing-actions" hidden>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-stop-and-reveal">Stop &amp; View Full Reveal</button>
+      </div>
+    </div>
+
+    <!-- Collapsible Live Dual-Trace Minimap -->
+    <section id="minimap-panel" class="minimap-panel" aria-label="Live branching trace minimap">
+      <div class="minimap-grid" id="minimap-grid">
+        <div class="minimap-box">
+          <div class="minimap-title" id="minimap-own-label">Your Team Trace</div>
+          <div class="minimap-svg-host" id="minimap-own"></div>
+        </div>
+        <div class="minimap-box" id="minimap-opp-box">
+          <div class="minimap-title" id="minimap-opp-label">Opponent Trace (Titles Hidden)</div>
+          <div class="minimap-svg-host" id="minimap-opp"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Drama Alert Floating Region -->
+    <div id="drama-toast-stack" class="drama-toast-stack" aria-live="polite" aria-atomic="false"></div>
+
+    <!-- Split-Screen Panes -->
+    <div class="split-panes" id="split-panes">
+      <!-- Left Pane: Own Interactive Team View -->
+      <article class="wiki-pane own-pane" aria-label="Your team Wikipedia view">
+        <div class="pane-toolbar">
+          <div class="toolbar-left">
+            <button type="button" class="btn btn-sm btn-secondary" id="btn-back" disabled>← Back</button>
+            <span class="role-badge" id="own-role-badge">Driver</span>
+          </div>
+          <a id="own-source-link" class="source-link" href="https://en.wikipedia.org/" target="_blank" rel="noopener noreferrer">
+            View on Wikipedia ↗
+          </a>
+        </div>
+        <nav class="breadcrumb-bar" id="own-breadcrumb" aria-label="Active path breadcrumb (click an ancestor to roll back)"></nav>
+        <div class="pane-error" id="own-pane-error" role="alert" hidden></div>
+        <div class="pane-scroll" id="own-scroll">
+          <h1 class="article-title" id="own-article-title">Loading…</h1>
+          <div class="wiki-content" id="own-article-body"></div>
+        </div>
+      </article>
+
+      <!-- Right Pane: Opponent Server-Redacted Live View -->
+      <article class="wiki-pane opp-pane" id="opp-pane" aria-label="Opponent live obfuscated view">
+        <div class="pane-toolbar">
+          <div class="toolbar-left">
+            <span class="opp-label" id="opp-pane-label">Opponent Live View</span>
+            <span class="opp-pulse-pill" id="opp-activity-pill">Watching live</span>
+          </div>
+          <span class="redacted-badge">Titles, links &amp; images redacted</span>
+        </div>
+        <div class="pane-scroll opp-scroll" id="opp-scroll">
+          <h1 class="article-title redacted-title" id="opp-article-title" aria-label="Redacted opponent article title">
+            <span class="redacted-block">████████████</span>
+          </h1>
+          <div class="wiki-content opp-content" id="opp-article-body"></div>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <!-- Post-Game Unblurred Reveal & Awards -->
+  <section id="view-reveal" class="reveal-stage" hidden>
+    <div class="reveal-container stack-lg">
+      <header class="reveal-header card">
+        <div>
+          <div class="stage-kicker">Match Complete — Full Unblurred Reveal</div>
+          <h2 id="reveal-headline">Results</h2>
+          <p class="helper-text" id="reveal-route-summary"></p>
+        </div>
+        <div class="action-row">
+          <button type="button" class="btn btn-primary" id="btn-play-again" hidden>Play Again</button>
+          <a href="/" class="btn btn-secondary">New Room</a>
+        </div>
+      </header>
+
+      <section id="reveal-awards" class="awards-grid" aria-label="Match awards"></section>
+
+      <section class="reveal-trees-grid" id="reveal-trees-grid" aria-label="Side-by-side unblurred trace trees"></section>
+    </div>
+  </section>
+
+  <!-- Match Ended (Host Disconnected) -->
+  <section id="view-ended" class="centered-stage" hidden>
+    <div class="card card-narrow stack-md">
+      <div class="stage-kicker">Match Ended</div>
+      <h2>Game Over</h2>
+      <p id="ended-reason">The host disconnected and the room was closed.</p>
+      <a href="/" class="btn btn-primary">Return Home</a>
+    </div>
+  </section>
+
+  <!-- Persistent Error Banner & Reconnect Status -->
+  <div id="global-status-bar" class="status-bar" role="status" aria-live="polite" hidden></div>
+
+  <footer class="attribution-footer">
+    <p>
+      Wikipedia article content ©
+      <a href="https://en.wikipedia.org/" target="_blank" rel="noopener noreferrer">Wikipedia contributors</a>,
+      available under
+      <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener noreferrer">CC BY-SA 4.0</a>.
+    </p>
+  </footer>
+
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>

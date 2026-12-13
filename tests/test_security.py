@@ -1,0 +1,194 @@
+"""Security and hardening tests: headers, forged navigation rejection, and zero-leak checks."""
+
+from __future__ import annotations
+
+import json
+
+from fastapi.testclient import TestClient
+
+from tests.fakes import FakeWikiClient
+from wiki_chase.config import Settings
+from wiki_chase.main import create_app
+
+
+def _make_client() -> TestClient:
+    settings = Settings(countdown_seconds=0, min_outgoing_links=1, min_incoming_links=1)
+    app = create_app(settings=settings, wiki_client=FakeWikiClient())
+    return TestClient(app)
+
+
+def test_security_headers_present_on_http_responses() -> None:
+    with _make_client() as client:
+        resp = client.get("/")
+        assert resp.status_code == 200
+        assert "default-src 'self'" in resp.headers.get("content-security-policy", "")
+        assert "frame-ancestors 'none'" in resp.headers.get("content-security-policy", "")
+        assert resp.headers.get("x-content-type-options") == "nosniff"
+        assert resp.headers.get("x-frame-options") == "DENY"
+        assert resp.headers.get("referrer-policy") == "no-referrer"
+
+
+def test_no_spectator_role_and_forged_target_is_ignored() -> None:
+    with _make_client() as client:
+        code = client.post("/api/rooms", json={"mode": "two_team"}).json()["room_code"]
+
+        with (
+            client.websocket_connect(f"/ws/{code}") as ws1,
+            client.websocket_connect(f"/ws/{code}") as ws2,
+        ):
+            # Even if a client sends extra role="spectator", it is treated as a normal player
+            ws1.send_json(
+                {
+                    "type": "join",
+                    "nickname": "Alice",
+                    "client_token": "t-1",
+                    "role": "spectator",
+                }
+            )
+            state1 = ws1.receive_json()
+            assert state1["type"] == "room_state"
+            # Client tokens must never be exposed in room_state
+            assert "t-1" not in json.dumps(state1)
+
+            ws2.send_json({"type": "join", "nickname": "Bob", "client_token": "t-2"})
+            ws1.receive_json()
+            ws2.receive_json()
+
+            ws1.send_json({"type": "host_assign_teams"})
+            ws1.receive_json()
+            ws2.receive_json()
+
+            ws1.send_json({"type": "host_confirm_teams"})
+            ws1.receive_json()
+            ws2.receive_json()
+
+            ws1.send_json({"type": "pick_page", "title": "Roger Federer"})
+            ws1.receive_json()
+            ws2.receive_json()
+
+            ws2.send_json({"type": "pick_page", "title": "Banana"})
+            # Wait for own_article on ws1
+            own1 = None
+            for _ in range(20):
+                msg = ws1.receive_json()
+                if msg["type"] == "own_article":
+                    own1 = msg
+                    break
+            assert own1 is not None
+
+            # Tampered client tries to teleport directly to "Banana" with invalid link_id
+            ws1.send_json(
+                {
+                    "type": "navigate",
+                    "expected_node_id": own1["node_id"],
+                    "link_id": "FORGED_LINK",
+                    "target_title": "Banana",
+                }
+            )
+            err = None
+            for _ in range(10):
+                msg = ws1.receive_json()
+                if msg["type"] == "error":
+                    err = msg
+                    break
+            assert err is not None
+            assert err["code"] == "INVALID_LINK"
+
+
+def test_structured_error_responses_do_not_leak_internals() -> None:
+    with _make_client() as client:
+        bad = client.post("/api/rooms", json={"mode": "invalid_mode"})
+        assert bad.status_code == 422
+        body = bad.json()
+        assert "error" in body
+        assert body["error"]["code"] == "VALIDATION_ERROR"
+        assert "Traceback" not in json.dumps(body)
+
+
+def test_duplicate_join_rejected_and_non_host_play_again_does_not_cancel_countdown() -> None:
+    settings = Settings(countdown_seconds=1, min_outgoing_links=1, min_incoming_links=1)
+    app = create_app(settings=settings, wiki_client=FakeWikiClient())
+    with TestClient(app) as client:
+        code = client.post("/api/rooms", json={"mode": "two_team"}).json()["room_code"]
+        with (
+            client.websocket_connect(f"/ws/{code}") as ws1,
+            client.websocket_connect(f"/ws/{code}") as ws2,
+        ):
+            ws1.send_json({"type": "join", "nickname": "Alice", "client_token": "t-1"})
+            ws1.receive_json()
+
+            # Duplicate join on same WS must be rejected
+            ws1.send_json({"type": "join", "nickname": "Impostor", "client_token": "t-99"})
+            dup_err = ws1.receive_json()
+            assert dup_err["type"] == "error"
+            assert dup_err["code"] == "ALREADY_JOINED"
+
+            ws2.send_json({"type": "join", "nickname": "Bob", "client_token": "t-2"})
+            ws1.receive_json()
+            ws2.receive_json()
+
+            ws1.send_json({"type": "host_assign_teams"})
+            ws1.receive_json()
+            ws2.receive_json()
+            ws1.send_json({"type": "host_confirm_teams"})
+            ws1.receive_json()
+            ws2.receive_json()
+
+            ws1.send_json({"type": "pick_page", "title": "Roger Federer"})
+            ws1.receive_json()
+            ws2.receive_json()
+            ws2.send_json({"type": "pick_page", "title": "Banana"})
+            ws1.receive_json()
+            ws2.receive_json()
+
+            # Non-host sends host_play_again during COUNTDOWN -> rejected, countdown still completes
+            ws2.send_json({"type": "host_play_again"})
+            err = ws2.receive_json()
+            assert err["type"] == "error"
+            assert err["code"] == "NOT_HOST"
+
+            # Race still transitions cleanly to RACING after 1s countdown
+            got_racing = False
+            for _ in range(10):
+                msg = ws1.receive_json()
+                if msg.get("type") == "room_state" and msg.get("phase") == "RACING":
+                    got_racing = True
+                    break
+            assert got_racing is True
+
+
+def test_ws_origin_check_rate_limiting_room_xss_and_session_storage_only() -> None:
+    from pathlib import Path
+
+    with _make_client() as client:
+        # Room code XSS sanitization
+        xss_page = client.get("/room/%3Cimg%20onerror=alert(1)%3E")
+        assert xss_page.status_code == 200
+        assert "<img" not in xss_page.text
+        assert "onerror=" not in xss_page.text
+
+        # WebSocket Origin mismatch rejected with 1008
+        code = client.post("/api/rooms", json={"mode": "two_team"}).json()["room_code"]
+        import pytest
+        from starlette.websockets import WebSocketDisconnect
+
+        with pytest.raises(WebSocketDisconnect) as exc_info:
+            with client.websocket_connect(
+                f"/ws/{code}",
+                headers={"origin": "https://evil.example"},
+            ) as bad_ws:
+                bad_ws.receive_json()
+        assert exc_info.value.code == 1008
+
+        # Rate limit on POST /api/rooms (30/min -> 31st returns 429)
+        for _ in range(29):
+            assert client.post("/api/rooms", json={"mode": "two_team"}).status_code == 201
+        limited = client.post("/api/rooms", json={"mode": "two_team"})
+        assert limited.status_code == 429
+        assert limited.json()["error"]["code"] == "RATE_LIMITED"
+
+    # Frontend uses sessionStorage only (never localStorage) for two-window local independence
+    js_dir = Path(__file__).resolve().parent.parent / "src" / "wiki_chase" / "static" / "js"
+    for js_file in js_dir.glob("*.js"):
+        content = js_file.read_text(encoding="utf-8")
+        assert "localStorage" not in content, f"Forbidden localStorage in {js_file.name}"

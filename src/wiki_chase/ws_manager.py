@@ -1,0 +1,420 @@
+"""Per-room WebSocket connection manager with strict recipient-scoped projection."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+import time
+from typing import Any
+
+from fastapi import WebSocket
+
+from wiki_chase.models import ArticleData, DramaAlert, GameMode, Player, RoomPhase, TeamId
+from wiki_chase.room_manager import Room, RoomError, RoomManager
+from wiki_chase.wiki_sanitizer import build_source_url
+
+logger = logging.getLogger(__name__)
+
+# Close code sent to a socket replaced by a newer connection with the same session token
+# (e.g. a duplicated browser tab). Clients must not auto-reconnect on this code.
+SUPERSEDED_CLOSE_CODE = 4001
+
+_SCROLL_ALLOWED_PHASES = frozenset(
+    {RoomPhase.RACING, RoomPhase.WINNER_DECLARED, RoomPhase.FINISHED_CONTINUE}
+)
+
+
+def _serialize_nodes(
+    room: Room,
+    team_id: TeamId,
+    include_titles: bool,
+) -> list[dict[str, Any]]:
+    team = room.teams[team_id]
+    serialized: list[dict[str, Any]] = []
+    for node in team.nodes.values():
+        entry: dict[str, Any] = {
+            "node_id": node.node_id,
+            "parent_id": node.parent_id,
+            "depth": node.depth,
+            "status": node.status.value,
+            "entered_at_ms": node.entered_at_ms,
+            "left_at_ms": node.left_at_ms,
+        }
+        if include_titles:
+            entry["canonical_title"] = node.canonical_title
+            entry["display_title"] = node.display_title
+            entry["source_url"] = build_source_url(node.canonical_title)
+        else:
+            entry["canonical_title"] = None
+            entry["display_title"] = None
+            entry["source_url"] = None
+        serialized.append(entry)
+    return serialized
+
+
+def project_room_state(room: Room, viewer: Player, manager: RoomManager) -> dict[str, Any]:
+    """Build a recipient-scoped room_state payload with zero leakage of opponent secrets."""
+    is_reveal = room.phase == RoomPhase.REVEAL
+    show_start_target = room.phase not in {
+        RoomPhase.LOBBY,
+        RoomPhase.TEAM_ASSIGNMENT,
+        RoomPhase.PAGE_PICK,
+    }
+
+    players_payload = [
+        {
+            "player_id": p.player_id,
+            "nickname": p.nickname,
+            "is_host": p.is_host,
+            "team_id": p.team_id.value if p.team_id else None,
+            "connected": p.connected,
+        }
+        for p in sorted(room.players.values(), key=lambda x: x.join_order)
+    ]
+
+    teams_payload: dict[str, Any] = {}
+    for team_id, team in room.teams.items():
+        is_own = viewer.team_id == team_id
+        include_titles = is_own or is_reveal
+        teams_payload[team_id.value] = {
+            "team_id": team_id.value,
+            "name": team.name,
+            "driver_player_id": team.driver_player_id,
+            "has_picked": team.picked_title is not None,
+            "picked_display_title": team.picked_display_title if include_titles else None,
+            "current_node_id": team.current_node_id,
+            "active_hops": team.active_hops,
+            "total_moves": team.total_moves,
+            "rollback_count": team.rollback_count,
+            "dead_end_count": team.dead_end_count,
+            "finished_at_ms": team.finished_at_ms,
+            "nodes": _serialize_nodes(room, team_id, include_titles=include_titles),
+        }
+
+    awards_payload = (
+        [a.model_dump(mode="json") for a in manager.get_awards(room.room_code)] if is_reveal else []
+    )
+
+    return {
+        "type": "room_state",
+        "room_code": room.room_code,
+        "mode": room.mode.value,
+        "phase": room.phase.value,
+        "time_limit_seconds": room.time_limit_seconds,
+        "start_title": room.start_title if show_start_target else None,
+        "target_title": room.target_title if show_start_target else None,
+        "winner_team_id": room.winner_team_id.value if room.winner_team_id else None,
+        "race_started_epoch_ms": room.race_started_epoch_ms,
+        "elapsed_ms": room.elapsed_ms(),
+        "countdown_remaining_ms": room.countdown_remaining_ms(),
+        "end_reason": room.end_reason,
+        "self": {
+            "player_id": viewer.player_id,
+            "nickname": viewer.nickname,
+            "is_host": viewer.is_host,
+            "team_id": viewer.team_id.value if viewer.team_id else None,
+            "is_driver": (
+                viewer.team_id is not None
+                and room.teams[viewer.team_id].driver_player_id == viewer.player_id
+            ),
+        },
+        "players": players_payload,
+        "teams": teams_payload,
+        "awards": awards_payload,
+    }
+
+
+def _own_article_payload(room: Room, team_id: TeamId, article: ArticleData) -> dict[str, Any]:
+    team = room.teams[team_id]
+    active_path = [
+        {
+            "node_id": n.node_id,
+            "display_title": n.display_title,
+            "depth": n.depth,
+        }
+        for n in team.active_path()
+    ]
+    return {
+        "type": "own_article",
+        "node_id": team.current_node_id,
+        "canonical_title": article.canonical_title,
+        "display_title": article.display_title,
+        "source_url": article.source_url,
+        "html": article.own_html,
+        "active_path": active_path,
+    }
+
+
+def _opponent_article_payload(
+    room: Room,
+    source_team_id: TeamId,
+    article: ArticleData,
+) -> dict[str, Any]:
+    team = room.teams[source_team_id]
+    return {
+        "type": "opponent_article",
+        "team_id": source_team_id.value,
+        "node_id": team.current_node_id,
+        "redacted_title_chars": max(4, min(28, len(article.display_title))),
+        "html": article.opponent_html,
+        "active_hops": team.active_hops,
+        "total_moves": team.total_moves,
+        "rollback_count": team.rollback_count,
+    }
+
+
+class RoomConnectionManager:
+    """Tracks WebSocket connections per room and handles projected fan-out and timers.
+
+    Source: https://fastapi.tiangolo.com/advanced/websockets/
+    """
+
+    def __init__(self, room_manager: RoomManager) -> None:
+        self._rooms = room_manager
+        self._connections: dict[str, dict[str, WebSocket]] = {}
+        self._tasks: dict[str, list[asyncio.Task[None]]] = {}
+        self._last_scroll_at: dict[str, float] = {}
+
+    async def register(self, room_code: str, player_id: str, websocket: WebSocket) -> None:
+        code = room_code.upper()
+        room_conns = self._connections.setdefault(code, {})
+        # Remove any stray binding of this websocket to another player_id
+        for pid, existing_ws in list(room_conns.items()):
+            if existing_ws is websocket and pid != player_id:
+                room_conns.pop(pid, None)
+        # Close any superseded socket for a reconnecting player (no-reconnect close code)
+        prior = room_conns.get(player_id)
+        if prior is not None and prior is not websocket:
+            try:
+                await prior.close(code=SUPERSEDED_CLOSE_CODE)
+            except Exception:  # noqa: BLE001
+                logger.debug("Ignored error closing superseded WebSocket for %s", player_id)
+        room_conns[player_id] = websocket
+
+    def unregister(self, room_code: str, player_id: str, websocket: WebSocket) -> bool:
+        code = room_code.upper()
+        room_conns = self._connections.get(code)
+        self._last_scroll_at.pop(player_id, None)
+        if not room_conns:
+            return False
+        if room_conns.get(player_id) is websocket:
+            room_conns.pop(player_id, None)
+            if not room_conns:
+                self._connections.pop(code, None)
+            return True
+        return False
+
+    def cancel_room_tasks(self, room_code: str) -> None:
+        code = room_code.upper()
+        current = asyncio.current_task()
+        for task in self._tasks.pop(code, []):
+            # A room task (e.g. the time-limit watcher) may itself trigger the REVEAL
+            # broadcast that cancels room tasks; never cancel the task doing the work.
+            if task is not current and not task.done():
+                task.cancel()
+
+    async def cancel_all_tasks(self) -> None:
+        for code in list(self._tasks.keys()):
+            self.cancel_room_tasks(code)
+
+    async def _safe_send(self, websocket: WebSocket, payload: dict[str, Any]) -> None:
+        try:
+            await websocket.send_json(payload)
+        except Exception:  # noqa: BLE001
+            logger.debug("Failed to deliver WebSocket frame; client likely disconnected.")
+
+    async def send_error(self, websocket: WebSocket, code: str, message: str) -> None:
+        await self._safe_send(websocket, {"type": "error", "code": code, "message": message})
+
+    async def broadcast_room_state(
+        self,
+        room: Room,
+        exclude_player_id: str | None = None,
+    ) -> None:
+        if room.phase == RoomPhase.REVEAL:
+            self.cancel_room_tasks(room.room_code)
+        room_conns = dict(self._connections.get(room.room_code, {}))
+        for player_id, ws in room_conns.items():
+            if exclude_player_id is not None and player_id == exclude_player_id:
+                continue
+            player = room.players.get(player_id)
+            if player is not None:
+                await self._safe_send(ws, project_room_state(room, player, self._rooms))
+
+    async def send_resync_to_player(self, room: Room, player: Player) -> None:
+        ws = self._connections.get(room.room_code, {}).get(player.player_id)
+        if ws is None:
+            return
+        await self._safe_send(ws, project_room_state(room, player, self._rooms))
+
+        if (
+            room.phase
+            in {
+                RoomPhase.RACING,
+                RoomPhase.WINNER_DECLARED,
+                RoomPhase.FINISHED_CONTINUE,
+            }
+            and player.team_id is not None
+        ):
+            own_team = room.teams[player.team_id]
+            if own_team.current_node_id and own_team.current_node_id in room.node_articles:
+                own_art = room.node_articles[own_team.current_node_id]
+                await self._safe_send(ws, _own_article_payload(room, player.team_id, own_art))
+
+            if room.mode == GameMode.TWO_TEAM:
+                opp_id = TeamId.B if player.team_id == TeamId.A else TeamId.A
+                opp_team = room.teams[opp_id]
+                if opp_team.current_node_id and opp_team.current_node_id in room.node_articles:
+                    opp_art = room.node_articles[opp_team.current_node_id]
+                    await self._safe_send(ws, _opponent_article_payload(room, opp_id, opp_art))
+
+    async def broadcast_team_article(
+        self,
+        room: Room,
+        team_id: TeamId,
+        article: ArticleData,
+        clicked_link_id: str | None = None,
+    ) -> None:
+        room_conns = dict(self._connections.get(room.room_code, {}))
+        own_msg = _own_article_payload(room, team_id, article)
+        opp_msg = _opponent_article_payload(room, team_id, article)
+
+        for player_id, ws in room_conns.items():
+            player = room.players.get(player_id)
+            if player is None or player.team_id is None:
+                continue
+            if player.team_id == team_id:
+                await self._safe_send(ws, own_msg)
+            elif room.mode == GameMode.TWO_TEAM:
+                if clicked_link_id:
+                    await self._safe_send(
+                        ws, {"type": "opponent_click_flash", "link_id": clicked_link_id}
+                    )
+                await self._safe_send(ws, opp_msg)
+
+    async def broadcast_alerts(
+        self,
+        room: Room,
+        source_team_id: TeamId,
+        own_alerts: list[DramaAlert],
+        opponent_alerts: list[DramaAlert],
+        both_alerts: list[DramaAlert],
+    ) -> None:
+        room_conns = dict(self._connections.get(room.room_code, {}))
+        for player_id, ws in room_conns.items():
+            player = room.players.get(player_id)
+            if player is None or player.team_id is None:
+                continue
+            to_send: list[DramaAlert] = list(both_alerts)
+            if player.team_id == source_team_id:
+                to_send.extend(own_alerts)
+            else:
+                to_send.extend(opponent_alerts)
+            for alert in to_send:
+                await self._safe_send(
+                    ws,
+                    {
+                        "type": "drama_alert",
+                        "kind": alert.kind,
+                        "team_id": alert.team_id.value,
+                        "message": alert.message,
+                        "steps": alert.steps,
+                    },
+                )
+
+    async def relay_scroll(self, room: Room, sender: Player, scroll_ratio: float) -> None:
+        if room.phase not in _SCROLL_ALLOWED_PHASES or sender.team_id is None:
+            return
+        team = room.teams[sender.team_id]
+        if team.driver_player_id != sender.player_id:
+            return
+        if not math.isfinite(scroll_ratio):
+            return
+
+        now = time.monotonic()
+        if (now - self._last_scroll_at.get(sender.player_id, 0.0)) < 0.08:
+            return
+        self._last_scroll_at[sender.player_id] = now
+
+        clamped = max(0.0, min(1.0, float(scroll_ratio)))
+        room_conns = dict(self._connections.get(room.room_code, {}))
+        for player_id, ws in room_conns.items():
+            if player_id == sender.player_id:
+                continue
+            peer = room.players.get(player_id)
+            if peer is None or peer.team_id is None:
+                continue
+            if peer.team_id == sender.team_id:
+                await self._safe_send(ws, {"type": "teammate_scroll", "scroll_ratio": clamped})
+            elif room.mode == GameMode.TWO_TEAM:
+                await self._safe_send(ws, {"type": "opponent_scroll", "scroll_ratio": clamped})
+
+    async def broadcast_room_ended(self, room: Room) -> None:
+        self.cancel_room_tasks(room.room_code)
+        room_conns = dict(self._connections.get(room.room_code, {}))
+        payload = {"type": "room_ended", "reason": room.end_reason or "Game over."}
+        for ws in room_conns.values():
+            await self._safe_send(ws, payload)
+
+    def schedule_countdown(self, room_code: str) -> None:
+        code = room_code.upper()
+        self.cancel_room_tasks(code)
+
+        async def _run_countdown() -> None:
+            # Sleep until the deadline clients were shown, not a fresh full countdown.
+            try:
+                remaining_ms = self._rooms.get_room(code).countdown_remaining_ms() or 0
+            except RoomError:
+                return
+            if remaining_ms > 0:
+                await asyncio.sleep(remaining_ms / 1000)
+            try:
+                room = self._rooms.get_room(code)
+                if room.phase != RoomPhase.COUNTDOWN:
+                    return
+                await self._rooms.start_race(code)
+            except RoomError as exc:
+                logger.warning("Countdown failed for room %s: %s", code, exc.message)
+                try:
+                    room = self._rooms.revert_countdown_to_pick(code)
+                    await self.broadcast_room_state(room)
+                    room_conns = dict(self._connections.get(code, {}))
+                    for ws in room_conns.values():
+                        await self.send_error(
+                            ws,
+                            exc.code,
+                            f"Could not start race ({exc.message}). Please pick again.",
+                        )
+                except RoomError:
+                    return
+                return
+            except Exception:
+                logger.exception("Unexpected error during countdown for room %s", code)
+                return
+
+            for player_id in list(self._connections.get(code, {}).keys()):
+                player = room.players.get(player_id)
+                if player is not None:
+                    await self.send_resync_to_player(room, player)
+
+            if room.time_limit_seconds is not None:
+                self._schedule_time_limit(code, room.time_limit_seconds)
+
+        task = asyncio.create_task(_run_countdown())
+        self._tasks.setdefault(code, []).append(task)
+
+    def _schedule_time_limit(self, room_code: str, limit_seconds: int) -> None:
+        async def _watch_limit() -> None:
+            await asyncio.sleep(limit_seconds)
+            try:
+                if self._rooms.check_time_limit(room_code):
+                    room = self._rooms.get_room(room_code)
+                    await self.broadcast_room_state(room)
+            except RoomError:
+                return
+            except Exception:
+                logger.exception("Unexpected error in time-limit watcher for %s", room_code)
+
+        task = asyncio.create_task(_watch_limit())
+        self._tasks.setdefault(room_code, []).append(task)

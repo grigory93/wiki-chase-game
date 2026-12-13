@@ -1,0 +1,298 @@
+"""Unit tests for the async MediaWiki client, LRU cache, and eligibility validator."""
+
+from __future__ import annotations
+
+import httpx
+import pytest
+
+from wiki_chase.config import Settings
+from wiki_chase.wiki_client import (
+    MediaWikiClient,
+    WikiClientError,
+    WikiEligibilityError,
+)
+
+
+def _make_links_html(count: int) -> str:
+    links = " ".join(f'<a href="/wiki/Target_{i}">Target {i}</a>' for i in range(count))
+    return f'<div class="mw-parser-output"><p><b>Sample</b> links: {links}</p></div>'
+
+
+@pytest.mark.asyncio
+async def test_fetch_article_caches_and_resolves_redirects() -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        assert request.url.host == "en.wikipedia.org"
+        assert "WikiChase" in request.headers["user-agent"]
+        return httpx.Response(
+            200,
+            json={
+                "parse": {
+                    "title": "Banana",
+                    "displaytitle": "Banana",
+                    "text": _make_links_html(12),
+                }
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as http_client:
+        client = MediaWikiClient(Settings(), http_client=http_client)
+        first = await client.fetch_article("Bananas")
+        second = await client.fetch_article("Banana")
+        third = await client.fetch_article("Bananas")
+
+    assert first.canonical_title == "Banana"
+    assert second.canonical_title == "Banana"
+    assert third.canonical_title == "Banana"
+    assert first.outgoing_link_count == 12
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_validate_article_rejects_disambiguation_and_low_links() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = dict(request.url.params)
+        if params.get("action") == "query":
+            title = params.get("titles", "")
+            if title == "Mercury":
+                return httpx.Response(
+                    200,
+                    json={
+                        "query": {
+                            "pages": [
+                                {
+                                    "ns": 0,
+                                    "title": "Mercury",
+                                    "pageprops": {"disambiguation": ""},
+                                    "linkshere": [{"pageid": i} for i in range(10)],
+                                }
+                            ]
+                        }
+                    },
+                )
+            if title == "Orphan":
+                return httpx.Response(
+                    200,
+                    json={
+                        "query": {
+                            "pages": [
+                                {
+                                    "ns": 0,
+                                    "title": "Orphan",
+                                    "linkshere": [{"pageid": 1}],
+                                }
+                            ]
+                        }
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "query": {
+                        "pages": [
+                            {
+                                "ns": 0,
+                                "title": title,
+                                "linkshere": [{"pageid": i} for i in range(10)],
+                            }
+                        ]
+                    }
+                },
+            )
+        if params.get("action") == "parse":
+            page = params.get("page", "")
+            count = 2 if page == "Stub" else 12
+            return httpx.Response(
+                200,
+                json={
+                    "parse": {
+                        "title": page,
+                        "displaytitle": page,
+                        "text": _make_links_html(count),
+                    }
+                },
+            )
+        return httpx.Response(400)
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as http_client:
+        client = MediaWikiClient(Settings(), http_client=http_client)
+
+        with pytest.raises(WikiEligibilityError, match="(?i)disambiguation"):
+            await client.validate_article("Mercury")
+
+        with pytest.raises(WikiEligibilityError, match="incoming"):
+            await client.validate_article("Orphan")
+
+        with pytest.raises(WikiEligibilityError, match="outgoing"):
+            await client.validate_article("Stub")
+
+        valid = await client.validate_article("Banana")
+        assert valid.canonical_title == "Banana"
+
+
+@pytest.mark.asyncio
+async def test_fetch_target_aliases_and_search_and_random() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = dict(request.url.params)
+        action = params.get("action")
+        if action == "opensearch":
+            return httpx.Response(
+                200,
+                json=[
+                    "ban",
+                    ["Banana", "Band"],
+                    ["", ""],
+                    [
+                        "https://en.wikipedia.org/wiki/Banana",
+                        "https://en.wikipedia.org/wiki/Band",
+                    ],
+                ],
+            )
+        if action == "query" and params.get("prop") == "redirects":
+            return httpx.Response(
+                200,
+                json={
+                    "query": {
+                        "pages": [
+                            {
+                                "title": "Banana",
+                                "redirects": [{"title": "Bananas"}, {"title": "Musa fruit"}],
+                            }
+                        ]
+                    }
+                },
+            )
+        if action == "query" and params.get("generator") == "random":
+            return httpx.Response(
+                200,
+                json={
+                    "query": {
+                        "pages": [
+                            {"ns": 0, "title": "Tiny"},
+                            {"ns": 0, "title": "Switzerland"},
+                        ]
+                    }
+                },
+            )
+        if action == "query" and params.get("prop") == "pageprops|linkshere":
+            t = params.get("titles", "")
+            links = [{"pageid": 1}] if t == "Tiny" else [{"pageid": i} for i in range(10)]
+            return httpx.Response(
+                200,
+                json={"query": {"pages": [{"ns": 0, "title": t, "linkshere": links}]}},
+            )
+        if action == "parse":
+            return httpx.Response(
+                200,
+                json={
+                    "parse": {
+                        "title": "Switzerland",
+                        "displaytitle": "Switzerland",
+                        "text": _make_links_html(15),
+                    }
+                },
+            )
+        return httpx.Response(500)
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as http_client:
+        client = MediaWikiClient(Settings(), http_client=http_client)
+
+        results = await client.search_titles("ban")
+        assert [r["title"] for r in results] == ["Banana", "Band"]
+
+        aliases = await client.fetch_target_aliases("Banana")
+        assert aliases == {"banana", "bananas", "musa fruit"}
+
+        random_article = await client.fetch_random_eligible()
+        assert random_article.canonical_title == "Switzerland"
+
+
+@pytest.mark.asyncio
+async def test_upstream_failure_raises_wiki_client_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, text="Service Unavailable")
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as http_client:
+        client = MediaWikiClient(Settings(), http_client=http_client)
+        with pytest.raises(WikiClientError):
+            await client.fetch_article("Banana")
+
+
+@pytest.mark.asyncio
+async def test_ssrf_host_allowlist_and_illegal_title_chars_rejected() -> None:
+    with pytest.raises(ValueError, match="en.wikipedia.org"):
+        MediaWikiClient(Settings(wiki_api_url="http://en.wikipedia.org/w/api.php"))
+
+    with pytest.raises(ValueError, match="en.wikipedia.org"):
+        MediaWikiClient(Settings(wiki_api_url="https://evil.example/w/api.php"))
+
+    transport = httpx.MockTransport(lambda _req: httpx.Response(500))
+    async with httpx.AsyncClient(transport=transport) as http_client:
+        client = MediaWikiClient(Settings(), http_client=http_client)
+        with pytest.raises(WikiEligibilityError, match="unsupported characters"):
+            await client.validate_article("Roger Federer|Banana")
+        with pytest.raises(WikiClientError, match="unsupported characters"):
+            await client.fetch_article("Bad<Title>")
+
+
+@pytest.mark.asyncio
+async def test_validate_article_accepts_english_wikipedia_urls_and_rejects_other_urls() -> None:
+    seen_titles: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = dict(request.url.params)
+        if params.get("action") == "query":
+            title = params.get("titles", "")
+            seen_titles.append(title)
+            return httpx.Response(
+                200,
+                json={
+                    "query": {
+                        "pages": [
+                            {
+                                "ns": 0,
+                                "title": title,
+                                "linkshere": [{"pageid": i} for i in range(10)],
+                            }
+                        ]
+                    }
+                },
+            )
+        if params.get("action") == "parse":
+            page = params.get("page", "")
+            return httpx.Response(
+                200,
+                json={
+                    "parse": {
+                        "title": page,
+                        "displaytitle": page,
+                        "text": _make_links_html(12),
+                    }
+                },
+            )
+        return httpx.Response(400)
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as http_client:
+        client = MediaWikiClient(Settings(), http_client=http_client)
+
+        rome = await client.validate_article("https://en.wikipedia.org/wiki/Ancient_Rome")
+        seville = await client.validate_article("https://en.m.wikipedia.org/wiki/Seville#History")
+        cafe = await client.validate_article("https://en.wikipedia.org/wiki/Caf%C3%A9?oldid=123")
+
+        assert rome.canonical_title == "Ancient Rome"
+        assert seville.canonical_title == "Seville"
+        assert cafe.canonical_title == "Café"
+        assert seen_titles == ["Ancient Rome", "Seville", "Café"]
+
+        with pytest.raises(WikiEligibilityError, match="English Wikipedia"):
+            await client.validate_article("https://fr.wikipedia.org/wiki/Rome")
+        with pytest.raises(WikiEligibilityError, match="English Wikipedia"):
+            await client.validate_article("https://example.com/wiki/Seville")
