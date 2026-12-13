@@ -1,0 +1,150 @@
+"""Domain models and API schemas for Wiki Chase."""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+
+class GameMode(StrEnum):
+    TWO_TEAM = "two_team"
+    SOLO = "solo"
+
+
+class RoomPhase(StrEnum):
+    LOBBY = "LOBBY"
+    TEAM_ASSIGNMENT = "TEAM_ASSIGNMENT"
+    PAGE_PICK = "PAGE_PICK"
+    COUNTDOWN = "COUNTDOWN"
+    RACING = "RACING"
+    WINNER_DECLARED = "WINNER_DECLARED"
+    FINISHED_CONTINUE = "FINISHED_CONTINUE"
+    REVEAL = "REVEAL"
+    ENDED = "ENDED"
+
+
+class TeamId(StrEnum):
+    A = "A"
+    B = "B"
+
+
+class NodeStatus(StrEnum):
+    ACTIVE = "active"
+    ANCESTOR = "ancestor"
+    DEAD_END = "dead_end"
+    TARGET = "target"
+
+
+class CreateRoomRequest(BaseModel):
+    mode: GameMode = GameMode.TWO_TEAM
+    time_limit_seconds: int | None = Field(default=None, ge=60, le=7200)
+
+
+class CreateRoomResponse(BaseModel):
+    room_code: str
+    join_url: str
+
+
+class ArticleData(BaseModel):
+    """Sanitized and server-redacted Wikipedia article payload."""
+
+    canonical_title: str
+    display_title: str
+    source_url: str
+    own_html: str
+    opponent_html: str
+    link_map: dict[str, str] = Field(default_factory=dict)
+    normalized_targets: set[str] = Field(default_factory=set)
+
+    @property
+    def outgoing_link_count(self) -> int:
+        return len(self.link_map)
+
+
+class Player(BaseModel):
+    player_id: str
+    client_token: str
+    nickname: str = Field(min_length=1, max_length=32)
+    is_host: bool = False
+    team_id: TeamId | None = None
+    connected: bool = True
+    join_order: int = 0
+
+
+class TraceNode(BaseModel):
+    node_id: str
+    parent_id: str | None
+    canonical_title: str
+    display_title: str
+    depth: int = Field(ge=0)
+    status: NodeStatus
+    entered_at_ms: int = Field(ge=0)
+    left_at_ms: int | None = None
+    clicked_link_id: str | None = None
+
+
+class TraceEvent(BaseModel):
+    seq: int = Field(ge=1)
+    timestamp_ms: int = Field(ge=0)
+    team_id: TeamId
+    kind: Literal["move", "rollback", "win"]
+    from_node_id: str | None
+    to_node_id: str
+    clicked_link_id: str | None = None
+    steps_rolled_back: int = Field(default=0, ge=0)
+
+
+class TeamState(BaseModel):
+    team_id: TeamId
+    name: str
+    driver_player_id: str | None = None
+    picked_title: str | None = None
+    picked_display_title: str | None = None
+    current_node_id: str | None = None
+    nodes: dict[str, TraceNode] = Field(default_factory=dict)
+    visited_canonical_titles: set[str] = Field(default_factory=set)
+    total_moves: int = 0
+    rollback_count: int = 0
+    finished_at_ms: int | None = None
+    node_counter: int = 0
+
+    @property
+    def active_hops(self) -> int:
+        if not self.current_node_id or self.current_node_id not in self.nodes:
+            return 0
+        return self.nodes[self.current_node_id].depth
+
+    @property
+    def dead_end_count(self) -> int:
+        return sum(1 for node in self.nodes.values() if node.status == NodeStatus.DEAD_END)
+
+    def active_path(self) -> list[TraceNode]:
+        """Return ordered nodes from Start to current active node."""
+        if not self.current_node_id or self.current_node_id not in self.nodes:
+            return []
+        path: list[TraceNode] = []
+        cursor: str | None = self.current_node_id
+        seen: set[str] = set()
+        while cursor and cursor in self.nodes and cursor not in seen:
+            seen.add(cursor)
+            node = self.nodes[cursor]
+            path.append(node)
+            cursor = node.parent_id
+        path.reverse()
+        return path
+
+
+class DramaAlert(BaseModel):
+    kind: Literal["move", "rollback", "paths_crossed", "match_point"]
+    team_id: TeamId
+    message: str
+    steps: int = 0
+
+
+class Award(BaseModel):
+    key: Literal["winner", "biggest_rabbit_hole", "most_detours"]
+    title: str
+    team_ids: list[TeamId]
+    detail: str
