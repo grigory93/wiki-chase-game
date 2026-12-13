@@ -13,6 +13,7 @@ A real-time, head-to-head Wikipedia racing game for two teams (plus Solo Time-Tr
 - [docs/spec/001-v1-core-game/SPEC.md](docs/spec/001-v1-core-game/SPEC.md)
 - [docs/spec/001-v1-core-game/plan.md](docs/spec/001-v1-core-game/plan.md)
 - [docs/spec/001-v1-core-game/tasks.md](docs/spec/001-v1-core-game/tasks.md)
+- [docs/BACKLOG.md](docs/BACKLOG.md) — known edge cases, follow-up decisions, and future improvements
 
 ## Local Development
 

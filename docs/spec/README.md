@@ -12,6 +12,7 @@ docs/spec/
 
 - `NNN` is a zero-padded sequence number (`001`, `002`, ...) so iterations sort chronologically.
 - A shipped iteration's folder is not rewritten; changes to existing behavior go in a new iteration that references the earlier one.
+- Follow-up notes, known edge cases, and deferred ideas live in [docs/BACKLOG.md](../BACKLOG.md) until promoted into a new iteration.
 
 ## Iterations
 
