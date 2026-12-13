@@ -1,0 +1,500 @@
+"""FastAPI application factory, HTTP routes, WebSocket endpoint, and security middleware."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import math
+import re
+import time
+from collections import OrderedDict, deque
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from fastapi import FastAPI, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from wiki_chase.config import Settings
+from wiki_chase.models import CreateRoomRequest, CreateRoomResponse, GameMode, RoomPhase
+from wiki_chase.room_manager import RoomError, RoomManager
+from wiki_chase.wiki_client import MediaWikiClient, WikiClientError, WikiClientProtocol
+from wiki_chase.ws_manager import RoomConnectionManager
+
+logger = logging.getLogger(__name__)
+
+_BASE_DIR = Path(__file__).resolve().parent
+_TEMPLATES_DIR = _BASE_DIR / "templates"
+_STATIC_DIR = _BASE_DIR / "static"
+
+_CSP_HEADER = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self'; "
+    "img-src 'self' https://upload.wikimedia.org; "
+    "connect-src 'self' ws: wss:; "
+    "object-src 'none'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+
+_RESYNC_ERROR_CODES = frozenset({"STALE_NODE", "NOT_DRIVER", "INVALID_LINK"})
+
+
+class _SimpleRateLimiter:
+    """Bounded sliding-window in-memory rate limiter with expired-key pruning."""
+
+    def __init__(
+        self,
+        max_requests: int = 30,
+        window_seconds: float = 60.0,
+        max_keys: int = 2000,
+    ) -> None:
+        self._max = max_requests
+        self._window = window_seconds
+        self._max_keys = max_keys
+        self._hits: OrderedDict[str, deque[float]] = OrderedDict()
+
+    def allow(self, key: str) -> bool:
+        now = time.monotonic()
+        bucket = self._hits.get(key)
+        if bucket is None:
+            bucket = deque()
+            self._hits[key] = bucket
+        else:
+            self._hits.move_to_end(key)
+
+        while bucket and (now - bucket[0]) > self._window:
+            bucket.popleft()
+
+        if len(bucket) >= self._max:
+            return False
+
+        bucket.append(now)
+        self._prune(now)
+        return True
+
+    def _prune(self, now: float) -> None:
+        while len(self._hits) > self._max_keys:
+            self._hits.popitem(last=False)
+        for stale_key in list(self._hits.keys())[:32]:
+            bucket = self._hits[stale_key]
+            if not bucket or (now - bucket[-1]) > self._window:
+                self._hits.pop(stale_key, None)
+
+
+def _extract_client_ip(request: Request) -> str:
+    """Extract client IP safely (using rightmost forwarded hop when behind Cloud Run GFE)."""
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        parts = [part.strip() for part in forwarded.split(",") if part.strip()]
+        if parts:
+            return parts[-1]
+    return request.client.host if request.client else "unknown"
+
+
+def _is_allowed_ws_origin(websocket: WebSocket) -> bool:
+    """Prevent Cross-Site WebSocket Hijacking by validating Origin matches Host."""
+    origin = websocket.headers.get("origin")
+    if not origin:
+        return True
+    host = websocket.headers.get("host")
+    if not host:
+        return False
+    parsed = urlparse(origin)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return False
+    return parsed.netloc.lower() == host.lower()
+
+
+def _error_json(status_code: int, code: str, message: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        content={"error": {"code": code, "message": message}},
+    )
+
+
+def _parse_scroll_ratio(value: Any) -> float | None:
+    """Return a finite float scroll ratio, or None for bools, non-numbers, and overflow."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        ratio = float(value)
+    except OverflowError:
+        return None
+    return ratio if math.isfinite(ratio) else None
+
+
+async def _dispatch_ws_message(
+    msg_type: str,
+    raw: dict[str, Any],
+    code: str,
+    player_id: str,
+    room_manager: RoomManager,
+    ws_manager: RoomConnectionManager,
+    websocket: WebSocket,
+    pick_limiter: _SimpleRateLimiter,
+) -> None:
+    """Dispatch an authenticated WebSocket message for a joined player."""
+    if msg_type == "host_assign_teams":
+        room = room_manager.assign_teams(code, player_id)
+        await ws_manager.broadcast_room_state(room)
+
+    elif msg_type == "host_reshuffle_teams":
+        room = room_manager.reshuffle_teams(code, player_id)
+        await ws_manager.broadcast_room_state(room)
+
+    elif msg_type == "host_confirm_teams":
+        room = room_manager.confirm_teams(code, player_id)
+        await ws_manager.broadcast_room_state(room)
+
+    elif msg_type == "team_handoff_driver":
+        target_pid = str(raw.get("target_player_id") or "")[:64]
+        room = room_manager.handoff_driver(code, player_id, target_pid)
+        await ws_manager.broadcast_room_state(room)
+
+    elif msg_type == "pick_page":
+        # Each pick costs upstream Wikipedia calls; throttle per player like the HTTP endpoints.
+        if not pick_limiter.allow(player_id):
+            raise RoomError("RATE_LIMITED", "Too many picks. Please wait a moment.")
+        if room_manager.get_room(code).mode == GameMode.SOLO:
+            start_title = str(raw.get("start_title") or "")[:256]
+            target_title = str(raw.get("target_title") or "")[:256]
+            if not start_title or not target_title:
+                raise RoomError(
+                    "INVALID_PICK", "Solo mode needs both a Starting and a Target article."
+                )
+            room = await room_manager.pick_solo_pages(code, player_id, start_title, target_title)
+        else:
+            room = await room_manager.pick_page(
+                code,
+                player_id,
+                str(raw.get("title") or "")[:256],
+            )
+        await ws_manager.broadcast_room_state(room)
+        if room.phase == RoomPhase.COUNTDOWN:
+            ws_manager.schedule_countdown(code)
+
+    elif msg_type == "navigate":
+        expected_node_id = str(raw.get("expected_node_id") or "")[:64]
+        link_id = str(raw.get("link_id") or "")[:32]
+        result = await room_manager.navigate(code, player_id, expected_node_id, link_id)
+        room = room_manager.get_room(code)
+        await ws_manager.broadcast_room_state(room)
+        await ws_manager.broadcast_team_article(
+            room,
+            result.team_id,
+            result.article,
+            clicked_link_id=result.clicked_link_id,
+        )
+        await ws_manager.broadcast_alerts(
+            room,
+            result.team_id,
+            result.own_alerts,
+            result.opponent_alerts,
+            result.both_alerts,
+        )
+
+    elif msg_type == "rollback":
+        expected_node_id = str(raw.get("expected_node_id") or "")[:64]
+        raw_ancestor = raw.get("target_ancestor_id")
+        target_ancestor_id = str(raw_ancestor)[:64] if raw_ancestor else None
+        rb = await room_manager.rollback(code, player_id, expected_node_id, target_ancestor_id)
+        room = room_manager.get_room(code)
+        await ws_manager.broadcast_room_state(room)
+        await ws_manager.broadcast_team_article(room, rb.team_id, rb.article)
+        await ws_manager.broadcast_alerts(room, rb.team_id, [], rb.opponent_alerts, rb.both_alerts)
+
+    elif msg_type == "scroll_sync":
+        room = room_manager.get_room(code)
+        player = room.players.get(player_id)
+        ratio = _parse_scroll_ratio(raw.get("scroll_ratio"))
+        if player is not None and ratio is not None:
+            await ws_manager.relay_scroll(room, player, ratio)
+
+    elif msg_type == "runner_up_action":
+        action = raw.get("action")
+        if action not in {"continue", "reveal"}:
+            raise RoomError("INVALID_ACTION", "Action must be continue or reveal.")
+        room = room_manager.runner_up_action(code, player_id, action)
+        await ws_manager.broadcast_room_state(room)
+
+    elif msg_type == "host_play_again":
+        # Authorize Host & REVEAL phase BEFORE cancelling room tasks
+        room = room_manager.play_again(code, player_id)
+        ws_manager.cancel_room_tasks(code)
+        await ws_manager.broadcast_room_state(room)
+
+    else:
+        await ws_manager.send_error(websocket, "UNKNOWN_MESSAGE", "Unknown message type.")
+
+
+def create_app(
+    settings: Settings | None = None,
+    wiki_client: WikiClientProtocol | None = None,
+) -> FastAPI:
+    """Create and configure the Wiki Chase FastAPI application."""
+    cfg = settings or Settings()
+    managed_wiki: MediaWikiClient | None = None
+    active_wiki: WikiClientProtocol
+    if wiki_client is None:
+        managed_wiki = MediaWikiClient(cfg)
+        active_wiki = managed_wiki
+    else:
+        active_wiki = wiki_client
+
+    room_manager = RoomManager(settings=cfg, wiki_client=active_wiki)
+    ws_manager = RoomConnectionManager(room_manager=room_manager)
+    room_rate_limiter = _SimpleRateLimiter(max_requests=30, window_seconds=60.0)
+    search_rate_limiter = _SimpleRateLimiter(max_requests=60, window_seconds=60.0)
+    random_rate_limiter = _SimpleRateLimiter(max_requests=20, window_seconds=60.0)
+    pick_rate_limiter = _SimpleRateLimiter(max_requests=20, window_seconds=60.0)
+
+    # FastAPI lifespan for clean startup/shutdown of background tasks & HTTP client
+    # Source: https://fastapi.tiangolo.com/advanced/events/
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        async def _evict_loop() -> None:
+            while True:
+                await asyncio.sleep(cfg.room_cleanup_interval_seconds)
+                for evicted_code in room_manager.evict_idle_rooms():
+                    ws_manager.cancel_room_tasks(evicted_code)
+
+        evict_task = asyncio.create_task(_evict_loop())
+        try:
+            yield
+        finally:
+            evict_task.cancel()
+            await ws_manager.cancel_all_tasks()
+            if managed_wiki is not None:
+                await managed_wiki.close()
+
+    docs_url = "/docs" if cfg.enable_openapi_docs else None
+    redoc_url = "/redoc" if cfg.enable_openapi_docs else None
+    openapi_url = "/openapi.json" if cfg.enable_openapi_docs else None
+
+    app = FastAPI(
+        title="Wiki Chase",
+        version="0.1.0",
+        lifespan=lifespan,
+        docs_url=docs_url,
+        redoc_url=redoc_url,
+        openapi_url=openapi_url,
+    )
+    templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
+    app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+
+    @app.middleware("http")
+    async def security_headers_middleware(request: Request, call_next: Any) -> Any:
+        response = await call_next(request)
+        response.headers["Content-Security-Policy"] = _CSP_HEADER
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        if (
+            request.url.scheme == "https"
+            or request.headers.get("x-forwarded-proto", "").lower() == "https"
+        ):
+            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+        return response
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(
+        _request: Request,
+        _exc: RequestValidationError,
+    ) -> JSONResponse:
+        return _error_json(422, "VALIDATION_ERROR", "Invalid request payload.")
+
+    @app.exception_handler(RoomError)
+    async def room_error_handler(_request: Request, exc: RoomError) -> JSONResponse:
+        status = 404 if exc.code == "ROOM_NOT_FOUND" else 400
+        return _error_json(status, exc.code, exc.message)
+
+    @app.exception_handler(WikiClientError)
+    async def wiki_error_handler(_request: Request, exc: WikiClientError) -> JSONResponse:
+        return _error_json(502, "WIKI_UPSTREAM_ERROR", str(exc))
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
+        logger.exception("Unhandled HTTP exception", exc_info=exc)
+        return _error_json(500, "INTERNAL_ERROR", "An unexpected error occurred.")
+
+    @app.get("/healthz")
+    async def healthz() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/", response_class=HTMLResponse)
+    async def index_page(request: Request) -> HTMLResponse:
+        return templates.TemplateResponse(request, "index.html")
+
+    @app.get("/room/{room_code}", response_class=HTMLResponse)
+    async def room_page(request: Request, room_code: str) -> HTMLResponse:
+        clean_code = re.sub(r"[^A-Z0-9]", "", room_code.upper())[:12]
+        return templates.TemplateResponse(request, "room.html", {"room_code": clean_code})
+
+    @app.post("/api/rooms", response_model=CreateRoomResponse, status_code=201)
+    async def create_room_endpoint(
+        request: Request,
+        payload: CreateRoomRequest,
+    ) -> Any:
+        client_ip = _extract_client_ip(request)
+        if not room_rate_limiter.allow(client_ip):
+            return _error_json(429, "RATE_LIMITED", "Too many rooms created. Please wait.")
+        room = room_manager.create_room(
+            mode=payload.mode,
+            time_limit_seconds=payload.time_limit_seconds,
+        )
+        return CreateRoomResponse(room_code=room.room_code, join_url=f"/room/{room.room_code}")
+
+    @app.get("/api/wiki/search")
+    async def wiki_search(
+        request: Request,
+        q: str = Query(default="", max_length=120),
+        limit: int = Query(default=10, ge=1, le=15),
+    ) -> Any:
+        if not search_rate_limiter.allow(_extract_client_ip(request)):
+            return _error_json(429, "RATE_LIMITED", "Too many search requests. Please slow down.")
+        results = await active_wiki.search_titles(q, limit=limit)
+        return {"results": results}
+
+    @app.get("/api/wiki/random")
+    async def wiki_random(request: Request) -> Any:
+        if not random_rate_limiter.allow(_extract_client_ip(request)):
+            return _error_json(
+                429, "RATE_LIMITED", "Too many random article requests. Please wait."
+            )
+        article = await active_wiki.fetch_random_eligible()
+        return {"title": article.canonical_title, "display_title": article.display_title}
+
+    @app.websocket("/ws/{room_code}")
+    async def websocket_endpoint(websocket: WebSocket, room_code: str) -> None:
+        if not _is_allowed_ws_origin(websocket):
+            await websocket.close(code=1008)
+            return
+
+        await websocket.accept()
+        code = room_code.upper()
+        player_id: str | None = None
+
+        try:
+            while True:
+                try:
+                    raw_text = await websocket.receive_text()
+                except KeyError:
+                    await ws_manager.send_error(
+                        websocket, "INVALID_MESSAGE", "Text JSON frames are required."
+                    )
+                    continue
+
+                if len(raw_text.encode("utf-8")) > cfg.max_ws_message_bytes:
+                    await ws_manager.send_error(
+                        websocket, "MESSAGE_TOO_LARGE", "Message exceeds size limit."
+                    )
+                    continue
+
+                try:
+                    raw = json.loads(raw_text)
+                except ValueError:
+                    await ws_manager.send_error(websocket, "INVALID_MESSAGE", "Malformed JSON.")
+                    continue
+
+                if not isinstance(raw, dict):
+                    await ws_manager.send_error(
+                        websocket, "INVALID_MESSAGE", "Expected JSON object."
+                    )
+                    continue
+
+                msg_type = raw.get("type")
+                if not isinstance(msg_type, str):
+                    await ws_manager.send_error(
+                        websocket, "INVALID_MESSAGE", "Missing message type."
+                    )
+                    continue
+
+                try:
+                    if msg_type == "join":
+                        if player_id is not None:
+                            await ws_manager.send_error(
+                                websocket, "ALREADY_JOINED", "Already joined this room."
+                            )
+                            continue
+                        nickname = str(raw.get("nickname") or "")
+                        token = str(raw.get("client_token") or "")
+                        player = room_manager.join_room(code, nickname=nickname, client_token=token)
+                        player_id = player.player_id
+                        await ws_manager.register(code, player_id, websocket)
+                        room = room_manager.get_room(code)
+                        await ws_manager.broadcast_room_state(
+                            room, exclude_player_id=player.player_id
+                        )
+                        await ws_manager.send_resync_to_player(room, player)
+                        continue
+
+                    if player_id is None:
+                        await ws_manager.send_error(
+                            websocket, "NOT_JOINED", "Join the room before sending actions."
+                        )
+                        continue
+
+                    await _dispatch_ws_message(
+                        msg_type=msg_type,
+                        raw=raw,
+                        code=code,
+                        player_id=player_id,
+                        room_manager=room_manager,
+                        ws_manager=ws_manager,
+                        websocket=websocket,
+                        pick_limiter=pick_rate_limiter,
+                    )
+
+                except RoomError as exc:
+                    await ws_manager.send_error(websocket, exc.code, exc.message)
+                    if exc.code in _RESYNC_ERROR_CODES and player_id is not None:
+                        try:
+                            room = room_manager.get_room(code)
+                            player = room.players.get(player_id)
+                            if player is not None:
+                                await ws_manager.send_resync_to_player(room, player)
+                        except RoomError:
+                            pass
+                except WebSocketDisconnect:
+                    raise
+                except Exception:
+                    # One bad message must not drop the socket (which would end the room
+                    # if the sender is the host); report it and keep serving.
+                    logger.exception("Unhandled error processing %r in room %s", msg_type, code)
+                    await ws_manager.send_error(
+                        websocket, "INTERNAL_ERROR", "Something went wrong. Please retry."
+                    )
+
+        except WebSocketDisconnect:
+            pass
+        except Exception:
+            logger.exception("Unexpected WebSocket error in room %s", code)
+        finally:
+            if player_id is not None:
+                removed = ws_manager.unregister(code, player_id, websocket)
+                if removed:
+                    ended = room_manager.handle_disconnect(code, player_id)
+                    try:
+                        room = room_manager.get_room(code)
+                    except RoomError:
+                        room = None
+                    if room is not None:
+                        if ended:
+                            await ws_manager.broadcast_room_ended(room)
+                        else:
+                            await ws_manager.broadcast_room_state(room)
+
+    return app
+
+
+app = create_app()
