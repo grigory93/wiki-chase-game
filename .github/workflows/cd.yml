@@ -1,0 +1,111 @@
+name: CD (Google Cloud Run)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Deployment target"
+        required: true
+        default: "staging-and-prod"
+        type: choice
+        options:
+          - staging
+          - staging-and-prod
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: gcp-cd-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+  GCP_REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+  GCP_AR_REPO: ${{ vars.GCP_AR_REPO || 'wiki-chase' }}
+  GCP_IMAGE_NAME: wiki-chase-game
+  WIKI_CHASE_WIKI_USER_AGENT: ${{ vars.WIKI_CHASE_WIKI_USER_AGENT || 'WikiChase/0.1 (https://github.com/grigory93/wiki-chase-game)' }}
+
+jobs:
+  build-and-attest:
+    name: Verified Cloud Build & SBOM
+    runs-on: ubuntu-latest
+    outputs:
+      image_digest: ${{ steps.build.outputs.image_digest }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud (Keyless WIF)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Run verified Cloud Build and export SPDX 2.3 SBOM
+        id: build
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          DIGEST_URI="$(./scripts/gcp/build.sh --tag "${SHORT_SHA}")"
+          echo "image_digest=${DIGEST_URI}" >> "${GITHUB_OUTPUT}"
+
+  deploy-staging:
+    name: Deploy Staging & Smoke Test
+    runs-on: ubuntu-latest
+    needs: build-and-attest
+    outputs:
+      staging_url: ${{ steps.deploy.outputs.service_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud (Keyless WIF)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Deploy immutable digest to Staging Cloud Run
+        id: deploy
+        run: |
+          SERVICE_URL="$(./scripts/gcp/deploy-env.sh --env staging --image "${{ needs.build-and-attest.outputs.image_digest }}")"
+          echo "service_url=${SERVICE_URL}" >> "${GITHUB_OUTPUT}"
+
+      - name: Run Staging smoke test (HTTP + headers + REST API + WebSocket)
+        run: ./scripts/gcp/smoke-test.sh "${{ steps.deploy.outputs.service_url }}"
+
+  deploy-prod:
+    name: Deploy Production (BinAuthz) & Smoke Test
+    runs-on: ubuntu-latest
+    needs: [build-and-attest, deploy-staging]
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      inputs.target == 'staging-and-prod'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud (Keyless WIF)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Deploy verified immutable digest to Production Cloud Run
+        id: deploy
+        run: |
+          SERVICE_URL="$(./scripts/gcp/deploy-env.sh --env prod --image "${{ needs.build-and-attest.outputs.image_digest }}" --skip-uptime)"
+          echo "service_url=${SERVICE_URL}" >> "${GITHUB_OUTPUT}"
+
+      - name: Run Production smoke test (HTTP + headers + REST API + WebSocket)
+        run: ./scripts/gcp/smoke-test.sh "${{ steps.deploy.outputs.service_url }}"
