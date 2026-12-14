@@ -143,6 +143,19 @@ def _parse_scroll_ratio(value: Any) -> float | None:
     return ratio if math.isfinite(ratio) else None
 
 
+def _extract_team_settings(raw: dict[str, Any]) -> dict[str, str | None]:
+    """Extract optional Host team customization fields from a WebSocket payload."""
+    keys = (
+        "team_a_name",
+        "team_b_name",
+        "team_a_meeting_url",
+        "team_b_meeting_url",
+        "team_a_notes",
+        "team_b_notes",
+    )
+    return {key: str(raw[key]) if raw.get(key) is not None else None for key in keys}
+
+
 async def _dispatch_ws_message(
     msg_type: str,
     raw: dict[str, Any],
@@ -174,25 +187,11 @@ async def _dispatch_ws_message(
         await ws_manager.broadcast_room_state(room)
 
     elif msg_type == "host_rename_teams":
-        raw_a = raw.get("team_a_name")
-        raw_b = raw.get("team_b_name")
-        room = room_manager.rename_teams(
-            code,
-            player_id,
-            team_a_name=str(raw_a) if raw_a is not None else None,
-            team_b_name=str(raw_b) if raw_b is not None else None,
-        )
+        room = room_manager.rename_teams(code, player_id, **_extract_team_settings(raw))
         await ws_manager.broadcast_room_state(room)
 
     elif msg_type == "host_confirm_teams":
-        raw_a = raw.get("team_a_name")
-        raw_b = raw.get("team_b_name")
-        room = room_manager.confirm_teams(
-            code,
-            player_id,
-            team_a_name=str(raw_a) if raw_a is not None else None,
-            team_b_name=str(raw_b) if raw_b is not None else None,
-        )
+        room = room_manager.confirm_teams(code, player_id, **_extract_team_settings(raw))
         await ws_manager.broadcast_room_state(room)
 
     elif msg_type == "team_handoff_driver":
@@ -506,7 +505,9 @@ def create_app(
                             continue
                         nickname = str(raw.get("nickname") or "")
                         token = str(raw.get("client_token") or "")
-                        player = room_manager.join_room(code, nickname=nickname, client_token=token)
+                        player, is_late_join = room_manager.join_room_with_meta(
+                            code, nickname=nickname, client_token=token
+                        )
                         player_id = player.player_id
                         await ws_manager.register(code, player_id, websocket)
                         room = room_manager.get_room(code)
@@ -514,6 +515,8 @@ def create_app(
                             room, exclude_player_id=player.player_id
                         )
                         await ws_manager.send_resync_to_player(room, player)
+                        if is_late_join:
+                            await ws_manager.broadcast_player_joined(room, player)
                         continue
 
                     if player_id is None:
