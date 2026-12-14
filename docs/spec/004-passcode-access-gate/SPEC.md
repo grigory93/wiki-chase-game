@@ -1,7 +1,7 @@
 # Spec: Isolated Passcode Access Gate & Secret Manager Integration — V1
 
 **Iteration:** `004-passcode-access-gate`  
-**Status:** approved (in implementation)  
+**Status:** implemented  
 **Confirmed Intent:** [docs/intent/passcode-access-gate.md](../../intent/passcode-access-gate.md)  
 **Base Specs:** [001-v1-core-game/SPEC.md](../001-v1-core-game/SPEC.md), [003-gcp-cicd-deploy/SPEC.md](../003-gcp-cicd-deploy/SPEC.md)  
 **Branch:** `feat/gcp-ship-deploy`
@@ -157,12 +157,12 @@ docs/runbooks/gcp-deployment-and-operations.md  # Document passcode show/set/rot
 
 ## 7. Success Criteria
 
-- [ ] Isolated `src/wiki_chase/access_gate.py` + `access_gate.html` implemented with zero imports from game logic modules and wired via one `install_access_gate(...)` call.
-- [ ] Adversarial doubt-driven review completed and reconciled before implementation and before deployment.
-- [ ] Comprehensive `tests/test_access_gate.py` covers: disabled mode, blocked `/`, `POST /api/rooms`, `/api/wiki/*`, `GET /?code=...` redirect & cookie flags, `POST /access/unlock` form & JSON, wrong code & brute-force rate limit (`429`), passcode rotation invalidating cookies, valid `/room/<CODE>` guest bypass & `/api/wiki/*` access, invalid `/room/BOGUS` `404` with no grant, and `/health` always open.
-- [ ] GCP Secret Manager (`wiki-chase-access-code`) bootstrapped with secret-scoped `roles/secretmanager.secretAccessor` on `wiki-chase-runtime`, and `scripts/gcp/access-code.sh` verified live.
-- [ ] Both Staging (`wiki-chase-game-staging`) and Production (`wiki-chase-game`) redeployed via verified Cloud Build (`SLSA Level 3`, `SPDX 2.3 SBOM`, `Binary Authorization` on Prod) and passing the upgraded end-to-end access-gate + WebSocket `smoke-test.sh`.
-- [ ] `feat/gcp-ship-deploy` pushed and GitHub Actions CI passes green.
+- [x] Isolated `src/wiki_chase/access_gate.py` + `access_gate.html` implemented with zero imports from game logic modules and wired via one `install_access_gate(...)` call.
+- [x] Adversarial doubt-driven review completed and reconciled before implementation and before deployment.
+- [x] Comprehensive `tests/test_access_gate.py` covers: disabled mode, blocked `/`, `POST /api/rooms`, `/api/wiki/*`, `GET /?code=...` redirect & cookie flags, `POST /access/unlock` form & JSON, wrong code & brute-force rate limit (`429`), passcode rotation invalidating cookies, valid `/room/<CODE>` guest bypass & `/api/wiki/*` access, invalid `/room/BOGUS` `404` with no grant, and `/health` always open.
+- [x] GCP Secret Manager (`wiki-chase-access-code`) bootstrapped with secret-scoped `roles/secretmanager.secretAccessor` on `wiki-chase-runtime`, and `scripts/gcp/access-code.sh` verified live.
+- [x] Both Staging (`wiki-chase-game-staging`) and Production (`wiki-chase-game`) redeployed via verified Cloud Build (`SLSA Level 3`, `SPDX 2.3 SBOM`, `Binary Authorization` on Prod) and passing the upgraded end-to-end access-gate + WebSocket `smoke-test.sh`.
+- [x] `feat/gcp-ship-deploy` pushed and GitHub Actions CI passes green.
 
 ---
 
