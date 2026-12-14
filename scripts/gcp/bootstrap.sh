@@ -50,6 +50,10 @@ ensure_service_account() {
 grant_project_role() {
   local member="$1"
   local role="$2"
+  if [[ -n "${EXISTING_PROJECT_IAM:-}" ]] && grep -Fq "${role}|${member}" <<< "${EXISTING_PROJECT_IAM}"; then
+    log_info "IAM role already bound: ${role} -> ${member}"
+    return 0
+  fi
   gcloud projects add-iam-policy-binding "${GCP_PROJECT_ID}" \
     --member="${member}" \
     --role="${role}" \
@@ -137,6 +141,12 @@ BUILDER_SA="$(sa_email "${GCP_BUILDER_SA_NAME}")"
 DEPLOYER_SA="$(sa_email "${GCP_DEPLOYER_SA_NAME}")"
 
 log_info "Configuring least-privilege IAM roles..."
+EXISTING_PROJECT_IAM="$(
+  gcloud projects get-iam-policy "${GCP_PROJECT_ID}" \
+    --flatten="bindings[].members" \
+    --format="value[separator='|'](bindings.role,bindings.members)" \
+    --quiet 2>/dev/null || true
+)"
 # Runtime SA: intentionally zero project-level roles (no DB/GCS access required for V1)
 
 # Builder SA: push to Artifact Registry, write Cloud Build logs, read uploaded source archive
