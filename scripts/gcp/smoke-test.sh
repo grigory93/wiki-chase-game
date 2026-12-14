@@ -192,7 +192,26 @@ if access_code:
     assert s_unlock == 200, f"POST /access/unlock expected 200, got {s_unlock}: {unlock_body}"
     assert json.loads(unlock_body) == {"unlocked": True}
     assert "wiki_chase_access=" in h_unlock.get("set-cookie", "")
-    print("[PASS] POST /access/unlock -> 200 + signed HttpOnly host cookie")
+
+    # Also verify Firefox-style form POST (Sec-Fetch-Site: same-origin + Origin: null)
+    ff_opener, _ = make_opener()
+    ff_req = urllib.request.Request(
+        f"{base_url}/access/unlock",
+        data=urllib.parse.urlencode({"code": access_code}).encode("utf-8"),
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Sec-Fetch-Site": "same-origin",
+            "Origin": "null",
+        },
+        method="POST",
+    )
+    try:
+        with ff_opener.open(ff_req, timeout=20) as ff_resp:
+            ff_status = ff_resp.status
+    except urllib.error.HTTPError as ff_exc:
+        ff_status = ff_exc.code
+    assert ff_status == 303, f"Firefox-style form POST expected 303, got {ff_status}"
+    print("[PASS] POST /access/unlock -> 200 (JSON) & 303 (Firefox Origin: null form)")
 
 # 3. Unlocked landing page & strict security headers
 status, headers, html = http_request(host_opener, "/")

@@ -128,12 +128,17 @@ def _is_https_request(request: Request) -> bool:
 def _is_same_origin_post(request: Request) -> bool:
     """Prevent cross-site form/fetch lockout DoS via Sec-Fetch-Site and Origin+scheme checks."""
     sec_fetch_site = request.headers.get("sec-fetch-site", "").strip().lower()
-    if sec_fetch_site and sec_fetch_site not in {"same-origin", "none"}:
-        return False
-
     origin = request.headers.get("origin", "").strip()
-    if not origin:
+    if sec_fetch_site:
+        if sec_fetch_site not in {"same-origin", "none"}:
+            return False
+        # Browsers such as Firefox send Sec-Fetch-Site: same-origin alongside Origin: null
+        # when submitting a same-origin HTML form from a Referrer-Policy: no-referrer page.
+        if not origin or origin.lower() == "null":
+            return True
+    elif not origin:
         return True
+
     host = request.headers.get("host", "").strip()
     if not host:
         return False

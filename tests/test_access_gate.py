@@ -195,6 +195,49 @@ def test_unlock_via_post_form_and_json_with_boundary_validation() -> None:
         assert ok_form.headers["location"] == "/"
         assert client2.get("/").status_code == 200
 
+    # Firefox on Referrer-Policy: no-referrer pages sends Sec-Fetch-Site: same-origin + Origin: null
+    with _make_app_client(access_code="secret-pass-2026") as client_ff:
+        # Cross-site or missing Sec-Fetch-Site with Origin: null must stay blocked (403)
+        assert (
+            client_ff.post(
+                "/access/unlock",
+                content=b"code=secret-pass-2026",
+                headers={
+                    "content-type": "application/x-www-form-urlencoded",
+                    "sec-fetch-site": "cross-site",
+                    "origin": "null",
+                },
+                follow_redirects=False,
+            ).status_code
+            == 403
+        )
+        assert (
+            client_ff.post(
+                "/access/unlock",
+                content=b"code=secret-pass-2026",
+                headers={
+                    "content-type": "application/x-www-form-urlencoded",
+                    "origin": "null",
+                },
+                follow_redirects=False,
+            ).status_code
+            == 403
+        )
+        # Same-origin Firefox form POST with Origin: null must succeed
+        ff_ok = client_ff.post(
+            "/access/unlock",
+            content=b"code=secret-pass-2026",
+            headers={
+                "content-type": "application/x-www-form-urlencoded",
+                "sec-fetch-site": "same-origin",
+                "origin": "null",
+            },
+            follow_redirects=False,
+        )
+        assert ff_ok.status_code == 303
+        assert ff_ok.headers["location"] == "/"
+        assert client_ff.get("/").status_code == 200
+
 
 def test_invited_room_guest_enters_frictionlessly_and_cannot_host() -> None:
     settings = Settings(
