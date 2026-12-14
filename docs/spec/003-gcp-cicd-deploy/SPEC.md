@@ -1,7 +1,7 @@
 # Spec: Google Cloud CI/CD Pipeline, Operational Tooling & Production Deployment — V1
 
 **Iteration:** `003-gcp-cicd-deploy`  
-**Status:** approved (in implementation)  
+**Status:** implemented  
 **Base Specs:** [001-v1-core-game/SPEC.md](../001-v1-core-game/SPEC.md), [002-v2-focused-ui-ux/SPEC.md](../002-v2-focused-ui-ux/SPEC.md)  
 **Branch:** `feat/gcp-ship-deploy`
 
@@ -168,14 +168,14 @@ docs/
 
 ## 8. Success Criteria
 
-- [ ] `docs/spec/003-gcp-cicd-deploy/{SPEC.md,plan.md,tasks.md}` and `docs/spec/README.md` committed on `feat/gcp-ship-deploy`.
-- [ ] `cloudbuild.yaml`, `.gcloudignore`, `scripts/gcp/*.sh`, updated `deploy.sh`, `.github/workflows/ci.yml`, `.github/workflows/cd.yml`, `infra/gcp/*`, `infra/terraform/*`, ADR, runbook, and updated `README.md` all pass syntax/lint/test checks.
-- [ ] GCP project `wiki-2-teams-game` bootstrapped with required APIs, Artifact Registry + cleanup policy, 3 dedicated least-privilege SAs, GitHub WIF pool/provider, Cloud Build source bucket, and Cloud Monitoring uptime check + alert policies.
-- [ ] Verified Cloud Build builds and pushes container image with SLSA provenance (`VERIFIED`) and exports SPDX 2.3 SBOM.
-- [ ] Staging Cloud Run service (`wiki-chase-game-staging`) live and passing full HTTP + WebSocket smoke test.
-- [ ] Binary Authorization policy active (`ENFORCED_BLOCK_AND_AUDIT_LOG`) requiring `built-by-cloud-build` attestation.
-- [ ] Production Cloud Run service (`wiki-chase-game`) live with `--binary-authorization=default` on immutable `@sha256:<HEX>` digest and passing full HTTP + WebSocket smoke test + verified Cloud Logging.
-- [ ] GitHub Actions variables configured via `gh` CLI, `feat/gcp-ship-deploy` pushed to `origin`, and all local tests pass with clean commits.
+- [x] `docs/spec/003-gcp-cicd-deploy/{SPEC.md,plan.md,tasks.md}` and `docs/spec/README.md` committed on `feat/gcp-ship-deploy`.
+- [x] `cloudbuild.yaml`, `.gcloudignore`, `scripts/gcp/*.sh`, updated `deploy.sh`, `.github/workflows/ci.yml`, `.github/workflows/cd.yml`, `infra/gcp/*`, `infra/terraform/*`, ADR, runbook, and updated `README.md` all pass syntax/lint/test checks.
+- [x] GCP project `wiki-2-teams-game` bootstrapped with required APIs, Artifact Registry + cleanup policy, 3 dedicated least-privilege SAs, GitHub WIF pool/provider, Cloud Build source bucket, and Cloud Monitoring uptime check + alert policies.
+- [x] Verified Cloud Build builds and pushes container image with SLSA provenance (`VERIFIED`) and exports SPDX 2.3 SBOM.
+- [x] Staging Cloud Run service (`wiki-chase-game-staging`) live and passing full HTTP + WebSocket smoke test.
+- [x] Binary Authorization policy active (`ENFORCED_BLOCK_AND_AUDIT_LOG`) requiring `built-by-cloud-build` attestation.
+- [x] Production Cloud Run service (`wiki-chase-game`) live with `--binary-authorization=default` on immutable `@sha256:<HEX>` digest and passing full HTTP + WebSocket smoke test + verified Cloud Logging.
+- [x] GitHub Actions variables configured via `gh` CLI, `feat/gcp-ship-deploy` pushed to `origin`, and all local tests pass with clean commits.
 
 ---
 
