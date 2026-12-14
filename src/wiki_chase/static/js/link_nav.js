@@ -341,7 +341,7 @@ export class LinkNavigator {
       const toggleBtn = document.createElement("button");
       toggleBtn.type = "button";
       toggleBtn.className = "link-section-toggle";
-      toggleBtn.setAttribute("aria-expanded", "true");
+      toggleBtn.setAttribute("aria-expanded", "false");
       toggleBtn.setAttribute("aria-controls", listId);
 
       const nameSpan = document.createElement("span");
@@ -379,6 +379,7 @@ export class LinkNavigator {
       const listEl = document.createElement("ul");
       listEl.id = listId;
       listEl.className = "link-section-list";
+      listEl.hidden = true;
 
       toggleBtn.addEventListener("click", () => {
         const willHide = !listEl.hidden;
