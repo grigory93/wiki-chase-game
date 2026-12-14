@@ -1,0 +1,12 @@
+# Binary Authorization Policy for Wiki Chase Production Cloud Run
+# Enforces that every production Cloud Run deployment uses an immutable @sha256 digest
+# cryptographically attested by Google Cloud Build (built-by-cloud-build).
+# Note: Cloud Run enforcement is opt-in per service (--binary-authorization=default),
+# so staging (deployed without --binary-authorization) remains unblocked for fast iteration.
+name: projects/wiki-2-teams-game/policy
+globalPolicyEvaluationMode: ENABLE
+defaultAdmissionRule:
+  evaluationMode: REQUIRE_ATTESTATION
+  enforcementMode: ENFORCED_BLOCK_AND_AUDIT_LOG
+  requireAttestationsBy:
+    - projects/wiki-2-teams-game/attestors/built-by-cloud-build

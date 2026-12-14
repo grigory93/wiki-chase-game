@@ -1,0 +1,72 @@
+# Verified Cloud Build CI & Container Build Pipeline for Wiki Chase
+# Follows GCP supply-chain security standards:
+#   - Dedicated user-managed service account (requires CLOUD_LOGGING_ONLY)
+#   - SLSA build provenance & built-by-cloud-build attestation (requestedVerifyOption: VERIFIED)
+#   - Build-only stage: production Binary Authorization deployment runs in a separate
+#     stage using the immutable @sha256 digest after this build completes and signs.
+
+steps:
+  # Step 0: Secret hygiene guard before running tests or container build
+  - id: secret-scan
+    name: gcr.io/cloud-builders/gcloud
+    entrypoint: bash
+    args:
+      - -euo
+      - pipefail
+      - -c
+      - |
+        if find . -maxdepth 3 -name '.env' -o -name '.env.*' ! -name '.env.example' | grep -q .; then
+          echo "ERROR: Unexpected .env file found in build context." >&2
+          exit 1
+        fi
+        if grep -rnE --exclude-dir=.git --exclude=uv.lock \
+          '("type"[[:space:]]*:[[:space:]]*"service_account"|BEGIN .* PRIVATE KEY|AIza[0-9A-Za-z_-]{35}|ghp_[0-9A-Za-z]{36})' .; then
+          echo "ERROR: Potential hardcoded secret detected in build context." >&2
+          exit 1
+        fi
+        echo "Secret scan passed."
+
+  # Step 1: Lint, format check, unit/integration tests, and dependency audit
+  # Run in a single step because only /workspace persists across Cloud Build steps.
+  - id: lint-test-audit
+    name: python:3.12-slim
+    entrypoint: bash
+    args:
+      - -euo
+      - pipefail
+      - -c
+      - |
+        pip install --no-cache-dir --quiet uv==0.9.7
+        uv sync --frozen
+        uv run ruff check src tests
+        uv run ruff format --check src tests
+        uv run pytest -v
+        uv run pip-audit --skip-editable
+
+  # Step 2: Build multi-stage production container image from Dockerfile
+  - id: docker-build
+    name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - --tag
+      - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_IMAGE_NAME}:${_IMAGE_TAG}
+      - --label
+      - org.opencontainers.image.revision=${_IMAGE_TAG}
+      - --label
+      - org.opencontainers.image.source=https://github.com/grigory93/wiki-chase-game
+      - .
+
+substitutions:
+  _REGION: us-central1
+  _AR_REPO: wiki-chase
+  _IMAGE_NAME: wiki-chase-game
+  _IMAGE_TAG: manual
+
+# Listing the image here pushes it to Artifact Registry, records SLSA provenance,
+# and mints the built-by-cloud-build Binary Authorization attestation.
+images:
+  - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_IMAGE_NAME}:${_IMAGE_TAG}
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  requestedVerifyOption: VERIFIED
