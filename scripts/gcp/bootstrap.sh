@@ -265,10 +265,11 @@ for policy in desired_policies:
     try:
         with urllib.request.urlopen(create_req, timeout=30) as resp:
             created = json.load(resp)
-            print(f"[INFO] Created alert policy: {created.get(\"displayName\")}", file=sys.stderr)
+            created_name = created.get("displayName")
+            print(f"[INFO] Created alert policy: {created_name}", file=sys.stderr)
     except urllib.error.HTTPError as exc:
         err_body = exc.read().decode("utf-8", errors="replace")
-        print(f"[ERROR] Failed creating alert policy \"{name}\": HTTP {exc.code} {err_body}", file=sys.stderr)
+        print(f"[ERROR] Failed creating alert policy {name}: HTTP {exc.code} {err_body}", file=sys.stderr)
         sys.exit(1)
 ' "${GCP_PROJECT_ID}" "${REPO_ROOT}/infra/gcp/monitoring/alert-policies.json" "${GCP_ALERT_CHANNELS:-}"
 
