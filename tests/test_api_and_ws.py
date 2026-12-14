@@ -100,6 +100,18 @@ def test_html_templates_dom_contract_aria_and_js_element_id_parity() -> None:
     assert room_soup.select_one("#timer-own") is None
     assert room_soup.select_one("#minimap-own-box #finish-own") is not None
     assert room_soup.select_one("#minimap-opp-box #finish-opp") is not None
+    # V3 Trace node inspectors, scroll fade wrappers, optional team disclosures & Reveal celebration
+    assert room_soup.select_one("#minimap-own-box .trace-scroll-wrap #minimap-own") is not None
+    assert room_soup.select_one("#minimap-opp-box .trace-scroll-wrap #minimap-opp") is not None
+    assert room_soup.select_one("#minimap-own-box #inspector-own") is not None
+    assert room_soup.select_one("#minimap-opp-box #inspector-opp") is not None
+    assert room_soup.select_one("#team-a-details") is not None
+    assert room_soup.select_one("#team-b-details") is not None
+    assert room_soup.select_one("#hud-team-info") is not None
+    assert room_soup.select_one("#reveal-header") is not None
+    assert room_soup.select_one("#reveal-trophy") is not None
+    assert room_soup.select_one("#reveal-confetti") is not None
+    assert room_soup.select_one("#reveal-crossings-summary") is not None
     resizer = room_soup.select_one("#link-nav-resizer")
     assert resizer is not None and resizer.get("role") == "separator"
     # Assets load from a content-hashed path so browsers never mix fresh HTML with stale JS
@@ -640,3 +652,258 @@ def test_ws_non_host_reconnect_teammate_scroll_sync_and_malformed_json() -> None
                         m["type"] == "room_state" and all(p["connected"] for p in m["players"])
                     ),
                 )
+
+
+def test_late_join_mid_race_websocket_sync_and_notification() -> None:
+    with _make_client() as client:
+        code = client.post("/api/rooms", json={"mode": "two_team"}).json()["room_code"]
+        with (
+            client.websocket_connect(f"/ws/{code}") as ws1,
+            client.websocket_connect(f"/ws/{code}") as ws2,
+        ):
+            ws1.send_json({"type": "join", "nickname": "Alice", "client_token": "lj-1"})
+            _drain_until(ws1, lambda m: m["type"] == "room_state")
+            ws2.send_json({"type": "join", "nickname": "Bob", "client_token": "lj-2"})
+            _drain_until(ws2, lambda m: m["type"] == "room_state")
+            _drain_until(ws1, lambda m: m["type"] == "room_state" and len(m["players"]) == 2)
+
+            ws1.send_json({"type": "host_assign_teams"})
+            _drain_until(ws1, lambda m: m["phase"] == "TEAM_ASSIGNMENT")
+            _drain_until(ws2, lambda m: m["phase"] == "TEAM_ASSIGNMENT")
+
+            ws1.send_json({"type": "host_confirm_teams"})
+            st1 = _drain_until(ws1, lambda m: m["phase"] == "PAGE_PICK")[-1]
+            _drain_until(ws2, lambda m: m["phase"] == "PAGE_PICK")
+
+            ws1.send_json({"type": "pick_page", "title": "Roger Federer"})
+            ws2.send_json({"type": "pick_page", "title": "Banana"})
+            _drain_until(ws1, lambda m: m["type"] == "own_article")
+            _drain_until(ws2, lambda m: m["type"] == "own_article")
+
+            # Advance Team A by 1 hop so the opponent has a hidden intermediate node
+            driver_ws = ws1 if st1["self"]["team_id"] == "A" else ws2
+            other_ws = ws2 if driver_ws is ws1 else ws1
+            driver_ws.send_json({"type": "navigate", "expected_node_id": "A_n0", "link_id": "L1"})
+            _drain_until(
+                driver_ws,
+                lambda m: m["type"] == "own_article" and m["node_id"] == "A_n1",
+            )
+            _drain_until(other_ws, lambda m: m["type"] == "drama_alert" and m["kind"] == "move")
+
+            # 3rd player late-joins during RACING
+            with client.websocket_connect(f"/ws/{code}") as ws3:
+                ws3.send_json({"type": "join", "nickname": "Cara", "client_token": "lj-3"})
+                late_msgs = _drain_until(ws3, lambda m: m["type"] == "own_article")
+                late_state = next(m for m in late_msgs if m["type"] == "room_state")
+                late_own_art = late_msgs[-1]
+                late_tid = late_state["self"]["team_id"]
+                assert late_tid in {"A", "B"}
+                assert late_state["self"]["is_driver"] is False
+                assert late_own_art["node_id"] == late_state["teams"][late_tid]["current_node_id"]
+                assert not any(m["type"] == "player_joined" for m in late_msgs)
+
+                # Opponent intermediate node title stays redacted for late joiner
+                opp_tid = "B" if late_tid == "A" else "A"
+                for node in late_state["teams"][opp_tid]["nodes"]:
+                    if node["depth"] > 0 and node["status"] != "target":
+                        assert node["display_title"] is None
+
+                # Existing players receive player_joined notification with team info
+                joined_note = _drain_until(ws1, lambda m: m["type"] == "player_joined")[-1]
+                assert joined_note["nickname"] == "Cara"
+                assert joined_note["team_id"] == late_tid
+                assert joined_note["team_name"] == late_state["teams"][late_tid]["name"]
+
+
+def test_team_meeting_link_and_notes_recipient_privacy_over_websocket() -> None:
+    with _make_client() as client:
+        code = client.post("/api/rooms", json={"mode": "two_team"}).json()["room_code"]
+        with (
+            client.websocket_connect(f"/ws/{code}") as ws_host,
+            client.websocket_connect(f"/ws/{code}") as ws_guest,
+        ):
+            ws_host.send_json({"type": "join", "nickname": "Alice", "client_token": "tl-1"})
+            _drain_until(ws_host, lambda m: m["type"] == "room_state")
+            ws_guest.send_json({"type": "join", "nickname": "Bob", "client_token": "tl-2"})
+            _drain_until(ws_guest, lambda m: m["type"] == "room_state")
+            _drain_until(ws_host, lambda m: m["type"] == "room_state" and len(m["players"]) == 2)
+
+            ws_host.send_json({"type": "host_assign_teams"})
+            st_host_assign = _drain_until(ws_host, lambda m: m["phase"] == "TEAM_ASSIGNMENT")[-1]
+            st_guest_assign = _drain_until(ws_guest, lambda m: m["phase"] == "TEAM_ASSIGNMENT")[-1]
+
+            # Host sets private links & notes for both teams during TEAM_ASSIGNMENT
+            ws_host.send_json(
+                {
+                    "type": "host_rename_teams",
+                    "team_a_name": "Alpha",
+                    "team_b_name": "Beta",
+                    "team_a_meeting_url": "https://meet.google.com/alpha-secret",
+                    "team_a_notes": "Alpha private note",
+                    "team_b_meeting_url": "https://meet.google.com/beta-secret",
+                    "team_b_notes": "Beta private note",
+                }
+            )
+            st_host_updated = _drain_until(
+                ws_host,
+                lambda m: m["type"] == "room_state" and m["teams"]["A"]["name"] == "Alpha",
+            )[-1]
+            st_guest_updated = _drain_until(
+                ws_guest,
+                lambda m: m["type"] == "room_state" and m["teams"]["A"]["name"] == "Alpha",
+            )[-1]
+
+            # Host can see both during TEAM_ASSIGNMENT to edit them
+            assert (
+                st_host_updated["teams"]["A"]["meeting_url"]
+                == "https://meet.google.com/alpha-secret"
+            )
+            assert (
+                st_host_updated["teams"]["B"]["meeting_url"]
+                == "https://meet.google.com/beta-secret"
+            )
+
+            # Non-host guest sees ONLY their own team's link/notes
+            guest_tid = st_guest_assign["self"]["team_id"]
+            guest_opp_tid = "B" if guest_tid == "A" else "A"
+            assert st_guest_updated["teams"][guest_tid]["meeting_url"] is not None
+            assert st_guest_updated["teams"][guest_tid]["notes"] is not None
+            assert st_guest_updated["teams"][guest_opp_tid]["meeting_url"] is None
+            assert st_guest_updated["teams"][guest_opp_tid]["notes"] is None
+
+            # Once confirmed into PAGE_PICK, EVEN THE HOST only sees their own team's link/notes
+            ws_host.send_json({"type": "host_confirm_teams"})
+            st_host_pick = _drain_until(ws_host, lambda m: m["phase"] == "PAGE_PICK")[-1]
+            st_guest_pick = _drain_until(ws_guest, lambda m: m["phase"] == "PAGE_PICK")[-1]
+            host_tid = st_host_assign["self"]["team_id"]
+            host_opp_tid = "B" if host_tid == "A" else "A"
+            assert st_host_pick["teams"][host_tid]["meeting_url"] is not None
+            assert st_host_pick["teams"][host_opp_tid]["meeting_url"] is None
+            assert st_host_pick["teams"][host_opp_tid]["notes"] is None
+            assert st_guest_pick["teams"][guest_tid]["meeting_url"] is not None
+            assert st_guest_pick["teams"][guest_opp_tid]["meeting_url"] is None
+            assert st_guest_pick["teams"][guest_opp_tid]["notes"] is None
+
+
+def test_opponent_trace_reveal_timing_and_node_dwell_timestamps() -> None:
+    """Opponent trace titles stay hidden during play, reveal on finish, and to all on REVEAL."""
+    with _make_client() as client:
+        code = client.post("/api/rooms", json={"mode": "two_team"}).json()["room_code"]
+        with (
+            client.websocket_connect(f"/ws/{code}") as ws1,
+            client.websocket_connect(f"/ws/{code}") as ws2,
+        ):
+            ws1.send_json({"type": "join", "nickname": "Alice", "client_token": "rv-1"})
+            _drain_until(ws1, lambda m: m["type"] == "room_state")
+            ws2.send_json({"type": "join", "nickname": "Bob", "client_token": "rv-2"})
+            _drain_until(ws2, lambda m: m["type"] == "room_state")
+            _drain_until(ws1, lambda m: m["type"] == "room_state" and len(m["players"]) == 2)
+
+            ws1.send_json({"type": "host_assign_teams"})
+            _drain_until(ws1, lambda m: m["phase"] == "TEAM_ASSIGNMENT")
+            _drain_until(ws2, lambda m: m["phase"] == "TEAM_ASSIGNMENT")
+            ws1.send_json({"type": "host_confirm_teams"})
+            st1 = _drain_until(ws1, lambda m: m["phase"] == "PAGE_PICK")[-1]
+            _drain_until(ws2, lambda m: m["phase"] == "PAGE_PICK")
+
+            ws1.send_json({"type": "pick_page", "title": "Roger Federer"})
+            ws2.send_json({"type": "pick_page", "title": "Banana"})
+            st_race_1 = _drain_until(ws1, lambda m: m.get("phase") == "RACING")[-1]
+            _drain_until(ws1, lambda m: m["type"] == "own_article")
+            _drain_until(ws2, lambda m: m["type"] == "own_article")
+
+            start_title = st_race_1["start_title"]
+            target_title = st_race_1["target_title"]
+
+            # Identify ws for Team A and Team B
+            ws_a = ws1 if st1["self"]["team_id"] == "A" else ws2
+            ws_b = ws2 if ws_a is ws1 else ws1
+
+            # Both teams make 1 intermediate hop so both have non-start/non-target nodes
+            if start_title == "Roger Federer":
+                # A: Roger Federer -> Switzerland (L1) -> Banana
+                # B: Roger Federer -> Tennis (L2)
+                ws_a.send_json({"type": "navigate", "expected_node_id": "A_n0", "link_id": "L1"})
+                art_a1 = _drain_until(
+                    ws_a, lambda m: m["type"] == "own_article" and m["node_id"] == "A_n1"
+                )[-1]
+                st_b_mid = _drain_until(
+                    ws_b,
+                    lambda m: m["type"] == "room_state" and len(m["teams"]["A"]["nodes"]) == 2,
+                )[-1]
+                # While racing, Team B must NOT see Team A's intermediate node title
+                a_mid = next(n for n in st_b_mid["teams"]["A"]["nodes"] if n["depth"] == 1)
+                assert a_mid["display_title"] is None
+
+                ws_b.send_json({"type": "navigate", "expected_node_id": "B_n0", "link_id": "L2"})
+                _drain_until(ws_b, lambda m: m["type"] == "own_article" and m["node_id"] == "B_n1")
+                _drain_until(
+                    ws_a,
+                    lambda m: m["type"] == "room_state" and len(m["teams"]["B"]["nodes"]) == 2,
+                )
+
+                # Team A reaches Banana -> WINNER_DECLARED
+                win_link = next(
+                    item["link_id"]
+                    for sec in art_a1["link_sections"]
+                    for item in sec["links"]
+                    if item["target_title"] == target_title
+                )
+                ws_a.send_json(
+                    {"type": "navigate", "expected_node_id": "A_n1", "link_id": win_link}
+                )
+                st_a_win = _drain_until(ws_a, lambda m: m.get("phase") == "WINNER_DECLARED")[-1]
+                st_b_win = _drain_until(ws_b, lambda m: m.get("phase") == "WINNER_DECLARED")[-1]
+
+                # Winner (Team A) immediately sees Team B's intermediate node title
+                b_mid_for_a = next(n for n in st_a_win["teams"]["B"]["nodes"] if n["depth"] == 1)
+                assert b_mid_for_a["display_title"] == "Tennis"
+                # Runner-up (Team B) still sees None for Team A's intermediate node until REVEAL
+                a_mid_for_b = next(n for n in st_b_win["teams"]["A"]["nodes"] if n["depth"] == 1)
+                assert a_mid_for_b["display_title"] is None
+
+                # Runner-up chooses Reveal -> BOTH teams see all titles & dwell timestamps
+                ws_b.send_json({"type": "runner_up_action", "action": "reveal"})
+                st_b_rev = _drain_until(ws_b, lambda m: m.get("phase") == "REVEAL")[-1]
+                a_mid_rev = next(n for n in st_b_rev["teams"]["A"]["nodes"] if n["depth"] == 1)
+                assert a_mid_rev["display_title"] == "Switzerland"
+                assert a_mid_rev["left_at_ms"] is not None
+                assert a_mid_rev["source_url"].startswith("https://en.wikipedia.org/wiki/")
+            else:
+                # Coin flip picked Start=Banana, Target=Roger Federer
+                # A: Banana -> Yellow (L1) -> Switzerland -> Roger Federer
+                ws_a.send_json({"type": "navigate", "expected_node_id": "A_n0", "link_id": "L1"})
+                art_a1 = _drain_until(
+                    ws_a, lambda m: m["type"] == "own_article" and m["node_id"] == "A_n1"
+                )[-1]
+                switz_link = next(
+                    item["link_id"]
+                    for sec in art_a1["link_sections"]
+                    for item in sec["links"]
+                    if item["target_title"] == "Switzerland"
+                )
+                ws_a.send_json(
+                    {"type": "navigate", "expected_node_id": "A_n1", "link_id": switz_link}
+                )
+                art_a2 = _drain_until(
+                    ws_a, lambda m: m["type"] == "own_article" and m["node_id"] == "A_n2"
+                )[-1]
+                fed_link = next(
+                    item["link_id"]
+                    for sec in art_a2["link_sections"]
+                    for item in sec["links"]
+                    if item["target_title"] == target_title
+                )
+                ws_a.send_json(
+                    {"type": "navigate", "expected_node_id": "A_n2", "link_id": fed_link}
+                )
+                _drain_until(ws_a, lambda m: m.get("phase") == "WINNER_DECLARED")
+                st_b_win = _drain_until(ws_b, lambda m: m.get("phase") == "WINNER_DECLARED")[-1]
+                a_mid_for_b = next(n for n in st_b_win["teams"]["A"]["nodes"] if n["depth"] == 1)
+                assert a_mid_for_b["display_title"] is None
+
+                ws_b.send_json({"type": "runner_up_action", "action": "reveal"})
+                st_b_rev = _drain_until(ws_b, lambda m: m.get("phase") == "REVEAL")[-1]
+                a_mid_rev = next(n for n in st_b_rev["teams"]["A"]["nodes"] if n["depth"] == 1)
+                assert a_mid_rev["display_title"] == "Yellow"
+                assert a_mid_rev["left_at_ms"] is not None
