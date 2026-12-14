@@ -15,12 +15,12 @@ steps:
       - pipefail
       - -c
       - |
-        if find . -maxdepth 3 -name '.env' -o -name '.env.*' ! -name '.env.example' | grep -q .; then
+        if find . -maxdepth 3 \( -name '.env' -o \( -name '.env.*' ! -name '.env.example' \) \) | grep -q .; then
           echo "ERROR: Unexpected .env file found in build context." >&2
           exit 1
         fi
         if grep -rnE --exclude-dir=.git --exclude=uv.lock \
-          '("type"[[:space:]]*:[[:space:]]*"service_account"|BEGIN .* PRIVATE KEY|AIza[0-9A-Za-z_-]{35}|ghp_[0-9A-Za-z]{36})' .; then
+          '("type"[[:space:]]*:[[:space:]]*"service[_]account"|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|AIza[0-9A-Za-z_-]{35}|ghp_[0-9A-Za-z]{36})' .; then
           echo "ERROR: Potential hardcoded secret detected in build context." >&2
           exit 1
         fi
