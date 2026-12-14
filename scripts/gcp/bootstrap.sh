@@ -223,10 +223,7 @@ gcloud iam service-accounts add-iam-policy-binding "${DEPLOYER_SA}" \
 
 # 5. Cloud Monitoring PromQL Alert Policies (idempotent by displayName via Monitoring v3 API)
 log_info "Provisioning Cloud Monitoring PromQL alert policies..."
-gcloud auth print-access-token --quiet | python3 - \
-  "${GCP_PROJECT_ID}" \
-  "${REPO_ROOT}/infra/gcp/monitoring/alert-policies.json" \
-  "${GCP_ALERT_CHANNELS:-}" <<'PYEOF'
+gcloud auth print-access-token --quiet | python3 -c '
 import json
 import sys
 import urllib.error
@@ -234,6 +231,9 @@ import urllib.request
 
 project_id, policies_path, channels_csv = sys.argv[1], sys.argv[2], sys.argv[3]
 token = sys.stdin.read().strip()
+if not token:
+    print("[ERROR] Empty access token received from gcloud auth print-access-token.", file=sys.stderr)
+    sys.exit(1)
 channels = [c.strip() for c in channels_csv.split(",") if c.strip()]
 
 base_url = f"https://monitoring.googleapis.com/v3/projects/{project_id}/alertPolicies"
@@ -265,12 +265,12 @@ for policy in desired_policies:
     try:
         with urllib.request.urlopen(create_req, timeout=30) as resp:
             created = json.load(resp)
-            print(f"[INFO] Created alert policy: {created.get('displayName')}", file=sys.stderr)
+            print(f"[INFO] Created alert policy: {created.get(\"displayName\")}", file=sys.stderr)
     except urllib.error.HTTPError as exc:
         err_body = exc.read().decode("utf-8", errors="replace")
-        print(f"[ERROR] Failed creating alert policy '{name}': HTTP {exc.code} {err_body}", file=sys.stderr)
+        print(f"[ERROR] Failed creating alert policy \"{name}\": HTTP {exc.code} {err_body}", file=sys.stderr)
         sys.exit(1)
-PYEOF
+' "${GCP_PROJECT_ID}" "${REPO_ROOT}/infra/gcp/monitoring/alert-policies.json" "${GCP_ALERT_CHANNELS:-}"
 
 cat <<EOF
 
