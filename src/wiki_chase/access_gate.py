@@ -15,6 +15,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import os
 import re
 import secrets
 import time
@@ -22,12 +23,13 @@ from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
 from urllib.parse import parse_qs, urlparse
 
-from fastapi import FastAPI, Request, WebSocket
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
+from starlette.requests import ClientDisconnect
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 logger = logging.getLogger(__name__)
 
@@ -36,8 +38,11 @@ ROOM_COOKIE_NAME = "wiki_chase_room_access"
 
 _UNLOCK_PATH = "/access/unlock"
 _MAX_UNLOCK_BODY_BYTES = 4096
+_MAX_COOKIE_TOKEN_LEN = 512
+_MAX_EXP_DIGITS = 16
 _MAX_ROOM_COOKIE_CODES = 3
 _ROOM_PATH_RE = re.compile(r"^/room/([^/]+)$")
+_WS_PATH_RE = re.compile(r"^/ws/([^/]+)$")
 _ROOM_CODE_CLEAN_RE = re.compile(r"[^A-Z0-9]")
 
 _ALWAYS_OPEN_EXACT = frozenset({"/health", "/healthz", "/favicon.ico"})
@@ -53,8 +58,8 @@ class AccessGateConfig:
     access_code_file: str = ""
     access_cookie_ttl_seconds: int = 2592000  # 30 days
     room_access_cookie_ttl_seconds: int = 14400  # 4 hours
-    secret_cache_ttl_seconds: float = 30.0
-    secret_mismatch_refresh_cooldown_seconds: float = 2.0
+    secret_cache_ttl_seconds: float = 5.0
+    secret_refresh_cooldown_seconds: float = 2.0
     max_failed_attempts_per_ip: int = 10
     failed_attempt_window_seconds: float = 300.0
     global_max_failed_attempts: int = 100
@@ -67,54 +72,61 @@ class AccessGateConfig:
         return bool(self.access_code.strip() or self.access_code_file.strip())
 
 
-class AccessGateHandle(Protocol):
-    """Minimal surface exposed back to the host application (e.g. for WebSocket pre-check)."""
-
-    @property
-    def is_enabled(self) -> bool: ...
-
-    def allow_websocket(self, websocket: WebSocket, room_code: str) -> bool: ...
-
-
 def normalize_room_code(raw: str) -> str:
     """Normalize a raw room code path segment identically to the room route."""
     return _ROOM_CODE_CLEAN_RE.sub("", raw.upper())[:12]
 
 
-def _extract_client_key(request: Request) -> str:
-    """Extract client IP key, normalizing IPv6 to /64 to prevent subnet bypasses."""
-    forwarded = request.headers.get("x-forwarded-for")
-    raw_ip = ""
-    if forwarded:
-        parts = [part.strip() for part in forwarded.split(",") if part.strip()]
-        if parts:
-            raw_ip = parts[-1]
-    if not raw_ip and request.client:
-        raw_ip = request.client.host
+def _normalize_ip_key(raw_ip: str) -> str:
+    """Normalize IP strings; preserve IPv4-mapped IPv6 as IPv4 and mask native IPv6 to /64."""
     if not raw_ip:
         return "unknown"
-
     try:
         addr = ipaddress.ip_address(raw_ip)
     except ValueError:
         return raw_ip[:64]
 
     if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            return addr.ipv4_mapped.compressed
         net = ipaddress.ip_network(f"{addr.compressed}/64", strict=False)
         return str(net)
     return addr.compressed
+
+
+def _extract_client_key_from_headers(
+    headers: dict[str, str],
+    client_host: str | None,
+) -> str:
+    forwarded = headers.get("x-forwarded-for", "")
+    raw_ip = ""
+    if forwarded:
+        parts = [part.strip() for part in forwarded.split(",") if part.strip()]
+        if parts:
+            raw_ip = parts[-1]
+    if not raw_ip and client_host:
+        raw_ip = client_host
+    return _normalize_ip_key(raw_ip)
+
+
+def _extract_client_key(request: Request) -> str:
+    headers = {"x-forwarded-for": request.headers.get("x-forwarded-for", "")}
+    client_host = request.client.host if request.client else None
+    return _extract_client_key_from_headers(headers, client_host)
 
 
 def _is_https_request(request: Request) -> bool:
     if request.url.scheme == "https":
         return True
     proto = request.headers.get("x-forwarded-proto", "")
-    first_hop = proto.split(",", 1)[0].strip().lower()
-    return first_hop == "https"
+    if not proto:
+        return False
+    parts = [part.strip().lower() for part in proto.split(",") if part.strip()]
+    return bool(parts and parts[-1] == "https")
 
 
 def _is_same_origin_post(request: Request) -> bool:
-    """Prevent cross-site form/fetch lockout DoS via Sec-Fetch-Site and Origin checks."""
+    """Prevent cross-site form/fetch lockout DoS via Sec-Fetch-Site and Origin+scheme checks."""
     sec_fetch_site = request.headers.get("sec-fetch-site", "").strip().lower()
     if sec_fetch_site and sec_fetch_site not in {"same-origin", "none"}:
         return False
@@ -126,9 +138,20 @@ def _is_same_origin_post(request: Request) -> bool:
     if not host:
         return False
     parsed = urlparse(origin)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+    expected_scheme = "https" if _is_https_request(request) else "http"
+    if parsed.scheme != expected_scheme or not parsed.netloc:
         return False
     return parsed.netloc.lower() == host.lower()
+
+
+def _is_allowed_magic_link_get(request: Request) -> bool:
+    """Allow top-level browser navigations to GET /?code=..., block cross-site subresource DoS."""
+    sec_fetch_site = request.headers.get("sec-fetch-site", "").strip().lower()
+    if sec_fetch_site != "cross-site":
+        return True
+    sec_fetch_mode = request.headers.get("sec-fetch-mode", "").strip().lower()
+    sec_fetch_dest = request.headers.get("sec-fetch-dest", "").strip().lower()
+    return sec_fetch_mode == "navigate" and sec_fetch_dest == "document"
 
 
 def _wants_json(request: Request) -> bool:
@@ -176,25 +199,26 @@ class _FailureRateLimiter:
             bucket.popleft()
 
     def retry_after_seconds(self, key: str) -> int:
-        """Return positive retry-after seconds if key or global budget is locked out, else 0."""
+        """Return max retry-after seconds across global and per-IP buckets, or 0 if not locked."""
         now = time.monotonic()
+        global_retry = 0
         if self._global_max > 0:
             self._trim(self._global_hits, now, self._global_window)
             if len(self._global_hits) >= self._global_max:
                 remaining = self._global_window - (now - self._global_hits[0])
-                return max(1, int(remaining) + 1)
+                global_retry = max(1, int(remaining) + 1)
 
+        ip_retry = 0
         bucket = self._buckets.get(key)
-        if bucket is None:
-            return 0
-        self._trim(bucket, now, self._window)
-        if not bucket:
-            self._buckets.pop(key, None)
-            return 0
-        if len(bucket) >= self._max:
-            remaining = self._window - (now - bucket[0])
-            return max(1, int(remaining) + 1)
-        return 0
+        if bucket is not None:
+            self._trim(bucket, now, self._window)
+            if not bucket:
+                self._buckets.pop(key, None)
+            elif len(bucket) >= self._max:
+                remaining = self._window - (now - bucket[0])
+                ip_retry = max(1, int(remaining) + 1)
+
+        return max(global_retry, ip_retry)
 
     def record_failure(self, key: str) -> int:
         """Record a failed attempt and return retry-after seconds if now locked out."""
@@ -216,7 +240,6 @@ class _FailureRateLimiter:
         return self.retry_after_seconds(key)
 
     def _prune(self, now: float) -> None:
-        # First pass: drop expired entries.
         expired = [
             k for k, b in list(self._buckets.items()) if not b or (now - b[-1]) > self._window
         ]
@@ -226,7 +249,6 @@ class _FailureRateLimiter:
         if len(self._buckets) < self._max_keys:
             return
 
-        # Second pass: evict oldest non-locked-out entries before touching locked-out ones.
         for k, b in list(self._buckets.items()):
             self._trim(b, now, self._window)
             if len(b) < self._max:
@@ -239,67 +261,98 @@ class _FailureRateLimiter:
 
 
 class _PasscodeProvider:
-    """Async, single-flight passcode provider supporting direct config or mounted secret file.
-
-    Strictly distinguishes unconfigured (disabled) from configured-but-unreadable (fail-closed).
-    """
+    """Async, single-flight, fail-closed passcode provider for config or mounted secret file."""
 
     def __init__(self, config: AccessGateConfig) -> None:
         self._config = config
         self._direct_code = config.access_code.strip()
         self._file_path = config.access_code_file.strip()
+        if self._direct_code and self._file_path:
+            logger.warning(
+                "Both access_code and access_code_file are set; access_code takes precedence."
+            )
         self._lock = asyncio.Lock()
         self._cached_code: str | None = self._direct_code or None
-        self._loaded_at: float = 0.0
-        self._last_forced_refresh: float = 0.0
+        self._cached_stat: tuple[int, int, int] | None = None
+        self._last_attempt_at: float = float("-inf")
+        self._last_forced_refresh_at: float = float("-inf")
 
     @property
     def is_enabled(self) -> bool:
         return bool(self._direct_code or self._file_path)
 
+    def _read_secret_file_sync(
+        self, *, bypass_stat_cache: bool = False
+    ) -> tuple[str | None, tuple[int, int, int] | None]:
+        """Blocking helper executed off the event loop via asyncio.to_thread."""
+        st = os.stat(self._file_path)
+        sig = (st.st_mtime_ns, st.st_ino, st.st_size)
+        if not bypass_stat_cache and sig == self._cached_stat and self._cached_code is not None:
+            return self._cached_code, sig
+        raw = Path(self._file_path).read_text(encoding="utf-8")
+        cleaned = raw.strip()
+        if not cleaned:
+            return None, sig
+        return cleaned, sig
+
     async def get_active_code(self, *, force_refresh: bool = False) -> str | None:
-        """Return active passcode, or None if configured secret cannot be loaded (fail-closed)."""
+        """Return active passcode, or None if configured secret is unavailable (fail-closed)."""
         if self._direct_code:
             return self._direct_code
         if not self._file_path:
             return None
 
         now = time.monotonic()
-        if not force_refresh and self._cached_code is not None:
-            if (now - self._loaded_at) < self._config.secret_cache_ttl_seconds:
+        if not force_refresh:
+            # Fast path: reuse cached result within TTL (or short error retry window)
+            window = (
+                self._config.secret_cache_ttl_seconds
+                if self._cached_code is not None
+                else self._config.secret_refresh_cooldown_seconds
+            )
+            if (now - self._last_attempt_at) < window:
+                # Quick stat check only if cache is older than cooldown? No, avoid sync stat on
+                # event loop; check via force_refresh on cookie/passcode mismatch.
                 return self._cached_code
-
-        if force_refresh and (
-            (now - self._last_forced_refresh)
-            < self._config.secret_mismatch_refresh_cooldown_seconds
-        ):
+        elif (now - self._last_forced_refresh_at) < self._config.secret_refresh_cooldown_seconds:
             return self._cached_code
 
         async with self._lock:
             now = time.monotonic()
-            if not force_refresh and self._cached_code is not None:
-                if (now - self._loaded_at) < self._config.secret_cache_ttl_seconds:
+            if not force_refresh:
+                window = (
+                    self._config.secret_cache_ttl_seconds
+                    if self._cached_code is not None
+                    else self._config.secret_refresh_cooldown_seconds
+                )
+                if (now - self._last_attempt_at) < window:
                     return self._cached_code
-            if force_refresh:
+            else:
                 if (
-                    now - self._last_forced_refresh
-                ) < self._config.secret_mismatch_refresh_cooldown_seconds:
+                    now - self._last_forced_refresh_at
+                ) < self._config.secret_refresh_cooldown_seconds:
                     return self._cached_code
-                self._last_forced_refresh = now
+                self._last_forced_refresh_at = now
 
+            self._last_attempt_at = now
             try:
-                raw = await asyncio.to_thread(Path(self._file_path).read_text, encoding="utf-8")
-                cleaned = raw.strip()
-            except OSError:
-                logger.warning("Failed reading access code secret file; keeping last-known-good.")
-                return self._cached_code
+                loaded, sig = await asyncio.to_thread(
+                    self._read_secret_file_sync, bypass_stat_cache=force_refresh
+                )
+            except (OSError, UnicodeDecodeError):
+                logger.warning("Failed reading access code secret file; failing closed.")
+                self._cached_code = None
+                self._cached_stat = None
+                return None
 
-            if not cleaned:
-                logger.warning("Access code secret file is empty; keeping last-known-good.")
-                return self._cached_code
+            if loaded is None:
+                logger.warning("Access code secret file is empty; failing closed.")
+                self._cached_code = None
+                self._cached_stat = sig
+                return None
 
-            self._cached_code = cleaned
-            self._loaded_at = now
+            self._cached_code = loaded
+            self._cached_stat = sig
             return self._cached_code
 
 
@@ -338,12 +391,30 @@ class _PasscodeAccessGate:
     def is_enabled(self) -> bool:
         return self._provider.is_enabled
 
-    def allow_websocket(self, websocket: WebSocket, room_code: str) -> bool:
-        """Gate WebSocket connections before accept() to prevent concurrency exhaustion."""
-        if not self.is_enabled:
-            return True
-        clean = normalize_room_code(room_code)
-        return bool(clean and self._room_exists(clean))
+    def allow_websocket_scope(self, scope: Scope) -> bool:
+        """Gate WebSocket connections at ASGI layer before accept()."""
+        path = scope.get("path", "")
+        ws_match = _WS_PATH_RE.match(path)
+        if ws_match is None:
+            return False
+
+        raw_headers = {
+            k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])
+        }
+        client = scope.get("client")
+        client_host = client[0] if client else None
+        client_key = _extract_client_key_from_headers(raw_headers, client_host)
+
+        if self._room_404_limiter.retry_after_seconds(client_key) > 0:
+            return False
+
+        raw_code = ws_match.group(1)
+        code = raw_code.upper()
+        # Match websocket_endpoint exactly (reject trailing junk like ABC123-junk)
+        if not code or normalize_room_code(code) != code or not self._room_exists(code):
+            self._room_404_limiter.record_failure(client_key)
+            return False
+        return True
 
     @staticmethod
     def _host_signing_key(active_code: str) -> bytes:
@@ -364,34 +435,40 @@ class _PasscodeAccessGate:
         return f"{payload}.{sig}"
 
     def _verify_host_cookie(self, token: str | None, active_code: str) -> bool:
-        if not token or not token.isascii():
+        if not token or len(token) > _MAX_COOKIE_TOKEN_LEN or not token.isascii():
             return False
         parts = token.split(".")
         if len(parts) != 2:
             return False
         exp_str, sig = parts
-        if not exp_str.isdigit() or len(sig) != 64:
+        if not exp_str or len(exp_str) > _MAX_EXP_DIGITS or not exp_str.isdigit() or len(sig) != 64:
             return False
-        if int(exp_str) < int(time.time()):
-            return False
+        # Authenticate BEFORE parsing int(exp_str)
         expected = hmac.new(
             self._host_signing_key(active_code),
             exp_str.encode("ascii"),
             hashlib.sha256,
         ).hexdigest()
-        return hmac.compare_digest(sig, expected)
+        if not hmac.compare_digest(sig, expected):
+            return False
+        return int(exp_str) >= int(time.time())
 
     def _extract_valid_room_codes(self, token: str | None) -> list[str]:
-        if not token or not token.isascii():
+        if not token or len(token) > _MAX_COOKIE_TOKEN_LEN or not token.isascii():
             return []
         parts = token.split(".")
         if len(parts) != 3:
             return []
         codes_csv, exp_str, sig = parts
-        if not codes_csv or not exp_str.isdigit() or len(sig) != 64:
+        if (
+            not codes_csv
+            or not exp_str
+            or len(exp_str) > _MAX_EXP_DIGITS
+            or not exp_str.isdigit()
+            or len(sig) != 64
+        ):
             return []
-        if int(exp_str) < int(time.time()):
-            return []
+        # Authenticate BEFORE parsing int(exp_str)
         payload = f"{codes_csv}.{exp_str}"
         expected = hmac.new(
             self._room_cookie_key,
@@ -399,6 +476,8 @@ class _PasscodeAccessGate:
             hashlib.sha256,
         ).hexdigest()
         if not hmac.compare_digest(sig, expected):
+            return []
+        if int(exp_str) < int(time.time()):
             return []
         codes = [c for c in codes_csv.split(",") if c and normalize_room_code(c) == c]
         return [c for c in codes if self._room_exists(c)]
@@ -486,19 +565,36 @@ class _PasscodeAccessGate:
         return response
 
     async def _verify_passcode(self, submitted: str) -> tuple[bool, str | None]:
-        """Verify submitted passcode, refreshing mounted secret file on mismatch (rate-limited)."""
+        """Verify submitted passcode, refreshing mounted secret file on non-empty mismatch."""
         active = await self._provider.get_active_code(force_refresh=False)
         if active is None:
             return False, None
-        if submitted and _passcodes_match(submitted, active):
+        if not submitted:
+            return False, active
+        if _passcodes_match(submitted, active):
             return True, active
 
         refreshed = await self._provider.get_active_code(force_refresh=True)
         if refreshed is None:
             return False, None
-        if submitted and _passcodes_match(submitted, refreshed):
+        if _passcodes_match(submitted, refreshed):
             return True, refreshed
         return False, refreshed
+
+    async def _check_host_cookie(
+        self, request: Request, active_code: str
+    ) -> tuple[bool, str | None]:
+        """Verify host cookie; on mismatch, allow cooldown-gated secret refresh."""
+        cookie_val = request.cookies.get(HOST_COOKIE_NAME)
+        if not cookie_val:
+            return False, active_code
+        if self._verify_host_cookie(cookie_val, active_code):
+            return True, active_code
+
+        refreshed = await self._provider.get_active_code(force_refresh=True)
+        if refreshed is None:
+            return False, None
+        return self._verify_host_cookie(cookie_val, refreshed), refreshed
 
     async def _process_unlock_attempt(
         self,
@@ -556,14 +652,6 @@ class _PasscodeAccessGate:
 
     async def handle_unlock_post(self, request: Request) -> Response:
         as_json = _wants_json(request)
-        if not self.is_enabled:
-            if as_json:
-                return JSONResponse(
-                    status_code=200,
-                    content={"unlocked": True},
-                    headers={"Cache-Control": "no-store"},
-                )
-            return RedirectResponse(url="/", status_code=303, headers={"Cache-Control": "no-store"})
 
         if not _is_same_origin_post(request):
             msg = "Cross-origin unlock requests are not allowed."
@@ -571,19 +659,21 @@ class _PasscodeAccessGate:
                 return self._api_error(403, "FORBIDDEN_ORIGIN", msg)
             return self._render_gate(request, status_code=403, error_message=msg)
 
-        # Enforce hard 4 KiB streaming body cap to protect 512Mi Cloud Run container.
         chunks: list[bytes] = []
         total = 0
-        async for chunk in request.stream():
-            total += len(chunk)
-            if total > _MAX_UNLOCK_BODY_BYTES:
-                msg = "Unlock request body exceeds size limit."
-                if as_json:
-                    return self._api_error(413, "PAYLOAD_TOO_LARGE", msg)
-                return self._render_gate(request, status_code=413, error_message=msg)
-            chunks.append(chunk)
-        raw_body = b"".join(chunks)
+        try:
+            async for chunk in request.stream():
+                total += len(chunk)
+                if total > _MAX_UNLOCK_BODY_BYTES:
+                    msg = "Unlock request body exceeds size limit."
+                    if as_json:
+                        return self._api_error(413, "PAYLOAD_TOO_LARGE", msg)
+                    return self._render_gate(request, status_code=413, error_message=msg)
+                chunks.append(chunk)
+        except ClientDisconnect:
+            return Response(status_code=499)
 
+        raw_body = b"".join(chunks)
         content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         submitted = ""
         if content_type == "application/json":
@@ -613,113 +703,220 @@ class _PasscodeAccessGate:
 
         return await self._process_unlock_attempt(request, submitted, as_json=as_json)
 
-    async def middleware(self, request: Request, call_next: Callable[[Request], Any]) -> Response:
-        if not self.is_enabled:
-            return await call_next(request)
+    async def evaluate_http(
+        self, request: Request
+    ) -> tuple[Response | None, Callable[[Response], None] | None]:
+        """Evaluate an HTTP request.
 
+        Returns (immediate_response, response_mutator):
+        - If immediate_response is not None, return it without invoking downstream app.
+        - Otherwise invoke downstream app and apply optional response_mutator.
+        """
         path = request.url.path
         method = request.method.upper()
 
         # 1. Always-open operational health probes & static assets (reject path traversal)
         if method in {"GET", "HEAD"} and path in _ALWAYS_OPEN_EXACT:
-            return await call_next(request)
+            return None, None
         if (
             method in {"GET", "HEAD"}
             and path.startswith(_ALWAYS_OPEN_PREFIXES)
             and not _has_path_traversal(path)
         ):
-            return await call_next(request)
+            return None, None
         if method == "POST" and path == _UNLOCK_PATH:
-            return await call_next(request)
+            return None, None
 
         # 2. Load active passcode (fail closed if configured secret is unreadable/empty)
         active_code = await self._provider.get_active_code(force_refresh=False)
         if active_code is None:
             if path.startswith("/api/"):
-                return self._api_error(
-                    503, "ACCESS_GATE_UNAVAILABLE", "Access gate is temporarily unavailable."
+                return (
+                    self._api_error(
+                        503, "ACCESS_GATE_UNAVAILABLE", "Access gate is temporarily unavailable."
+                    ),
+                    None,
                 )
-            return self._render_gate(
-                request,
-                status_code=503,
-                error_message="Access gate is temporarily unavailable. Please try again shortly.",
+            return (
+                self._render_gate(
+                    request,
+                    status_code=503,
+                    error_message=(
+                        "Access gate is temporarily unavailable. Please try again shortly."
+                    ),
+                ),
+                None,
             )
 
-        # 3. Magic link unlock on GET /?code=... (strips query param via 303 redirect)
+        # 3. Magic link unlock on GET /?code=... (top-level navigations only; strips param via 303)
         if method == "GET" and path == "/" and "code" in request.query_params:
-            return await self._process_unlock_attempt(
-                request, request.query_params.get("code", ""), as_json=False
+            if not _is_allowed_magic_link_get(request):
+                return (
+                    self._render_gate(
+                        request,
+                        status_code=403,
+                        error_message="Cross-site subresource unlock requests are not allowed.",
+                    ),
+                    None,
+                )
+            return (
+                await self._process_unlock_attempt(
+                    request, request.query_params.get("code", ""), as_json=False
+                ),
+                None,
             )
 
-        has_host_access = self._verify_host_cookie(
-            request.cookies.get(HOST_COOKIE_NAME), active_code
-        )
+        has_host_access, active_code = await self._check_host_cookie(request, active_code)
+        if active_code is None:
+            if path.startswith("/api/"):
+                return (
+                    self._api_error(
+                        503, "ACCESS_GATE_UNAVAILABLE", "Access gate is temporarily unavailable."
+                    ),
+                    None,
+                )
+            return (
+                self._render_gate(
+                    request,
+                    status_code=503,
+                    error_message=(
+                        "Access gate is temporarily unavailable. Please try again shortly."
+                    ),
+                ),
+                None,
+            )
+
+        def _mark_private(resp: Response) -> None:
+            resp.headers["Cache-Control"] = "private, no-store"
+            resp.headers["Vary"] = "Cookie"
 
         # 4. Landing page (GET /) & Room creation (POST /api/rooms) — Host access required
-        if path == "/" and method in {"GET", "HEAD"}:
+        if path == "/" and method == "GET":
             if has_host_access:
-                resp = await call_next(request)
-                resp.headers["Cache-Control"] = "private, no-store"
-                resp.headers["Vary"] = "Cookie"
-                return resp
-            return self._render_gate(request, status_code=401)
+                return None, _mark_private
+            return self._render_gate(request, status_code=401), None
 
         if path == "/api/rooms" and method == "POST":
             if has_host_access:
-                return await call_next(request)
-            return self._api_error(401, "ACCESS_REQUIRED", "Access code required.")
+                return None, _mark_private
+            return self._api_error(401, "ACCESS_REQUIRED", "Access code required."), None
 
         # 5. Wikipedia proxy (/api/wiki/*) — Host access OR valid active room guest cookie
         if path in _WIKI_API_PATHS and method == "GET":
             if has_host_access or self._extract_valid_room_codes(
                 request.cookies.get(ROOM_COOKIE_NAME)
             ):
-                return await call_next(request)
-            return self._api_error(401, "ACCESS_REQUIRED", "Access code required.")
+                return None, _mark_private
+            return self._api_error(401, "ACCESS_REQUIRED", "Access code required."), None
 
         # 6. Direct room invite links (GET /room/<CODE>)
-        room_match = _ROOM_PATH_RE.match(path) if method in {"GET", "HEAD"} else None
+        room_match = _ROOM_PATH_RE.match(path) if method == "GET" else None
         if room_match is not None:
             clean_code = normalize_room_code(room_match.group(1))
-            if has_host_access:
-                resp = await call_next(request)
-                resp.headers["Cache-Control"] = "private, no-store"
-                resp.headers["Vary"] = "Cookie"
-                return resp
+            client_key = _extract_client_key(request)
+
+            # Check enumeration lockout BEFORE checking room existence (for non-hosts)
+            if not has_host_access:
+                locked_for = self._room_404_limiter.retry_after_seconds(client_key)
+                if locked_for > 0:
+                    return (
+                        self._render_gate(
+                            request,
+                            status_code=429,
+                            mode="room_not_found",
+                            room_code=clean_code,
+                            error_message=(
+                                "Too many invalid room lookups. Please wait and try again."
+                            ),
+                            retry_after=locked_for,
+                        ),
+                        None,
+                    )
 
             if clean_code and self._room_exists(clean_code):
-                resp = await call_next(request)
-                resp.headers["Cache-Control"] = "private, no-store"
-                resp.headers["Vary"] = "Cookie"
-                if resp.status_code == 200 and method == "GET":
-                    self._attach_room_cookie(resp, request, clean_code)
-                return resp
 
-            client_key = _extract_client_key(request)
-            locked_for = self._room_404_limiter.retry_after_seconds(client_key)
-            if locked_for > 0:
-                return self._render_gate(
+                def _grant_room_cookie(resp: Response) -> None:
+                    resp.headers["Cache-Control"] = "private, no-store"
+                    resp.headers["Vary"] = "Cookie"
+                    if resp.status_code == 200:
+                        # Attach room cookie for both guests and hosts so rotating the host
+                        # passcode never interrupts an active match.
+                        self._attach_room_cookie(resp, request, clean_code)
+
+                return None, _grant_room_cookie
+
+            if not has_host_access:
+                self._room_404_limiter.record_failure(client_key)
+            return (
+                self._render_gate(
                     request,
-                    status_code=429,
+                    status_code=404,
                     mode="room_not_found",
                     room_code=clean_code,
-                    error_message="Too many invalid room lookups. Please wait and try again.",
-                    retry_after=locked_for,
-                )
-            self._room_404_limiter.record_failure(client_key)
-            return self._render_gate(
-                request,
-                status_code=404,
-                mode="room_not_found",
-                room_code=clean_code,
+                ),
+                None,
             )
 
         # 7. Default-deny all other routes when gate is active
         if has_host_access:
-            return await call_next(request)
+            return None, _mark_private
         if path.startswith("/api/"):
-            return self._api_error(401, "ACCESS_REQUIRED", "Access code required.")
-        return self._render_gate(request, status_code=401)
+            return self._api_error(401, "ACCESS_REQUIRED", "Access code required."), None
+        return self._render_gate(request, status_code=401), None
+
+
+class _AccessGateASGIMiddleware:
+    """Pure ASGI middleware gating both HTTP and WebSocket scopes behind one hook."""
+
+    def __init__(self, app: ASGIApp, *, gate: _PasscodeAccessGate) -> None:
+        self.app = app
+        self._gate = gate
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        scope_type = scope["type"]
+
+        if scope_type == "websocket":
+            if not self._gate.allow_websocket_scope(scope):
+                await send({"type": "websocket.close", "code": 1008})
+                return
+            await self.app(scope, receive, send)
+            return
+
+        if scope_type != "http":
+            await self.app(scope, receive, send)
+            return
+
+        request = Request(scope, receive)
+        immediate, mutator = await self._gate.evaluate_http(request)
+        if immediate is not None:
+            await immediate(scope, receive, send)
+            return
+
+        if mutator is None:
+            await self.app(scope, receive, send)
+            return
+
+        async def send_wrapper(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                dummy = Response(status_code=message.get("status", 200))
+                mutator(dummy)
+                headers = list(message.get("headers", []))
+                # Replace Cache-Control/Vary if set by mutator, and append Set-Cookie headers
+                override_keys = {b"cache-control", b"vary"}
+                mutated_overrides = {
+                    k.lower().encode("latin-1")
+                    for k in dummy.headers.keys()
+                    if k.lower().encode("latin-1") in override_keys
+                }
+                if mutated_overrides:
+                    headers = [(k, v) for (k, v) in headers if k.lower() not in mutated_overrides]
+                for raw_k, raw_v in dummy.raw_headers:
+                    if raw_k.lower() in override_keys or raw_k.lower() == b"set-cookie":
+                        headers.append((raw_k, raw_v))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
 
 
 def install_access_gate(
@@ -729,12 +926,17 @@ def install_access_gate(
     templates: Jinja2Templates,
     asset_base: str,
     room_exists: Callable[[str], bool],
-) -> AccessGateHandle:
-    """Install the isolated passcode access gate onto a FastAPI app.
+) -> None:
+    """Install the isolated passcode access gate onto a FastAPI app via a single hook.
 
-    Call BEFORE registering security_headers_middleware so that security headers
-    wrap every gate response (401/403/404/429/303) cleanly.
+    When neither access_code nor access_code_file is configured, this is a true no-op
+    (zero routes or middleware added). When enabled, call BEFORE registering
+    security_headers_middleware so Starlette's LIFO ordering wraps every gate response
+    with strict security headers.
     """
+    if not config.is_configured:
+        return
+
     gate = _PasscodeAccessGate(
         config=config,
         templates=templates,
@@ -746,8 +948,4 @@ def install_access_gate(
     async def unlock_access(request: Request) -> Response:
         return await gate.handle_unlock_post(request)
 
-    @app.middleware("http")
-    async def access_gate_middleware(request: Request, call_next: Callable[[Request], Any]) -> Any:
-        return await gate.middleware(request, call_next)
-
-    return gate
+    app.add_middleware(_AccessGateASGIMiddleware, gate=gate)

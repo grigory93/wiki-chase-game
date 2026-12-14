@@ -338,7 +338,7 @@ def create_app(
 
     # Isolated passcode access gate (registered BEFORE security_headers_middleware so
     # Starlette's LIFO ordering ensures strict security headers wrap all gate responses).
-    access_gate = install_access_gate(
+    install_access_gate(
         app,
         config=AccessGateConfig(
             access_code=cfg.access_code,
@@ -359,14 +359,20 @@ def create_app(
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
-        if request.url.path.startswith("/assets/"):
+        if (
+            request.url.path.startswith("/assets/")
+            and response.status_code == 200
+            and request.method in {"GET", "HEAD"}
+        ):
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         elif "cache-control" not in response.headers:
             response.headers["Cache-Control"] = "no-cache"
-        if (
-            request.url.scheme == "https"
-            or request.headers.get("x-forwarded-proto", "").lower() == "https"
-        ):
+        forwarded_proto = [
+            p.strip().lower()
+            for p in request.headers.get("x-forwarded-proto", "").split(",")
+            if p.strip()
+        ]
+        if request.url.scheme == "https" or (forwarded_proto and forwarded_proto[-1] == "https"):
             response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         return response
 
@@ -448,9 +454,7 @@ def create_app(
 
     @app.websocket("/ws/{room_code}")
     async def websocket_endpoint(websocket: WebSocket, room_code: str) -> None:
-        if not _is_allowed_ws_origin(websocket) or not access_gate.allow_websocket(
-            websocket, room_code
-        ):
+        if not _is_allowed_ws_origin(websocket):
             await websocket.close(code=1008)
             return
 
