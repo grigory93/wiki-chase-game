@@ -22,6 +22,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from wiki_chase.access_gate import AccessGateConfig, install_access_gate
 from wiki_chase.config import Settings
 from wiki_chase.models import CreateRoomRequest, CreateRoomResponse, GameMode, RoomPhase
 from wiki_chase.room_manager import RoomError, RoomManager
@@ -335,6 +336,21 @@ def create_app(
     app.mount(asset_base, StaticFiles(directory=str(_STATIC_DIR)), name="assets")
     app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
 
+    # Isolated passcode access gate (registered BEFORE security_headers_middleware so
+    # Starlette's LIFO ordering ensures strict security headers wrap all gate responses).
+    access_gate = install_access_gate(
+        app,
+        config=AccessGateConfig(
+            access_code=cfg.access_code,
+            access_code_file=cfg.access_code_file,
+            access_cookie_ttl_seconds=cfg.access_cookie_ttl_seconds,
+            room_access_cookie_ttl_seconds=cfg.room_access_cookie_ttl_seconds,
+        ),
+        templates=templates,
+        asset_base=asset_base,
+        room_exists=room_manager.has_active_room,
+    )
+
     @app.middleware("http")
     async def security_headers_middleware(request: Request, call_next: Any) -> Any:
         response = await call_next(request)
@@ -345,7 +361,7 @@ def create_app(
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
         if request.url.path.startswith("/assets/"):
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
-        else:
+        elif "cache-control" not in response.headers:
             response.headers["Cache-Control"] = "no-cache"
         if (
             request.url.scheme == "https"
@@ -432,7 +448,9 @@ def create_app(
 
     @app.websocket("/ws/{room_code}")
     async def websocket_endpoint(websocket: WebSocket, room_code: str) -> None:
-        if not _is_allowed_ws_origin(websocket):
+        if not _is_allowed_ws_origin(websocket) or not access_gate.allow_websocket(
+            websocket, room_code
+        ):
             await websocket.close(code=1008)
             return
 
