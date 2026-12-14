@@ -144,7 +144,13 @@ async def _dispatch_ws_message(
     action_limiter: _SimpleRateLimiter,
 ) -> None:
     """Dispatch an authenticated WebSocket message for a joined player."""
-    if msg_type in {"navigate", "rollback", "host_reshuffle_teams", "team_handoff_driver"}:
+    if msg_type in {
+        "navigate",
+        "rollback",
+        "host_reshuffle_teams",
+        "host_rename_teams",
+        "team_handoff_driver",
+    }:
         if not action_limiter.allow(player_id):
             raise RoomError("RATE_LIMITED", "Too many rapid actions. Please slow down.")
 
@@ -156,8 +162,26 @@ async def _dispatch_ws_message(
         room = room_manager.reshuffle_teams(code, player_id)
         await ws_manager.broadcast_room_state(room)
 
+    elif msg_type == "host_rename_teams":
+        raw_a = raw.get("team_a_name")
+        raw_b = raw.get("team_b_name")
+        room = room_manager.rename_teams(
+            code,
+            player_id,
+            team_a_name=str(raw_a) if raw_a is not None else None,
+            team_b_name=str(raw_b) if raw_b is not None else None,
+        )
+        await ws_manager.broadcast_room_state(room)
+
     elif msg_type == "host_confirm_teams":
-        room = room_manager.confirm_teams(code, player_id)
+        raw_a = raw.get("team_a_name")
+        raw_b = raw.get("team_b_name")
+        room = room_manager.confirm_teams(
+            code,
+            player_id,
+            team_a_name=str(raw_a) if raw_a is not None else None,
+            team_b_name=str(raw_b) if raw_b is not None else None,
+        )
         await ws_manager.broadcast_room_state(room)
 
     elif msg_type == "team_handoff_driver":

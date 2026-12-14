@@ -82,6 +82,17 @@ def test_html_templates_dom_contract_aria_and_js_element_id_parity() -> None:
     link_nav = room_soup.select_one("#link-nav-panel")
     assert link_nav is not None
     assert link_nav.find_all("input") == []
+    # Self-contained hide/show rail & bulk collapse/expand controls; no top HUD Links button
+    assert room_soup.select_one("#btn-toggle-links") is None
+    assert room_soup.select_one("#btn-collapse-links") is not None
+    assert room_soup.select_one("#btn-expand-links") is not None
+    assert room_soup.select_one("#btn-collapse-all-links") is not None
+    assert room_soup.select_one("#btn-expand-all-links") is not None
+    # Back button & team stats live inside trace boxes, not the top race HUD
+    assert room_soup.select_one("#minimap-own-box #btn-back") is not None
+    assert room_soup.select_one(".race-hud #btn-back") is None
+    assert room_soup.select_one("#minimap-own-box #timer-own") is not None
+    assert room_soup.select_one("#minimap-opp-box #timer-opp") is not None
 
     # WAI-ARIA 1.2 combobox + listbox contract on all 3 picker inputs
     for input_id, list_id in (
@@ -171,7 +182,7 @@ def test_two_team_websocket_race_obfuscation_and_reveal() -> None:
             _drain_until(ws2, lambda m: m["type"] == "room_state" and len(m["players"]) == 2)
             assert len(s1[-1]["players"]) == 2
 
-            # Host assigns & confirms teams
+            # Host assigns, customizes team names, and confirms teams
             ws1.send_json({"type": "host_assign_teams"})
             _drain_until(
                 ws1, lambda m: m["type"] == "room_state" and m["phase"] == "TEAM_ASSIGNMENT"
@@ -179,6 +190,24 @@ def test_two_team_websocket_race_obfuscation_and_reveal() -> None:
             _drain_until(
                 ws2, lambda m: m["type"] == "room_state" and m["phase"] == "TEAM_ASSIGNMENT"
             )
+
+            ws1.send_json(
+                {
+                    "type": "host_rename_teams",
+                    "team_a_name": "Blue Blazers",
+                    "team_b_name": "Amber Foxes",
+                }
+            )
+            renamed1 = _drain_until(
+                ws1,
+                lambda m: m["type"] == "room_state" and m["teams"]["A"]["name"] == "Blue Blazers",
+            )[-1]
+            renamed2 = _drain_until(
+                ws2,
+                lambda m: m["type"] == "room_state" and m["teams"]["B"]["name"] == "Amber Foxes",
+            )[-1]
+            assert renamed1["teams"]["B"]["name"] == "Amber Foxes"
+            assert renamed2["teams"]["A"]["name"] == "Blue Blazers"
 
             ws1.send_json({"type": "host_confirm_teams"})
             state1 = _drain_until(

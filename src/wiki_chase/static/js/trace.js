@@ -249,7 +249,7 @@ export function clampAndScrollTrace(container, { scrollToActive = false } = {}) 
 export function renderTraceSvg(
   container,
   nodes,
-  { showLabels, compact, teamColor, onRollbackToNode = null }
+  { showLabels, compact, teamColor, onRollbackToNode = null, targetTitle = null }
 ) {
   if (!container) return;
 
@@ -264,6 +264,8 @@ export function renderTraceSvg(
   }
 
   const isInteractive = typeof onRollbackToNode === "function";
+  const hasReachedTarget = nodes.some((n) => n.status === "target");
+  const showIsolatedGoal = Boolean(targetTitle && !hasReachedTarget);
   const activeEntry =
     nodes.find((n) => n.status === "active" || n.status === "target") || nodes[nodes.length - 1];
   const activeNodeId = activeEntry ? activeEntry.node_id : null;
@@ -273,6 +275,7 @@ export function renderTraceSvg(
     compact,
     teamColor,
     isInteractive,
+    targetTitle: showIsolatedGoal ? targetTitle : "",
     nodes: nodes.map((n) => [n.node_id, n.parent_id, n.depth, n.status, n.display_title || ""]),
   });
 
@@ -290,7 +293,9 @@ export function renderTraceSvg(
   const metrics = getTraceMetrics({ showLabels, compact });
   const { colStep, rowStep, r, padX, padTop, padBottom, maxChars, maxLabelPx, fontSize } = metrics;
 
-  const width = Math.max(220, padX * 2 + maxDepth * colStep);
+  const goalCol = maxDepth + 1;
+  const totalCols = showIsolatedGoal ? goalCol : maxDepth;
+  const width = Math.max(220, padX * 2 + totalCols * colStep);
   const height = Math.max(68, padTop + padBottom + (rows - 1) * rowStep);
 
   const svgAttrs = {
@@ -539,6 +544,78 @@ export function renderTraceSvg(
     svg.appendChild(nodeGroup);
   }
 
+  // Render isolated Target ("End") node on the far right until the team connects to it
+  if (showIsolatedGoal) {
+    const gx = padX + goalCol * colStep;
+    const gy = padTop;
+    const goalGroupAttrs = {
+      class: "trace-node status-goal-pending",
+      "data-goal-node": "true",
+      "data-cx": gx,
+    };
+    if (showLabels) {
+      goalGroupAttrs.role = "img";
+      goalGroupAttrs["aria-label"] = `Target: ${targetTitle} (not yet reached)`;
+    }
+    const goalGroup = createSvgEl("g", goalGroupAttrs);
+
+    if (showLabels) {
+      const tooltip = createSvgEl("title");
+      tooltip.textContent = `Target: ${targetTitle} (not yet reached)`;
+      goalGroup.appendChild(tooltip);
+    }
+
+    goalGroup.appendChild(
+      createSvgEl("circle", {
+        cx: gx,
+        cy: gy,
+        r: r + 3.5,
+        fill: "none",
+        stroke: "#d97706",
+        "stroke-width": 1.4,
+        "stroke-dasharray": "3 2.5",
+      })
+    );
+    goalGroup.appendChild(
+      createSvgEl("circle", {
+        cx: gx,
+        cy: gy,
+        r,
+        fill: "#fef3c7",
+        stroke: "#d97706",
+        "stroke-width": 2.2,
+      })
+    );
+    goalGroup.appendChild(
+      createSvgEl("circle", {
+        cx: gx,
+        cy: gy,
+        r: 2.5,
+        fill: "#b45309",
+      })
+    );
+
+    const placeAbove = goalCol % 2 === 0;
+    const labelY = placeAbove ? gy - r - 9 : gy + r + 17;
+    const goalLabelAttrs = {
+      x: gx,
+      y: labelY,
+      "text-anchor": "middle",
+      "font-size": fontSize,
+      "font-weight": "700",
+      fill: "#92400e",
+      class: "trace-node-label trace-goal-label",
+      "data-max-label-px": maxLabelPx,
+    };
+    if (showLabels) {
+      goalLabelAttrs["aria-hidden"] = "true";
+    }
+    const goalLabelEl = createSvgEl("text", goalLabelAttrs);
+    goalLabelEl.textContent = showLabels ? truncate(targetTitle, maxChars) : "Target";
+    goalGroup.appendChild(goalLabelEl);
+    svg.appendChild(goalGroup);
+  }
+
   container.appendChild(svg);
   const clamped = clampVisibleLabels(svg);
   traceCache.set(container, { signature, activeNodeId, clamped });
@@ -665,6 +742,7 @@ export function renderRevealView(state, awardsContainer, treesContainer) {
       showLabels: true,
       compact: false,
       teamColor: tid === "A" ? "#1d4ed8" : "#c2410c",
+      targetTitle: state.target_title,
     });
   }
 }

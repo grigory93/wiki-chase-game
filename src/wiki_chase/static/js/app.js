@@ -363,13 +363,23 @@ function renderLobby(state) {
   rosterSection.hidden = isAssign;
 
   if (isAssign) {
-    for (const [tid, listId] of [
-      ["A", "assign-team-a"],
-      ["B", "assign-team-b"],
+    const isHost = Boolean(state.self.is_host);
+    for (const [tid, listId, headingId, editWrapId, inputId] of [
+      ["A", "assign-team-a", "assign-team-a-heading", "team-a-name-edit", "team-a-name-input"],
+      ["B", "assign-team-b", "assign-team-b-heading", "team-b-name-edit", "team-b-name-input"],
     ]) {
       const ul = document.getElementById(listId);
       ul.textContent = "";
       const team = state.teams[tid];
+      const heading = document.getElementById(headingId);
+      const editWrap = document.getElementById(editWrapId);
+      const nameInput = document.getElementById(inputId);
+      heading.textContent = team.name;
+      heading.hidden = isHost;
+      editWrap.hidden = !isHost;
+      if (isHost && document.activeElement !== nameInput) {
+        nameInput.value = team.name;
+      }
       const members = state.players.filter((p) => p.team_id === tid);
       for (const m of members) {
         ul.appendChild(
@@ -466,12 +476,13 @@ function updateCountdownDisplay() {
   }
 }
 
-function renderTeamScoreboard(tid, team) {
-  const suffix = tid.toLowerCase();
-  document.getElementById(`hud-team-${suffix}-name`).textContent = team.name;
+function renderTraceTeamStats(prefix, teamId, team) {
+  const badge = document.getElementById(`minimap-${prefix}-badge`);
+  badge.textContent = team.name;
+  badge.className = `team-badge ${teamId === "A" ? "team-a-bg" : "team-b-bg"}`;
   const hopWord = team.active_hops === 1 ? "hop" : "hops";
-  document.getElementById(`hops-${suffix}`).textContent = `${team.active_hops} ${hopWord}`;
-  document.getElementById(`stats-${suffix}`).textContent =
+  document.getElementById(`hops-${prefix}`).textContent = `${team.active_hops} ${hopWord}`;
+  document.getElementById(`stats-${prefix}`).textContent =
     `${team.total_moves} moves · ${team.rollback_count} back`;
 }
 
@@ -484,24 +495,22 @@ function renderRaceHud(state) {
   hudTargetEl.textContent = state.target_title || "—";
   hudTargetEl.title = state.target_title || "";
 
-  const hudTeamB = document.getElementById("hud-team-b");
   const oppMinimapBox = document.getElementById("minimap-opp-box");
   const minimapGrid = document.getElementById("minimap-grid");
 
-  hudTeamB.hidden = isSolo;
   oppMinimapBox.hidden = isSolo;
   minimapGrid.classList.toggle("solo-only", isSolo);
-
-  renderTeamScoreboard("A", state.teams.A);
-  if (!isSolo && state.teams.B) {
-    renderTeamScoreboard("B", state.teams.B);
-  }
 
   // Permissions, Team Context & Driver Handoff
   const ownTeamId = state.self.team_id || "A";
   const oppTeamId = ownTeamId === "A" ? "B" : "A";
   const ownTeam = state.teams[ownTeamId];
   const oppTeam = !isSolo ? state.teams[oppTeamId] : null;
+
+  renderTraceTeamStats("own", ownTeamId, ownTeam);
+  if (!isSolo && oppTeam) {
+    renderTraceTeamStats("opp", oppTeamId, oppTeam);
+  }
 
   const canNavigate =
     state.phase === "RACING" ||
@@ -558,25 +567,24 @@ function renderRaceHud(state) {
     winnerBanner.hidden = true;
   }
 
-  // Live Interactive Dual-Trace Strip
+  // Live Interactive Dual-Trace Strip (always includes isolated Target node on far right)
   const canRollback = Boolean(state.self.is_driver && canNavigate);
-  document.getElementById("minimap-own-label").textContent = isSolo
-    ? `${ownTeam.name} Trace`
-    : `${ownTeam.name} Trace (Your Team)`;
+  document.getElementById("minimap-own-label").textContent = isSolo ? "Trace" : "Your Team";
   renderTraceSvg(document.getElementById("minimap-own"), ownTeam.nodes, {
     showLabels: true,
     compact: true,
     teamColor: ownTeamId === "A" ? "#1d4ed8" : "#c2410c",
     onRollbackToNode: canRollback ? (ancestorId) => raceView.requestRollback(ancestorId) : null,
+    targetTitle: state.target_title,
   });
 
   if (!isSolo && oppTeam) {
-    document.getElementById("minimap-opp-label").textContent =
-      `${oppTeam.name} Trace (Titles Hidden)`;
+    document.getElementById("minimap-opp-label").textContent = "Titles Hidden";
     renderTraceSvg(document.getElementById("minimap-opp"), oppTeam.nodes, {
       showLabels: false,
       compact: true,
       teamColor: oppTeamId === "A" ? "#1d4ed8" : "#c2410c",
+      targetTitle: state.target_title,
     });
   }
 
@@ -601,9 +609,14 @@ function updateTimers() {
     ? Math.max(0, Date.now() - roomState.race_started_epoch_ms - serverOffsetMs)
     : roomState.elapsed_ms || 0;
 
-  for (const tid of ["A", "B"]) {
+  const ownTeamId = roomState.self?.team_id || "A";
+  const oppTeamId = ownTeamId === "A" ? "B" : "A";
+  for (const [prefix, tid] of [
+    ["own", ownTeamId],
+    ["opp", oppTeamId],
+  ]) {
     const team = roomState.teams?.[tid];
-    const el = document.getElementById(`timer-${tid.toLowerCase()}`);
+    const el = document.getElementById(`timer-${prefix}`);
     if (!team || !el) continue;
     const displayMs = team.finished_at_ms != null ? team.finished_at_ms : liveElapsedMs;
     el.textContent = formatMs(displayMs);
@@ -835,8 +848,27 @@ document.getElementById("btn-reshuffle-teams").addEventListener("click", () => {
   sendMessage({ type: "host_reshuffle_teams" });
 });
 
+function sendTeamNames() {
+  const teamAName = document.getElementById("team-a-name-input").value;
+  const teamBName = document.getElementById("team-b-name-input").value;
+  sendMessage({
+    type: "host_rename_teams",
+    team_a_name: teamAName,
+    team_b_name: teamBName,
+  });
+}
+
+document.getElementById("team-a-name-input").addEventListener("change", sendTeamNames);
+document.getElementById("team-b-name-input").addEventListener("change", sendTeamNames);
+
 document.getElementById("btn-confirm-teams").addEventListener("click", () => {
-  sendMessage({ type: "host_confirm_teams" });
+  const teamAName = document.getElementById("team-a-name-input").value;
+  const teamBName = document.getElementById("team-b-name-input").value;
+  sendMessage({
+    type: "host_confirm_teams",
+    team_a_name: teamAName,
+    team_b_name: teamBName,
+  });
 });
 
 document.getElementById("btn-random-pick").addEventListener("click", (e) => {

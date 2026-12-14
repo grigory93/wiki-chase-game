@@ -72,11 +72,35 @@
 
       <div id="team-assignment-section" class="team-columns" hidden>
         <div class="team-card team-a-accent">
-          <h2>Team A</h2>
+          <div class="team-card-header">
+            <h2 id="assign-team-a-heading">Team A</h2>
+            <div class="team-name-edit" id="team-a-name-edit" hidden>
+              <label for="team-a-name-input" class="sr-only">Customize Team A name</label>
+              <input
+                id="team-a-name-input"
+                type="text"
+                maxlength="24"
+                autocomplete="off"
+                placeholder="Team A"
+              />
+            </div>
+          </div>
           <ul id="assign-team-a" class="player-list"></ul>
         </div>
         <div class="team-card team-b-accent">
-          <h2>Team B</h2>
+          <div class="team-card-header">
+            <h2 id="assign-team-b-heading">Team B</h2>
+            <div class="team-name-edit" id="team-b-name-edit" hidden>
+              <label for="team-b-name-input" class="sr-only">Customize Team B name</label>
+              <input
+                id="team-b-name-input"
+                type="text"
+                maxlength="24"
+                autocomplete="off"
+                placeholder="Team B"
+              />
+            </div>
+          </div>
           <ul id="assign-team-b" class="player-list"></ul>
         </div>
       </div>
@@ -225,16 +249,6 @@
   <section id="view-race" class="race-shell" hidden>
     <header class="race-hud">
       <div class="hud-cluster hud-left">
-        <button type="button" class="btn btn-sm btn-chrome" id="btn-back" disabled>← Back</button>
-        <button
-          type="button"
-          class="btn btn-sm btn-chrome"
-          id="btn-toggle-links"
-          aria-expanded="true"
-          aria-controls="link-nav-panel"
-        >
-          Links
-        </button>
         <span class="role-badge" id="own-role-badge">Driver</span>
         <div id="driver-handoff-wrap" class="handoff-wrap" hidden>
           <label for="handoff-select" class="sr-only">Hand off Driver control</label>
@@ -250,18 +264,6 @@
       </div>
 
       <div class="hud-cluster hud-right">
-        <div class="team-stat team-a-stat" id="hud-team-a">
-          <span class="team-badge team-a-bg" id="hud-team-a-name">Team A</span>
-          <span class="stat-timer" id="timer-a">00:00</span>
-          <span class="stat-hops" id="hops-a">0 hops</span>
-          <span class="stat-detail" id="stats-a">0 moves · 0 back</span>
-        </div>
-        <div class="team-stat team-b-stat" id="hud-team-b">
-          <span class="team-badge team-b-bg" id="hud-team-b-name">Team B</span>
-          <span class="stat-timer" id="timer-b">00:00</span>
-          <span class="stat-hops" id="hops-b">0 hops</span>
-          <span class="stat-detail" id="stats-b">0 moves · 0 back</span>
-        </div>
         <span class="time-cap-badge" id="hud-time-cap" hidden></span>
         <button
           type="button"
@@ -287,20 +289,41 @@
       </div>
     </div>
 
-    <!-- Collapsible Live Dual-Trace Progress Strip -->
+    <!-- Collapsible Live Dual-Trace Progress Strip (with embedded team stats & Back) -->
     <section id="minimap-panel" class="minimap-panel" aria-label="Live branching trace progress">
       <div class="minimap-grid" id="minimap-grid">
-        <div class="minimap-box">
+        <div class="minimap-box" id="minimap-own-box">
           <div class="minimap-box-header">
-            <span class="minimap-title" id="minimap-own-label">Your Team Trace</span>
-            <span class="minimap-hint" id="minimap-own-hint">Click an earlier node to roll back</span>
+            <div class="trace-header-identity">
+              <span class="team-badge team-a-bg" id="minimap-own-badge">Team A</span>
+              <span class="minimap-title" id="minimap-own-label">Your Team</span>
+              <div class="trace-stats" aria-label="Your team stats">
+                <span class="trace-timer" id="timer-own">00:00</span>
+                <span class="trace-hops" id="hops-own">0 hops</span>
+                <span class="trace-detail" id="stats-own">0 moves · 0 back</span>
+              </div>
+            </div>
+            <div class="trace-header-actions">
+              <span class="minimap-hint" id="minimap-own-hint">Click node to roll back</span>
+              <button type="button" class="btn btn-xs btn-secondary" id="btn-back" disabled>← Back</button>
+            </div>
           </div>
           <div class="minimap-svg-host" id="minimap-own"></div>
         </div>
         <div class="minimap-box" id="minimap-opp-box">
           <div class="minimap-box-header">
-            <span class="minimap-title" id="minimap-opp-label">Opponent Trace (Titles Hidden)</span>
-            <span class="opp-status-pill" id="opp-trace-status">Watching</span>
+            <div class="trace-header-identity">
+              <span class="team-badge team-b-bg" id="minimap-opp-badge">Team B</span>
+              <span class="minimap-title" id="minimap-opp-label">Titles Hidden</span>
+              <div class="trace-stats" aria-label="Opponent team stats">
+                <span class="trace-timer" id="timer-opp">00:00</span>
+                <span class="trace-hops" id="hops-opp">0 hops</span>
+                <span class="trace-detail" id="stats-opp">0 moves · 0 back</span>
+              </div>
+            </div>
+            <div class="trace-header-actions">
+              <span class="opp-status-pill" id="opp-trace-status">Watching</span>
+            </div>
           </div>
           <div class="minimap-svg-host" id="minimap-opp"></div>
         </div>
@@ -314,6 +337,20 @@
     <div class="race-workspace" id="race-workspace">
       <div id="link-nav-backdrop" class="link-nav-backdrop" hidden></div>
 
+      <button
+        type="button"
+        class="link-nav-expand-rail"
+        id="btn-expand-links"
+        aria-label="Show page links panel"
+        aria-expanded="false"
+        aria-controls="link-nav-panel"
+        title="Show page links"
+        hidden
+      >
+        <span class="rail-icon" aria-hidden="true">»</span>
+        <span class="rail-label">Links</span>
+      </button>
+
       <aside id="link-nav-panel" class="link-nav-panel" aria-label="Article section link navigator">
         <div class="link-nav-header">
           <div class="link-nav-heading-group">
@@ -322,15 +359,38 @@
           </div>
           <button
             type="button"
-            class="btn btn-sm btn-secondary link-nav-close"
-            id="btn-close-links"
-            aria-label="Close page links drawer"
+            class="btn-icon-subtle link-nav-collapse-btn"
+            id="btn-collapse-links"
+            aria-label="Hide page links panel"
+            aria-expanded="true"
+            aria-controls="link-nav-panel"
+            title="Hide page links"
           >
-            ✕
+            «
           </button>
         </div>
-        <div class="link-nav-mode-note" id="link-nav-mode-note">
-          Click a link to hop · ⌖ locates in article
+        <div class="link-nav-toolbar">
+          <span class="link-nav-mode-note" id="link-nav-mode-note">Click to hop · ⌖ locate</span>
+          <div class="link-nav-bulk-actions">
+            <button
+              type="button"
+              class="btn-link-micro"
+              id="btn-collapse-all-links"
+              title="Collapse all sections"
+              disabled
+            >
+              Collapse all
+            </button>
+            <button
+              type="button"
+              class="btn-link-micro"
+              id="btn-expand-all-links"
+              title="Expand all sections"
+              disabled
+            >
+              Expand all
+            </button>
+          </div>
         </div>
         <div class="link-nav-body" id="link-nav-body"></div>
       </aside>

@@ -26,8 +26,10 @@ export class LinkNavigator {
 
     this.panelEl = document.getElementById("link-nav-panel");
     this.backdropEl = document.getElementById("link-nav-backdrop");
-    this.toggleBtn = document.getElementById("btn-toggle-links");
-    this.closeBtn = document.getElementById("btn-close-links");
+    this.expandRailBtn = document.getElementById("btn-expand-links");
+    this.collapseBtn = document.getElementById("btn-collapse-links");
+    this.collapseAllBtn = document.getElementById("btn-collapse-all-links");
+    this.expandAllBtn = document.getElementById("btn-expand-all-links");
     this.summaryEl = document.getElementById("link-nav-summary");
     this.modeNoteEl = document.getElementById("link-nav-mode-note");
     this.bodyEl = document.getElementById("link-nav-body");
@@ -36,6 +38,7 @@ export class LinkNavigator {
     this.isDesktopOpen = true;
     this.isMobileOpen = false;
     this.sectionMap = new Map();
+    this.sectionControls = [];
     this.jumpBtnMap = new Map();
     this._sectionHeadings = [];
     this.activeSectionId = null;
@@ -50,17 +53,32 @@ export class LinkNavigator {
   }
 
   _bindEvents() {
-    this.toggleBtn?.addEventListener("click", () => {
+    this.expandRailBtn?.addEventListener("click", () => {
       if (this._isMobileViewport()) {
-        this._setMobileDrawerOpen(!this.isMobileOpen);
+        this._setMobileDrawerOpen(true);
       } else {
-        this.isDesktopOpen = !this.isDesktopOpen;
+        this.isDesktopOpen = true;
         this._syncPanelVisibility();
+        this.collapseBtn?.focus();
       }
     });
 
-    this.closeBtn?.addEventListener("click", () => {
-      this._setMobileDrawerOpen(false, { restoreFocus: true });
+    this.collapseBtn?.addEventListener("click", () => {
+      if (this._isMobileViewport()) {
+        this._setMobileDrawerOpen(false, { restoreFocus: true });
+      } else {
+        this.isDesktopOpen = false;
+        this._syncPanelVisibility();
+        this.expandRailBtn?.focus();
+      }
+    });
+
+    this.collapseAllBtn?.addEventListener("click", () => {
+      this.collapseAll();
+    });
+
+    this.expandAllBtn?.addEventListener("click", () => {
+      this.expandAll();
     });
 
     this.backdropEl?.addEventListener("click", () => {
@@ -101,9 +119,9 @@ export class LinkNavigator {
     this.isMobileOpen = open;
     this._syncPanelVisibility();
     if (open) {
-      this.closeBtn?.focus();
+      this.collapseBtn?.focus();
     } else if (restoreFocus) {
-      this.toggleBtn?.focus();
+      this.expandRailBtn?.focus();
     }
   }
 
@@ -113,15 +131,48 @@ export class LinkNavigator {
     const isOpen = isMobile ? this.isMobileOpen : this.isDesktopOpen;
 
     this.panelEl.hidden = !isOpen;
+    if (this.expandRailBtn) {
+      this.expandRailBtn.hidden = isOpen;
+      this.expandRailBtn.setAttribute("aria-expanded", String(isOpen));
+    }
+    if (this.collapseBtn) {
+      this.collapseBtn.setAttribute("aria-expanded", String(isOpen));
+    }
     if (this.backdropEl) {
       this.backdropEl.hidden = !(isMobile && isOpen);
-    }
-    if (this.toggleBtn) {
-      this.toggleBtn.setAttribute("aria-expanded", String(isOpen));
     }
     if (this.wikiPaneEl) {
       this.wikiPaneEl.inert = Boolean(isMobile && isOpen);
     }
+  }
+
+  collapseAll() {
+    for (const { listEl, toggleBtn } of this.sectionControls) {
+      listEl.hidden = true;
+      toggleBtn.setAttribute("aria-expanded", "false");
+    }
+    this._syncBulkToggleButtons();
+  }
+
+  expandAll() {
+    for (const { listEl, toggleBtn } of this.sectionControls) {
+      listEl.hidden = false;
+      toggleBtn.setAttribute("aria-expanded", "true");
+    }
+    this._syncBulkToggleButtons();
+  }
+
+  _syncBulkToggleButtons() {
+    if (!this.collapseAllBtn || !this.expandAllBtn) return;
+    if (this.sectionControls.length === 0) {
+      this.collapseAllBtn.disabled = true;
+      this.expandAllBtn.disabled = true;
+      return;
+    }
+    const anyExpanded = this.sectionControls.some(({ listEl }) => !listEl.hidden);
+    const anyCollapsed = this.sectionControls.some(({ listEl }) => listEl.hidden);
+    this.collapseAllBtn.disabled = !anyExpanded;
+    this.expandAllBtn.disabled = !anyCollapsed;
   }
 
   setPermissions({ isDriver, canNavigate, isBusy = false }) {
@@ -130,8 +181,8 @@ export class LinkNavigator {
     this.panelEl?.classList.toggle("is-busy", Boolean(isBusy));
     if (this.modeNoteEl) {
       this.modeNoteEl.textContent = driverActive
-        ? "Click a link to hop · ⌖ locates in article"
-        : "Viewer mode: click any link to locate in article";
+        ? "Click to hop · ⌖ locate"
+        : "Viewer: click to locate";
     }
   }
 
@@ -139,11 +190,13 @@ export class LinkNavigator {
     window.cancelAnimationFrame(this._spyRaf);
     this._spyRaf = 0;
     this.sectionMap.clear();
+    this.sectionControls = [];
     this.jumpBtnMap.clear();
     this._sectionHeadings = [];
     this.activeSectionId = null;
     this.isMobileOpen = false;
     this._syncPanelVisibility();
+    this._syncBulkToggleButtons();
     if (this.summaryEl) {
       this.summaryEl.textContent = "Loading…";
     }
@@ -154,6 +207,7 @@ export class LinkNavigator {
 
   renderSections(sections = [], uniqueLinkCount = 0) {
     this.sectionMap.clear();
+    this.sectionControls = [];
     this.jumpBtnMap.clear();
     this._sectionHeadings = [];
     this.activeSectionId = null;
@@ -170,6 +224,7 @@ export class LinkNavigator {
       empty.className = "link-nav-empty";
       empty.textContent = "No outgoing Wikipedia links on this article.";
       this.bodyEl.appendChild(empty);
+      this._syncBulkToggleButtons();
       return;
     }
 
@@ -228,6 +283,7 @@ export class LinkNavigator {
         const willHide = !listEl.hidden;
         listEl.hidden = willHide;
         toggleBtn.setAttribute("aria-expanded", String(!willHide));
+        this._syncBulkToggleButtons();
       });
 
       for (const item of section.links || []) {
@@ -240,6 +296,7 @@ export class LinkNavigator {
       sectionEl.append(headerRow, listEl);
       this.bodyEl.appendChild(sectionEl);
       this.sectionMap.set(section.section_id, sectionEl);
+      this.sectionControls.push({ listEl, toggleBtn });
       this.jumpBtnMap.set(section.section_id, jumpBtn);
     }
 
@@ -247,6 +304,7 @@ export class LinkNavigator {
       ? Array.from(this.articleBody.querySelectorAll("h2[data-section-id]"))
       : [];
     this.bodyEl.scrollTop = 0;
+    this._syncBulkToggleButtons();
     this.updateActiveSectionFromScroll();
   }
 

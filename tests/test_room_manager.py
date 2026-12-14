@@ -50,11 +50,22 @@ async def test_lobby_team_split_no_late_join_and_reshuffle() -> None:
     assert room.phase == RoomPhase.TEAM_ASSIGNMENT
     assert len([p for p in room.players.values() if p.team_id == TeamId.A]) == 2
 
+    # Host can customize team names during TEAM_ASSIGNMENT; empty reverts to default; >24 rejected
+    with pytest.raises(RoomError, match="Only the host"):
+        mgr.rename_teams(room.room_code, p2.player_id, team_a_name="Hackers")
+    with pytest.raises(RoomError, match="1 to 24"):
+        mgr.rename_teams(room.room_code, p1.player_id, team_a_name="X" * 25)
+    mgr.rename_teams(room.room_code, p1.player_id, team_a_name="  Blue  Comets ", team_b_name="   ")
+    assert room.teams[TeamId.A].name == "Blue Comets"
+    assert room.teams[TeamId.B].name == "Team B"
+
     # Non-host cannot confirm teams
     with pytest.raises(RoomError, match="Only the host"):
         mgr.confirm_teams(room.room_code, p2.player_id)
 
-    mgr.confirm_teams(room.room_code, p1.player_id)
+    mgr.confirm_teams(room.room_code, p1.player_id, team_b_name="Orange Sparks")
+    assert room.teams[TeamId.A].name == "Blue Comets"
+    assert room.teams[TeamId.B].name == "Orange Sparks"
     assert room.phase == RoomPhase.PAGE_PICK
 
 
