@@ -13,27 +13,35 @@ const createError = document.getElementById("create-error");
 const joinForm = document.getElementById("join-room-form");
 const joinError = document.getElementById("join-error");
 
-function showError(el, message) {
+function showError(el, message, invalidInput = null) {
   el.textContent = message;
   el.hidden = false;
+  if (invalidInput) {
+    invalidInput.setAttribute("aria-invalid", "true");
+    invalidInput.focus();
+  }
 }
 
-function hideError(el) {
+function hideError(el, inputs = []) {
   el.textContent = "";
   el.hidden = true;
+  for (const input of inputs) {
+    input?.removeAttribute("aria-invalid");
+  }
 }
 
 createForm?.addEventListener("submit", async (event) => {
   event.preventDefault();
-  hideError(createError);
+  const nickInput = document.getElementById("create-nickname");
+  hideError(createError, [nickInput]);
 
-  const nickname = document.getElementById("create-nickname").value.trim();
+  const nickname = nickInput.value.trim();
   const mode = createForm.querySelector('input[name="mode"]:checked')?.value || "two_team";
   const rawLimit = document.getElementById("time-limit").value;
   const timeLimitSeconds = rawLimit ? Number.parseInt(rawLimit, 10) : null;
 
   if (!nickname) {
-    showError(createError, "Please enter a nickname.");
+    showError(createError, "Please enter a nickname.", nickInput);
     return;
   }
 
@@ -64,21 +72,22 @@ createForm?.addEventListener("submit", async (event) => {
 
 joinForm?.addEventListener("submit", (event) => {
   event.preventDefault();
-  hideError(joinError);
+  const codeInput = document.getElementById("join-code");
+  const nickInput = document.getElementById("join-nickname");
+  hideError(joinError, [codeInput, nickInput]);
 
-  const code = document
-    .getElementById("join-code")
-    .value.trim()
+  const code = codeInput.value
+    .trim()
     .toUpperCase()
     .replace(/[^A-Z0-9]/g, "");
-  const nickname = document.getElementById("join-nickname").value.trim();
+  const nickname = nickInput.value.trim();
 
   if (!code) {
-    showError(joinError, "Please enter a valid room code.");
+    showError(joinError, "Please enter a valid room code.", codeInput);
     return;
   }
   if (!nickname) {
-    showError(joinError, "Please enter a nickname.");
+    showError(joinError, "Please enter a nickname.", nickInput);
     return;
   }
 

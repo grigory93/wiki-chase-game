@@ -1,13 +1,15 @@
 /**
- * Main Wiki Chase room application:
+ * Main Wiki Chase V2 room application:
  * - Per-tab sessionStorage client_token for two-window local independence
- * - Auto-reconnecting WebSocket client with exponential backoff
- * - Phase state router across Lobby, Team Assignment, Page Pick, Countdown, Race, Reveal & Ended
+ * - Auto-reconnecting WebSocket client with exponential backoff & boolean send confirmation
+ * - Phase state router across Join, Lobby, Team Assignment, Page Pick, Countdown, Race, Reveal & Ended
+ * - Interactive Dual-Trace wiring (ancestor rollback + visibility-aware label clamping)
+ * - WAI-ARIA 1.2 compliant combobox autocomplete across all 3 picker inputs
  */
 
 import { RaceViewController } from "./race.js";
 import { getOrCreateTabToken } from "./session.js";
-import { formatMs, renderRevealView, renderTraceSvg } from "./trace.js";
+import { clampAndScrollTrace, formatMs, renderRevealView, renderTraceSvg } from "./trace.js";
 
 const roomCode = document.body.dataset.roomCode || "";
 const SUPERSEDED_CLOSE_CODE = 4001;
@@ -21,6 +23,8 @@ let hasEnded = false;
 let clockInterval = null;
 let serverOffsetMs = 0;
 let countdownDeadlineLocalMs = 0;
+let minimapUserToggled = false;
+let activeViewName = null;
 
 const views = {
   join: document.getElementById("view-join"),
@@ -33,6 +37,8 @@ const views = {
 };
 
 const statusBar = document.getElementById("global-status-bar");
+const skipLinkEl = document.getElementById("room-skip-link");
+const comboboxControllers = [];
 const raceView = new RaceViewController({ sendMessage });
 
 function getStoredNickname() {
@@ -44,8 +50,33 @@ function setStoredNickname(nick) {
 }
 
 function showView(name) {
+  const viewChanged = activeViewName !== name;
+  activeViewName = name;
+  document.body.dataset.view = name;
   for (const [key, section] of Object.entries(views)) {
     section.hidden = key !== name;
+  }
+  if (skipLinkEl) {
+    if (name === "race") {
+      skipLinkEl.setAttribute("href", "#own-scroll");
+      skipLinkEl.textContent = "Skip to article content";
+    } else {
+      skipLinkEl.setAttribute("href", "#room-main");
+      skipLinkEl.textContent = "Skip to main content";
+    }
+  }
+  if (viewChanged) {
+    queueMicrotask(() => {
+      if (activeViewName !== name) return;
+      const targetSection = views[name];
+      if (!targetSection || targetSection.hidden) return;
+      if (name === "join") {
+        document.getElementById("direct-nickname")?.focus({ preventScroll: true });
+        return;
+      }
+      const heading = targetSection.querySelector("h1");
+      heading?.focus({ preventScroll: true });
+    });
   }
 }
 
@@ -60,9 +91,41 @@ function hideStatus() {
 }
 
 function sendMessage(payload) {
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(payload));
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    return false;
   }
+  try {
+    ws.send(JSON.stringify(payload));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function closeAllComboboxes() {
+  for (const ctl of comboboxControllers) {
+    ctl.closeAndAbort();
+  }
+}
+
+const compactTraceMediaQuery = window.matchMedia?.("(max-width: 767px)");
+
+function syncDefaultMinimapForViewport() {
+  if (minimapUserToggled) return;
+  const panel = document.getElementById("minimap-panel");
+  const toggleBtn = document.getElementById("btn-toggle-minimap");
+  const wasHidden = panel.hidden;
+  const isCompactMobile = Boolean(compactTraceMediaQuery?.matches);
+  panel.hidden = isCompactMobile;
+  toggleBtn.setAttribute("aria-expanded", String(!isCompactMobile));
+  if (!isCompactMobile) {
+    clampAndScrollTrace(document.getElementById("minimap-own"), { scrollToActive: wasHidden });
+    clampAndScrollTrace(document.getElementById("minimap-opp"), { scrollToActive: wasHidden });
+  }
+}
+
+if (typeof compactTraceMediaQuery?.addEventListener === "function") {
+  compactTraceMediaQuery.addEventListener("change", syncDefaultMinimapForViewport);
 }
 
 function connectWebSocket(nickname) {
@@ -103,8 +166,8 @@ function connectWebSocket(nickname) {
 
   socket.addEventListener("close", (event) => {
     if (socket !== ws || hasEnded) return;
+    raceView.clearPendingAction();
     if (event.code === SUPERSEDED_CLOSE_CODE) {
-      // Another tab joined with this session (e.g. duplicated tab); don't fight it.
       showStatus("This game is open in another tab. Close this tab or reload to take over.");
       return;
     }
@@ -118,7 +181,7 @@ function connectWebSocket(nickname) {
 
 function handleServerMessage(msg) {
   switch (msg.type) {
-    case "room_state":
+    case "room_state": {
       roomState = msg;
       if (msg.race_started_epoch_ms) {
         serverOffsetMs = Date.now() - msg.race_started_epoch_ms - (msg.elapsed_ms || 0);
@@ -126,42 +189,51 @@ function handleServerMessage(msg) {
       if (msg.phase === "COUNTDOWN" && typeof msg.countdown_remaining_ms === "number") {
         countdownDeadlineLocalMs = Date.now() + msg.countdown_remaining_ms;
       }
+
+      const phaseChanged = msg.phase !== lastPhase;
       if (
-        (msg.phase === "LOBBY" || msg.phase === "PAGE_PICK") &&
-        (lastPhase === "REVEAL" || lastPhase === "COUNTDOWN")
+        phaseChanged &&
+        (msg.phase === "LOBBY" || msg.phase === "TEAM_ASSIGNMENT" || msg.phase === "PAGE_PICK")
       ) {
         raceView.reset();
+        minimapUserToggled = false;
+      }
+      if (
+        phaseChanged &&
+        (msg.phase === "LOBBY" ||
+          (msg.phase === "PAGE_PICK" && (lastPhase === "REVEAL" || lastPhase === "COUNTDOWN")))
+      ) {
         document.getElementById("pick-search-input").value = "";
         document.getElementById("solo-start-input").value = "";
         document.getElementById("solo-target-input").value = "";
       }
+      if (phaseChanged && msg.phase !== "PAGE_PICK") {
+        closeAllComboboxes();
+      }
+
       lastPhase = msg.phase;
       renderRoomState(msg);
       break;
+    }
     case "own_article":
       raceView.renderOwnArticle(msg);
       break;
-    case "opponent_article":
-      raceView.renderOpponentArticle(msg);
-      break;
-    case "opponent_scroll":
-      raceView.applyOpponentScroll(msg.scroll_ratio);
-      break;
     case "teammate_scroll":
       raceView.applyTeammateScroll(msg.scroll_ratio);
-      break;
-    case "opponent_click_flash":
-      raceView.flashOpponentLink(msg.link_id);
       break;
     case "drama_alert":
       raceView.showDramaAlert(msg);
       break;
     case "room_ended":
       hasEnded = true;
-      document.getElementById("ended-reason").textContent = msg.reason || "Host disconnected. Game over.";
+      raceView.clearPendingAction();
+      closeAllComboboxes();
+      document.getElementById("ended-reason").textContent =
+        msg.reason || "Host disconnected. Game over.";
       showView("ended");
       break;
     case "error":
+      raceView.clearPendingAction();
       handleError(msg);
       break;
     default:
@@ -201,20 +273,20 @@ function renderRoomState(state) {
   }
 
   if (state.phase === "LOBBY" || state.phase === "TEAM_ASSIGNMENT") {
-    renderLobby(state);
     showView("lobby");
+    renderLobby(state);
     return;
   }
 
   if (state.phase === "PAGE_PICK") {
-    renderPagePick(state);
     showView("pick");
+    renderPagePick(state);
     return;
   }
 
   if (state.phase === "COUNTDOWN") {
-    renderCountdown(state);
     showView("countdown");
+    renderCountdown(state);
     return;
   }
 
@@ -223,15 +295,53 @@ function renderRoomState(state) {
     state.phase === "WINNER_DECLARED" ||
     state.phase === "FINISHED_CONTINUE"
   ) {
-    renderRaceHud(state);
+    // Un-hide #view-race BEFORE rendering traces so SVG getComputedTextLength() measures live layout
     showView("race");
+    syncDefaultMinimapForViewport();
+    renderRaceHud(state);
     return;
   }
 
   if (state.phase === "REVEAL") {
-    renderReveal(state);
     showView("reveal");
+    renderReveal(state);
   }
+}
+
+function createPlayerChip(player, { isDriver = false } = {}) {
+  const li = document.createElement("li");
+  li.className = "player-chip";
+
+  const avatar = document.createElement("span");
+  avatar.className = "player-avatar";
+  avatar.setAttribute("aria-hidden", "true");
+  const initial = (player.nickname || "?").trim().charAt(0) || "?";
+  avatar.textContent = initial.toUpperCase();
+  li.appendChild(avatar);
+
+  const name = document.createElement("span");
+  name.textContent = player.nickname;
+  li.appendChild(name);
+
+  if (isDriver) {
+    const drv = document.createElement("span");
+    drv.className = "tag-badge tag-driver";
+    drv.textContent = "Driver";
+    li.appendChild(drv);
+  }
+  if (player.is_host) {
+    const badge = document.createElement("span");
+    badge.className = "tag-badge";
+    badge.textContent = "Host";
+    li.appendChild(badge);
+  }
+  if (!player.connected) {
+    const off = document.createElement("span");
+    off.className = "tag-badge tag-offline";
+    off.textContent = "Offline";
+    li.appendChild(off);
+  }
+  return li;
 }
 
 function renderLobby(state) {
@@ -244,24 +354,7 @@ function renderLobby(state) {
   const rosterList = document.getElementById("lobby-player-list");
   rosterList.textContent = "";
   for (const player of state.players) {
-    const li = document.createElement("li");
-    li.className = "player-chip";
-    const name = document.createElement("span");
-    name.textContent = player.nickname;
-    li.appendChild(name);
-    if (player.is_host) {
-      const badge = document.createElement("span");
-      badge.className = "tag-badge";
-      badge.textContent = "Host";
-      li.appendChild(badge);
-    }
-    if (!player.connected) {
-      const off = document.createElement("span");
-      off.className = "tag-badge tag-offline";
-      off.textContent = "Offline";
-      li.appendChild(off);
-    }
-    rosterList.appendChild(li);
+    rosterList.appendChild(createPlayerChip(player));
   }
 
   const assignSection = document.getElementById("team-assignment-section");
@@ -279,24 +372,9 @@ function renderLobby(state) {
       const team = state.teams[tid];
       const members = state.players.filter((p) => p.team_id === tid);
       for (const m of members) {
-        const li = document.createElement("li");
-        li.className = "player-chip";
-        const span = document.createElement("span");
-        span.textContent = m.nickname;
-        li.appendChild(span);
-        if (team.driver_player_id === m.player_id) {
-          const drv = document.createElement("span");
-          drv.className = "tag-badge tag-driver";
-          drv.textContent = "Driver";
-          li.appendChild(drv);
-        }
-        if (m.is_host) {
-          const h = document.createElement("span");
-          h.className = "tag-badge";
-          h.textContent = "Host";
-          li.appendChild(h);
-        }
-        ul.appendChild(li);
+        ul.appendChild(
+          createPlayerChip(m, { isDriver: team.driver_player_id === m.player_id })
+        );
       }
     }
   }
@@ -334,7 +412,8 @@ function renderPagePick(state) {
     return;
   }
 
-  document.getElementById("pick-kicker").textContent = `Secret Page Selection · ${state.teams[state.self.team_id]?.name || ""}`;
+  document.getElementById("pick-kicker").textContent =
+    `Secret Page Selection · ${state.teams[state.self.team_id]?.name || ""}`;
   document.getElementById("pick-heading").textContent = "Secretly Pick 1 Wikipedia Article";
   document.getElementById("pick-explanation").textContent =
     "Each team secretly picks one English Wikipedia article. Once both lock in, a 50/50 coin flip decides Start and Target.";
@@ -349,6 +428,9 @@ function renderPagePick(state) {
 
   const ownTeam = state.teams[state.self.team_id];
   const canPick = state.self.is_driver;
+  if (!canPick) {
+    twoTeamCombo.closeAndAbort();
+  }
   document.getElementById("pick-search-input").disabled = !canPick;
   document.getElementById("btn-random-pick").disabled = !canPick;
   document.getElementById("btn-lock-pick").disabled = !canPick;
@@ -356,7 +438,8 @@ function renderPagePick(state) {
 
   const lockedBanner = document.getElementById("pick-locked-banner");
   if (ownTeam?.picked_display_title) {
-    lockedBanner.textContent = `Your team locked in: "${ownTeam.picked_display_title}". Waiting for the other team…`;
+    lockedBanner.textContent =
+      `Your team locked in: "${ownTeam.picked_display_title}". Waiting for the other team…`;
     lockedBanner.hidden = false;
   } else {
     lockedBanner.hidden = true;
@@ -364,6 +447,10 @@ function renderPagePick(state) {
 }
 
 function renderCountdown(state) {
+  const isSolo = state.mode === "solo";
+  document.getElementById("countdown-kicker").textContent = isSolo
+    ? "Solo Time-Trial Route"
+    : "Coin Flip Result";
   document.getElementById("countdown-start").textContent = state.start_title || "—";
   document.getElementById("countdown-target").textContent = state.target_title || "—";
   updateCountdownDisplay();
@@ -372,45 +459,62 @@ function renderCountdown(state) {
 function updateCountdownDisplay() {
   if (!roomState || roomState.phase !== "COUNTDOWN") return;
   const remaining = Math.max(0, Math.ceil((countdownDeadlineLocalMs - Date.now()) / 1000));
-  document.getElementById("countdown-number").textContent = remaining > 0 ? String(remaining) : "GO!";
+  const nextText = remaining > 0 ? String(remaining) : "GO!";
+  const el = document.getElementById("countdown-number");
+  if (el.textContent !== nextText) {
+    el.textContent = nextText;
+  }
+}
+
+function renderTeamScoreboard(tid, team) {
+  const suffix = tid.toLowerCase();
+  document.getElementById(`hud-team-${suffix}-name`).textContent = team.name;
+  const hopWord = team.active_hops === 1 ? "hop" : "hops";
+  document.getElementById(`hops-${suffix}`).textContent = `${team.active_hops} ${hopWord}`;
+  document.getElementById(`stats-${suffix}`).textContent =
+    `${team.total_moves} moves · ${team.rollback_count} back`;
 }
 
 function renderRaceHud(state) {
   const isSolo = state.mode === "solo";
-  document.getElementById("hud-start-title").textContent = state.start_title || "—";
-  document.getElementById("hud-target-title").textContent = state.target_title || "—";
+  const hudStartEl = document.getElementById("hud-start-title");
+  const hudTargetEl = document.getElementById("hud-target-title");
+  hudStartEl.textContent = state.start_title || "—";
+  hudStartEl.title = state.start_title || "";
+  hudTargetEl.textContent = state.target_title || "—";
+  hudTargetEl.title = state.target_title || "";
 
   const hudTeamB = document.getElementById("hud-team-b");
-  const oppPane = document.getElementById("opp-pane");
   const oppMinimapBox = document.getElementById("minimap-opp-box");
-  const splitPanes = document.getElementById("split-panes");
   const minimapGrid = document.getElementById("minimap-grid");
 
   hudTeamB.hidden = isSolo;
-  oppPane.hidden = isSolo;
   oppMinimapBox.hidden = isSolo;
-  splitPanes.classList.toggle("solo-only", isSolo);
   minimapGrid.classList.toggle("solo-only", isSolo);
 
-  const teamA = state.teams.A;
-  document.getElementById("hud-team-a-name").textContent = teamA.name;
-  document.getElementById("stats-a").textContent =
-    `${teamA.active_hops} hops · ${teamA.total_moves} moves · ${teamA.rollback_count} back`;
-
+  renderTeamScoreboard("A", state.teams.A);
   if (!isSolo && state.teams.B) {
-    const teamB = state.teams.B;
-    document.getElementById("hud-team-b-name").textContent = teamB.name;
-    document.getElementById("stats-b").textContent =
-      `${teamB.active_hops} hops · ${teamB.total_moves} moves · ${teamB.rollback_count} back`;
+    renderTeamScoreboard("B", state.teams.B);
   }
 
-  // Permissions & Driver handoff
+  // Permissions, Team Context & Driver Handoff
   const ownTeamId = state.self.team_id || "A";
   const oppTeamId = ownTeamId === "A" ? "B" : "A";
+  const ownTeam = state.teams[ownTeamId];
+  const oppTeam = !isSolo ? state.teams[oppTeamId] : null;
+
   const canNavigate =
     state.phase === "RACING" ||
     (state.phase === "FINISHED_CONTINUE" && state.winner_team_id !== ownTeamId);
+
   raceView.setPermissions({ isDriver: state.self.is_driver, canNavigate });
+  raceView.syncTeamContext({
+    ownTeamId,
+    oppTeamId,
+    oppFinished: Boolean(oppTeam && oppTeam.finished_at_ms != null),
+    activeHops: ownTeam?.active_hops,
+    currentNodeId: ownTeam?.current_node_id,
+  });
 
   const handoffWrap = document.getElementById("driver-handoff-wrap");
   const handoffSelect = document.getElementById("handoff-select");
@@ -454,19 +558,21 @@ function renderRaceHud(state) {
     winnerBanner.hidden = true;
   }
 
-  // Live Dual-Trace Minimap
-  const ownTeam = state.teams[ownTeamId];
-  document.getElementById("minimap-own-label").textContent = `${ownTeam.name} Trace (Your Team)`;
+  // Live Interactive Dual-Trace Strip
+  const canRollback = Boolean(state.self.is_driver && canNavigate);
+  document.getElementById("minimap-own-label").textContent = isSolo
+    ? `${ownTeam.name} Trace`
+    : `${ownTeam.name} Trace (Your Team)`;
   renderTraceSvg(document.getElementById("minimap-own"), ownTeam.nodes, {
     showLabels: true,
     compact: true,
     teamColor: ownTeamId === "A" ? "#1d4ed8" : "#c2410c",
+    onRollbackToNode: canRollback ? (ancestorId) => raceView.requestRollback(ancestorId) : null,
   });
 
-  if (!isSolo && state.teams[oppTeamId]) {
-    const oppTeam = state.teams[oppTeamId];
-    document.getElementById("opp-pane-label").textContent = `${oppTeam.name} Live View`;
-    document.getElementById("minimap-opp-label").textContent = `${oppTeam.name} Trace (Titles Hidden)`;
+  if (!isSolo && oppTeam) {
+    document.getElementById("minimap-opp-label").textContent =
+      `${oppTeam.name} Trace (Titles Hidden)`;
     renderTraceSvg(document.getElementById("minimap-opp"), oppTeam.nodes, {
       showLabels: false,
       compact: true,
@@ -533,20 +639,46 @@ function renderReveal(state) {
   );
 }
 
-/* Autocomplete Helper with AbortController & keyboard navigation */
+/* WAI-ARIA 1.2 Combobox Autocomplete Helper */
 function attachAutocomplete(inputEl, listEl) {
   let debounceTimer = null;
   let activeController = null;
   let activeIndex = -1;
 
+  function closeListbox() {
+    listEl.hidden = true;
+    activeIndex = -1;
+    inputEl.setAttribute("aria-expanded", "false");
+    inputEl.removeAttribute("aria-activedescendant");
+  }
+
+  function closeAndAbort() {
+    window.clearTimeout(debounceTimer);
+    debounceTimer = null;
+    if (activeController) {
+      activeController.abort();
+      activeController = null;
+    }
+    closeListbox();
+    listEl.textContent = "";
+  }
+
   function highlightOption(index) {
     const items = Array.from(listEl.querySelectorAll("li"));
     if (items.length === 0) {
+      inputEl.removeAttribute("aria-activedescendant");
       activeIndex = -1;
       return;
     }
     activeIndex = ((index % items.length) + items.length) % items.length;
-    items.forEach((li, idx) => li.setAttribute("aria-selected", String(idx === activeIndex)));
+    items.forEach((li, idx) => {
+      const selected = idx === activeIndex;
+      li.setAttribute("aria-selected", String(selected));
+      if (selected) {
+        inputEl.setAttribute("aria-activedescendant", li.id);
+        li.scrollIntoView?.({ block: "nearest" });
+      }
+    });
   }
 
   inputEl.addEventListener("keydown", (event) => {
@@ -559,58 +691,74 @@ function attachAutocomplete(inputEl, listEl) {
       highlightOption(activeIndex + 1);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      highlightOption(activeIndex - 1);
+      highlightOption(activeIndex < 0 ? items.length - 1 : activeIndex - 1);
     } else if (event.key === "Enter" && activeIndex >= 0 && items[activeIndex]) {
       event.preventDefault();
       inputEl.value = items[activeIndex].textContent || "";
-      listEl.hidden = true;
-      activeIndex = -1;
+      closeListbox();
     } else if (event.key === "Escape") {
-      listEl.hidden = true;
-      activeIndex = -1;
+      event.preventDefault();
+      closeListbox();
     }
   });
 
   inputEl.addEventListener("input", () => {
     window.clearTimeout(debounceTimer);
-    activeIndex = -1;
     const query = inputEl.value.trim();
     if (query.length < 2) {
-      if (activeController) activeController.abort();
-      listEl.hidden = true;
-      listEl.textContent = "";
+      closeAndAbort();
       return;
     }
     debounceTimer = window.setTimeout(async () => {
       if (activeController) activeController.abort();
-      activeController = new AbortController();
+      const controller = new AbortController();
+      activeController = controller;
       try {
         const resp = await fetch(`/api/wiki/search?q=${encodeURIComponent(query)}`, {
-          signal: activeController.signal,
+          signal: controller.signal,
         });
+        if (!resp.ok) {
+          closeListbox();
+          listEl.textContent = "";
+          return;
+        }
         const data = await resp.json();
+        if (
+          controller.signal.aborted ||
+          (roomState && roomState.phase !== "PAGE_PICK") ||
+          inputEl.disabled ||
+          document.activeElement !== inputEl
+        ) {
+          closeListbox();
+          listEl.textContent = "";
+          return;
+        }
         listEl.textContent = "";
         const results = data.results || [];
         if (results.length === 0) {
-          listEl.hidden = true;
+          closeListbox();
           return;
         }
-        for (const item of results) {
+        results.forEach((item, idx) => {
           const li = document.createElement("li");
+          li.id = `${listEl.id}-opt-${idx}`;
           li.setAttribute("role", "option");
           li.setAttribute("aria-selected", "false");
           li.textContent = item.title;
           li.addEventListener("mousedown", (e) => {
             e.preventDefault();
             inputEl.value = item.title;
-            listEl.hidden = true;
+            closeListbox();
           });
           listEl.appendChild(li);
-        }
+        });
+        activeIndex = -1;
+        inputEl.removeAttribute("aria-activedescendant");
         listEl.hidden = false;
+        inputEl.setAttribute("aria-expanded", "true");
       } catch (err) {
         if (err?.name !== "AbortError") {
-          listEl.hidden = true;
+          closeListbox();
         }
       }
     }, 220);
@@ -618,13 +766,17 @@ function attachAutocomplete(inputEl, listEl) {
 
   inputEl.addEventListener("blur", () => {
     window.setTimeout(() => {
-      listEl.hidden = true;
-      activeIndex = -1;
+      closeAndAbort();
     }, 150);
   });
+
+  const controllerHandle = { closeAndAbort };
+  comboboxControllers.push(controllerHandle);
+  return controllerHandle;
 }
 
-async function fetchRandomTitle(targetInput, buttonEl) {
+async function fetchRandomTitle(targetInput, comboboxHandle, buttonEl) {
+  comboboxHandle?.closeAndAbort();
   const errEl = document.getElementById("pick-error");
   errEl.hidden = true;
   buttonEl.disabled = true;
@@ -649,15 +801,15 @@ async function fetchRandomTitle(targetInput, buttonEl) {
 }
 
 /* Wire Static Controls */
-attachAutocomplete(
+const twoTeamCombo = attachAutocomplete(
   document.getElementById("pick-search-input"),
   document.getElementById("pick-suggestions")
 );
-attachAutocomplete(
+const soloStartCombo = attachAutocomplete(
   document.getElementById("solo-start-input"),
   document.getElementById("solo-start-suggestions")
 );
-attachAutocomplete(
+const soloTargetCombo = attachAutocomplete(
   document.getElementById("solo-target-input"),
   document.getElementById("solo-target-suggestions")
 );
@@ -688,10 +840,11 @@ document.getElementById("btn-confirm-teams").addEventListener("click", () => {
 });
 
 document.getElementById("btn-random-pick").addEventListener("click", (e) => {
-  fetchRandomTitle(document.getElementById("pick-search-input"), e.currentTarget);
+  fetchRandomTitle(document.getElementById("pick-search-input"), twoTeamCombo, e.currentTarget);
 });
 
 document.getElementById("btn-lock-pick").addEventListener("click", () => {
+  twoTeamCombo.closeAndAbort();
   const title = document.getElementById("pick-search-input").value.trim();
   const errEl = document.getElementById("pick-error");
   if (!title) {
@@ -704,14 +857,15 @@ document.getElementById("btn-lock-pick").addEventListener("click", () => {
 });
 
 document.getElementById("btn-solo-random-start").addEventListener("click", (e) => {
-  fetchRandomTitle(document.getElementById("solo-start-input"), e.currentTarget);
+  fetchRandomTitle(document.getElementById("solo-start-input"), soloStartCombo, e.currentTarget);
 });
 
 document.getElementById("btn-solo-random-target").addEventListener("click", (e) => {
-  fetchRandomTitle(document.getElementById("solo-target-input"), e.currentTarget);
+  fetchRandomTitle(document.getElementById("solo-target-input"), soloTargetCombo, e.currentTarget);
 });
 
 document.getElementById("btn-solo-start").addEventListener("click", () => {
+  closeAllComboboxes();
   const startTitle = document.getElementById("solo-start-input").value.trim();
   const targetTitle = document.getElementById("solo-target-input").value.trim();
   const errEl = document.getElementById("pick-error");
@@ -725,11 +879,15 @@ document.getElementById("btn-solo-start").addEventListener("click", () => {
 });
 
 document.getElementById("btn-toggle-minimap").addEventListener("click", (e) => {
+  minimapUserToggled = true;
   const panel = document.getElementById("minimap-panel");
   const isNowHidden = !panel.hidden;
   panel.hidden = isNowHidden;
-  e.currentTarget.textContent = isNowHidden ? "Show Trace Map" : "Hide Trace Map";
   e.currentTarget.setAttribute("aria-expanded", String(!isNowHidden));
+  if (!isNowHidden) {
+    clampAndScrollTrace(document.getElementById("minimap-own"), { scrollToActive: true });
+    clampAndScrollTrace(document.getElementById("minimap-opp"), { scrollToActive: true });
+  }
 });
 
 document.getElementById("btn-handoff").addEventListener("click", () => {
