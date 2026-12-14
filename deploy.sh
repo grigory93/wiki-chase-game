@@ -1,55 +1,71 @@
 #!/usr/bin/env bash
+# Top-level deployment entrypoint for Wiki Chase on Google Cloud Run.
+# Wraps the verified Cloud Build -> immutable @sha256 digest -> Cloud Run -> smoke test pipeline.
+#
+# Usage:
+#   # Full verified build + deploy to staging (or prod):
+#   GCP_PROJECT_ID=wiki-2-teams-game ./deploy.sh --env staging
+#   GCP_PROJECT_ID=wiki-2-teams-game ./deploy.sh --env prod
+#
+#   # Instant rollback (defaults to prod; pass --env staging for staging):
+#   GCP_PROJECT_ID=wiki-2-teams-game ./deploy.sh --rollback <REVISION_NAME>
+#   GCP_PROJECT_ID=wiki-2-teams-game ./deploy.sh --env staging --rollback <REVISION_NAME>
+
 set -euo pipefail
 
-# Build and deploy Wiki Chase to Google Cloud Run (single-instance in-memory V1)
-# Usage:
-#   GCP_PROJECT_ID=my-project \
-#   WIKI_CHASE_WIKI_USER_AGENT="WikiChase/0.1 (https://your-url; contact: you@domain.com)" \
-#   ./deploy.sh
-# Optional least-privilege service account:
-#   GCP_SERVICE_ACCOUNT=wiki-chase-sa@my-project.iam.gserviceaccount.com ./deploy.sh
-# Rollback:
-#   GCP_PROJECT_ID=my-project GCP_REGION=us-central1 ./deploy.sh --rollback <REVISION_NAME>
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+GCP_SCRIPTS="${ROOT_DIR}/scripts/gcp"
 
-PROJECT_ID="${GCP_PROJECT_ID:?Set GCP_PROJECT_ID to your Google Cloud project ID}"
-REGION="${GCP_REGION:-us-central1}"
-SERVICE_NAME="${GCP_SERVICE_NAME:-wiki-chase-game}"
+TARGET_ENV="prod"
+ROLLBACK_MODE="false"
+ROLLBACK_REVISION=""
+IMAGE_TAG=""
 
-if [[ "${1:-}" == "--rollback" ]]; then
-  REVISION="${2:?Provide a Cloud Run revision name to roll back to}"
-  echo "Rolling back ${SERVICE_NAME} in ${REGION} to revision ${REVISION}..."
-  gcloud run services update-traffic "${SERVICE_NAME}" \
-    --project="${PROJECT_ID}" \
-    --region="${REGION}" \
-    --to-revisions="${REVISION}=100"
-  exit 0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --env)
+      TARGET_ENV="${2:?Missing value for --env (staging|prod)}"
+      shift 2
+      ;;
+    --tag)
+      IMAGE_TAG="${2:?Missing value for --tag}"
+      shift 2
+      ;;
+    --rollback)
+      ROLLBACK_MODE="true"
+      if [[ $# -ge 2 && "${2}" != --* ]]; then
+        ROLLBACK_REVISION="$2"
+        shift 2
+      else
+        shift
+      fi
+      ;;
+    -h|--help)
+      sed -n '2,14p' "$0"
+      exit 0
+      ;;
+    *)
+      echo "ERROR: Unknown argument: $1" >&2
+      exit 1
+      ;;
+  esac
+done
+
+if [[ "${ROLLBACK_MODE}" == "true" ]]; then
+  ARGS=(--env "${TARGET_ENV}")
+  if [[ -n "${ROLLBACK_REVISION}" ]]; then
+    ARGS+=(--revision "${ROLLBACK_REVISION}")
+  fi
+  exec "${GCP_SCRIPTS}/rollback.sh" "${ARGS[@]}"
 fi
 
-WIKI_USER_AGENT="${WIKI_CHASE_WIKI_USER_AGENT:?Set WIKI_CHASE_WIKI_USER_AGENT with a real contact URL/email per Wikimedia policy}"
-if [[ "${WIKI_USER_AGENT}" == *"example.com"* ]]; then
-  echo "ERROR: WIKI_CHASE_WIKI_USER_AGENT must not contain placeholder 'example.com'." >&2
-  exit 1
+BUILD_ARGS=()
+if [[ -n "${IMAGE_TAG}" ]]; then
+  BUILD_ARGS+=(--tag "${IMAGE_TAG}")
 fi
 
-EXTRA_ARGS=()
-if [[ -n "${GCP_SERVICE_ACCOUNT:-}" ]]; then
-  EXTRA_ARGS+=("--service-account=${GCP_SERVICE_ACCOUNT}")
-fi
+DIGEST_URI="$("${GCP_SCRIPTS}/build.sh" "${BUILD_ARGS[@]}")"
+SERVICE_URL="$("${GCP_SCRIPTS}/deploy-env.sh" --env "${TARGET_ENV}" --image "${DIGEST_URI}")"
+"${GCP_SCRIPTS}/smoke-test.sh" "${SERVICE_URL}"
 
-echo "Deploying ${SERVICE_NAME} to Google Cloud Run (${PROJECT_ID} / ${REGION})..."
-
-# Source: https://cloud.google.com/run/docs/triggering/websockets
-# Custom ^|^ delimiter prevents commas inside User-Agent from splitting env vars.
-gcloud run deploy "${SERVICE_NAME}" \
-  --project="${PROJECT_ID}" \
-  --region="${REGION}" \
-  --source=. \
-  --allow-unauthenticated \
-  --max-instances=1 \
-  --min-instances=0 \
-  --concurrency=100 \
-  --timeout=3600 \
-  --cpu=1 \
-  --memory=512Mi \
-  --set-env-vars="^|^WIKI_CHASE_WIKI_USER_AGENT=${WIKI_USER_AGENT}" \
-  "${EXTRA_ARGS[@]}"
+printf '\nDeployment succeeded (%s): %s\n' "${TARGET_ENV}" "${SERVICE_URL}"
