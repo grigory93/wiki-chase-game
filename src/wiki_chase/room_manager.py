@@ -59,7 +59,6 @@ class NavigationResult:
     team_id: TeamId
     node: TraceNode
     article: ArticleData
-    clicked_link_id: str
     own_alerts: list[DramaAlert] = field(default_factory=list)
     opponent_alerts: list[DramaAlert] = field(default_factory=list)
     both_alerts: list[DramaAlert] = field(default_factory=list)
@@ -193,12 +192,16 @@ class RoomManager:
             raise RoomError("ROOM_ENDED", "This match has already ended.")
 
         clean_token = client_token.strip()
-        if not clean_token or len(clean_token) > 128:
-            raise RoomError("INVALID_TOKEN", "Client session token must be 1 to 128 characters.")
+        if not clean_token or len(clean_token) > 128 or not clean_token.isascii():
+            raise RoomError(
+                "INVALID_TOKEN",
+                "Client session token must be 1 to 128 ASCII characters.",
+            )
 
         # Reconnect existing player seamlessly (and restore Driver if team had no active Driver)
+        clean_token_bytes = clean_token.encode("ascii")
         for existing in room.players.values():
-            if secrets.compare_digest(existing.client_token, clean_token):
+            if secrets.compare_digest(existing.client_token.encode("ascii"), clean_token_bytes):
                 existing.connected = True
                 if existing.team_id is not None:
                     team = room.teams.get(existing.team_id)
@@ -642,7 +645,6 @@ class RoomManager:
             team_id=team.team_id,
             node=new_node,
             article=next_article,
-            clicked_link_id=link_id,
             own_alerts=own_alerts,
             opponent_alerts=opponent_alerts,
             both_alerts=both_alerts,

@@ -10,7 +10,7 @@ from typing import Any
 
 from fastapi import WebSocket
 
-from wiki_chase.models import ArticleData, DramaAlert, GameMode, Player, RoomPhase, TeamId
+from wiki_chase.models import ArticleData, DramaAlert, Player, RoomPhase, TeamId
 from wiki_chase.room_manager import Room, RoomError, RoomManager
 from wiki_chase.wiki_sanitizer import build_source_url
 
@@ -142,25 +142,10 @@ def _own_article_payload(room: Room, team_id: TeamId, article: ArticleData) -> d
         "display_title": article.display_title,
         "source_url": article.source_url,
         "html": article.own_html,
+        "link_sections": [section.model_dump(mode="json") for section in article.link_sections],
+        "outgoing_link_count": article.outgoing_link_count,
+        "unique_link_count": len(article.normalized_targets),
         "active_path": active_path,
-    }
-
-
-def _opponent_article_payload(
-    room: Room,
-    source_team_id: TeamId,
-    article: ArticleData,
-) -> dict[str, Any]:
-    team = room.teams[source_team_id]
-    return {
-        "type": "opponent_article",
-        "team_id": source_team_id.value,
-        "node_id": team.current_node_id,
-        "redacted_title_chars": max(4, min(28, len(article.display_title))),
-        "html": article.opponent_html,
-        "active_hops": team.active_hops,
-        "total_moves": team.total_moves,
-        "rollback_count": team.rollback_count,
     }
 
 
@@ -262,36 +247,19 @@ class RoomConnectionManager:
                 own_art = room.node_articles[own_team.current_node_id]
                 await self._safe_send(ws, _own_article_payload(room, player.team_id, own_art))
 
-            if room.mode == GameMode.TWO_TEAM:
-                opp_id = TeamId.B if player.team_id == TeamId.A else TeamId.A
-                opp_team = room.teams[opp_id]
-                if opp_team.current_node_id and opp_team.current_node_id in room.node_articles:
-                    opp_art = room.node_articles[opp_team.current_node_id]
-                    await self._safe_send(ws, _opponent_article_payload(room, opp_id, opp_art))
-
     async def broadcast_team_article(
         self,
         room: Room,
         team_id: TeamId,
         article: ArticleData,
-        clicked_link_id: str | None = None,
     ) -> None:
         room_conns = dict(self._connections.get(room.room_code, {}))
         own_msg = _own_article_payload(room, team_id, article)
-        opp_msg = _opponent_article_payload(room, team_id, article)
 
         for player_id, ws in room_conns.items():
             player = room.players.get(player_id)
-            if player is None or player.team_id is None:
-                continue
-            if player.team_id == team_id:
+            if player is not None and player.team_id == team_id:
                 await self._safe_send(ws, own_msg)
-            elif room.mode == GameMode.TWO_TEAM:
-                if clicked_link_id:
-                    await self._safe_send(
-                        ws, {"type": "opponent_click_flash", "link_id": clicked_link_id}
-                    )
-                await self._safe_send(ws, opp_msg)
 
     async def broadcast_alerts(
         self,
@@ -347,8 +315,6 @@ class RoomConnectionManager:
                 continue
             if peer.team_id == sender.team_id:
                 await self._safe_send(ws, {"type": "teammate_scroll", "scroll_ratio": clamped})
-            elif room.mode == GameMode.TWO_TEAM:
-                await self._safe_send(ws, {"type": "opponent_scroll", "scroll_ratio": clamped})
 
     async def broadcast_room_ended(self, room: Room) -> None:
         self.cancel_room_tasks(room.room_code)

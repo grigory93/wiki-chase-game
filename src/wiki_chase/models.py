@@ -5,7 +5,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class GameMode(StrEnum):
@@ -38,6 +38,8 @@ class NodeStatus(StrEnum):
 
 
 class CreateRoomRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     mode: GameMode = GameMode.TWO_TEAM
     time_limit_seconds: int | None = Field(default=None, ge=60, le=7200)
 
@@ -47,15 +49,37 @@ class CreateRoomResponse(BaseModel):
     join_url: str
 
 
+class ArticleLinkItem(BaseModel):
+    """Single deduplicated outgoing Wikipedia link entry within an article section."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    link_id: str
+    label: str
+    target_title: str
+
+
+class ArticleLinkSection(BaseModel):
+    """Section-grouped outgoing Wikipedia links for the Left Link Navigator."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    section_id: str
+    title: str
+    links: list[ArticleLinkItem] = Field(default_factory=list)
+
+
 class ArticleData(BaseModel):
-    """Sanitized and server-redacted Wikipedia article payload."""
+    """Sanitized Wikipedia article payload and structured section-grouped link index."""
+
+    model_config = ConfigDict(extra="forbid")
 
     canonical_title: str
     display_title: str
     source_url: str
     own_html: str
-    opponent_html: str
     link_map: dict[str, str] = Field(default_factory=dict)
+    link_sections: list[ArticleLinkSection] = Field(default_factory=list)
     normalized_targets: set[str] = Field(default_factory=set)
 
     @property

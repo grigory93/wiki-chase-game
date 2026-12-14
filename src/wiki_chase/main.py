@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 
 from fastapi import FastAPI, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -38,7 +38,7 @@ _CSP_HEADER = (
     "script-src 'self'; "
     "style-src 'self'; "
     "img-src 'self' https://upload.wikimedia.org; "
-    "connect-src 'self' ws: wss:; "
+    "connect-src 'self'; "
     "object-src 'none'; "
     "frame-ancestors 'none'; "
     "base-uri 'self'; "
@@ -141,8 +141,13 @@ async def _dispatch_ws_message(
     ws_manager: RoomConnectionManager,
     websocket: WebSocket,
     pick_limiter: _SimpleRateLimiter,
+    action_limiter: _SimpleRateLimiter,
 ) -> None:
     """Dispatch an authenticated WebSocket message for a joined player."""
+    if msg_type in {"navigate", "rollback", "host_reshuffle_teams", "team_handoff_driver"}:
+        if not action_limiter.allow(player_id):
+            raise RoomError("RATE_LIMITED", "Too many rapid actions. Please slow down.")
+
     if msg_type == "host_assign_teams":
         room = room_manager.assign_teams(code, player_id)
         await ws_manager.broadcast_room_state(room)
@@ -192,7 +197,6 @@ async def _dispatch_ws_message(
             room,
             result.team_id,
             result.article,
-            clicked_link_id=result.clicked_link_id,
         )
         await ws_manager.broadcast_alerts(
             room,
@@ -256,6 +260,7 @@ def create_app(
     search_rate_limiter = _SimpleRateLimiter(max_requests=60, window_seconds=60.0)
     random_rate_limiter = _SimpleRateLimiter(max_requests=20, window_seconds=60.0)
     pick_rate_limiter = _SimpleRateLimiter(max_requests=20, window_seconds=60.0)
+    action_rate_limiter = _SimpleRateLimiter(max_requests=60, window_seconds=10.0)
 
     # FastAPI lifespan for clean startup/shutdown of background tasks & HTTP client
     # Source: https://fastapi.tiangolo.com/advanced/events/
@@ -330,6 +335,10 @@ def create_app(
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    async def favicon() -> FileResponse:
+        return FileResponse(_STATIC_DIR / "favicon.svg", media_type="image/svg+xml")
 
     @app.get("/", response_class=HTMLResponse)
     async def index_page(request: Request) -> HTMLResponse:
@@ -453,6 +462,7 @@ def create_app(
                         ws_manager=ws_manager,
                         websocket=websocket,
                         pick_limiter=pick_rate_limiter,
+                        action_limiter=action_rate_limiter,
                     )
 
                 except RoomError as exc:
