@@ -59,7 +59,6 @@ class NavigationResult:
     team_id: TeamId
     node: TraceNode
     article: ArticleData
-    clicked_link_id: str
     own_alerts: list[DramaAlert] = field(default_factory=list)
     opponent_alerts: list[DramaAlert] = field(default_factory=list)
     both_alerts: list[DramaAlert] = field(default_factory=list)
@@ -193,12 +192,16 @@ class RoomManager:
             raise RoomError("ROOM_ENDED", "This match has already ended.")
 
         clean_token = client_token.strip()
-        if not clean_token or len(clean_token) > 128:
-            raise RoomError("INVALID_TOKEN", "Client session token must be 1 to 128 characters.")
+        if not clean_token or len(clean_token) > 128 or not clean_token.isascii():
+            raise RoomError(
+                "INVALID_TOKEN",
+                "Client session token must be 1 to 128 ASCII characters.",
+            )
 
         # Reconnect existing player seamlessly (and restore Driver if team had no active Driver)
+        clean_token_bytes = clean_token.encode("ascii")
         for existing in room.players.values():
-            if secrets.compare_digest(existing.client_token, clean_token):
+            if secrets.compare_digest(existing.client_token.encode("ascii"), clean_token_bytes):
                 existing.connected = True
                 if existing.team_id is not None:
                     team = room.teams.get(existing.team_id)
@@ -302,11 +305,50 @@ class RoomManager:
         room.touch()
         return room
 
-    def confirm_teams(self, room_code: str, player_id: str) -> Room:
+    @staticmethod
+    def _normalize_team_name(raw_name: str, default_name: str) -> str:
+        clean = " ".join(raw_name.strip().split())
+        if not clean:
+            return default_name
+        if len(clean) > 24:
+            raise RoomError("INVALID_TEAM_NAME", "Team name must be 1 to 24 characters.")
+        return clean
+
+    def rename_teams(
+        self,
+        room_code: str,
+        player_id: str,
+        team_a_name: str | None = None,
+        team_b_name: str | None = None,
+    ) -> Room:
+        room = self.get_room(room_code)
+        self._require_host(room, player_id)
+        if room.mode != GameMode.TWO_TEAM or room.phase != RoomPhase.TEAM_ASSIGNMENT:
+            raise RoomError(
+                "INVALID_PHASE", "Team names can only be customized during team assignment."
+            )
+        if team_a_name is not None:
+            room.teams[TeamId.A].name = self._normalize_team_name(team_a_name, "Team A")
+        if team_b_name is not None:
+            room.teams[TeamId.B].name = self._normalize_team_name(team_b_name, "Team B")
+        room.touch()
+        return room
+
+    def confirm_teams(
+        self,
+        room_code: str,
+        player_id: str,
+        team_a_name: str | None = None,
+        team_b_name: str | None = None,
+    ) -> Room:
         room = self.get_room(room_code)
         self._require_host(room, player_id)
         if room.phase != RoomPhase.TEAM_ASSIGNMENT:
             raise RoomError("INVALID_PHASE", "Teams are not awaiting confirmation.")
+        if team_a_name is not None:
+            room.teams[TeamId.A].name = self._normalize_team_name(team_a_name, "Team A")
+        if team_b_name is not None:
+            room.teams[TeamId.B].name = self._normalize_team_name(team_b_name, "Team B")
         for tid in (TeamId.A, TeamId.B):
             driver_id = room.teams[tid].driver_player_id
             driver = room.players.get(driver_id) if driver_id else None
@@ -642,7 +684,6 @@ class RoomManager:
             team_id=team.team_id,
             node=new_node,
             article=next_article,
-            clicked_link_id=link_id,
             own_alerts=own_alerts,
             opponent_alerts=opponent_alerts,
             both_alerts=both_alerts,

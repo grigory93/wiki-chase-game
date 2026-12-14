@@ -1,36 +1,81 @@
 /**
- * Split-screen race pane controller:
- * - Renders server-sanitized own article + active breadcrumb rollback
- * - Handles Driver clicks & keyboard activation using link_id only
- * - Mirrors approximate scroll position (throttled)
- * - Renders server-redacted opponent pane, click flashes, and drama alert toasts
+ * Focused V2 Race Workspace Controller:
+ * - Renders server-sanitized own article + delegates section links to LinkNavigator
+ * - Coordinates shared deadlock-free pendingActionNodeId guard across prose links,
+ *   Left Link Navigator hops, ← Back button, and Your Team Trace ancestor clicks
+ * - Performs container-scoped Locate-in-Article scrolling + .is-located highlight pulse
+ * - Syncs Teammate Viewer scroll with a 4000ms user-gesture-only local grace pause
+ * - Renders drama alert toasts & priority/sticky Opponent Trace status pill
  */
+
+import { LinkNavigator } from "./link_nav.js";
+import { clearTraceCache } from "./trace.js";
+
+const ALERT_PRIORITY = {
+  move: 1,
+  rollback: 2,
+  paths_crossed: 3,
+  match_point: 4,
+};
+
+const SCROLL_KEYS = new Set([
+  "ArrowUp",
+  "ArrowDown",
+  "PageUp",
+  "PageDown",
+  "Home",
+  "End",
+  " ",
+]);
 
 export class RaceViewController {
   constructor({ sendMessage }) {
     this.sendMessage = sendMessage;
     this.currentNodeId = null;
+    this.activeDepth = 0;
     this.isDriver = false;
     this.canNavigate = false;
+    this.ownTeamId = "A";
+    this.oppTeamId = "B";
+    this.oppFinished = false;
+
+    this.pendingActionNodeId = null;
+    this._pendingUnlockTimer = null;
+
     this.lastScrollSentAt = 0;
-    this._flashActiveUntil = 0;
-    this._pendingOppTimer = null;
-    this._pulseTimer = null;
+    this._viewerScrollPausedUntil = 0;
+
+    this._locatedEl = null;
+    this._locateTimer = null;
+    this._locateCleanup = null;
+
+    this._oppPulseTimer = null;
+    this._oppPulseUntil = 0;
+    this._oppPulsePriority = 0;
+    this._lastSyncedDriverActive = null;
 
     this.ownTitleEl = document.getElementById("own-article-title");
+    this.ownLinkSummaryEl = document.getElementById("own-link-summary");
     this.ownBodyEl = document.getElementById("own-article-body");
     this.ownScrollEl = document.getElementById("own-scroll");
     this.ownSourceLinkEl = document.getElementById("own-source-link");
-    this.ownBreadcrumbEl = document.getElementById("own-breadcrumb");
     this.ownErrorEl = document.getElementById("own-pane-error");
     this.ownRoleBadgeEl = document.getElementById("own-role-badge");
+    this.ownTraceHintEl = document.getElementById("minimap-own-hint");
     this.backBtn = document.getElementById("btn-back");
+    this.liveAnnouncerEl = document.getElementById("sr-live-announcer");
 
-    this.oppTitleEl = document.getElementById("opp-article-title");
-    this.oppBodyEl = document.getElementById("opp-article-body");
-    this.oppScrollEl = document.getElementById("opp-scroll");
-    this.oppActivityPillEl = document.getElementById("opp-activity-pill");
+    this.oppStatusPillEl = document.getElementById("opp-trace-status");
     this.toastStackEl = document.getElementById("drama-toast-stack");
+
+    this.linkNav = new LinkNavigator({
+      canHop: () => this.isDriver && this.canNavigate,
+      onHop: (linkId) => this.requestNavigate(linkId),
+      onLocate: (linkId, opts) => this.locateLinkInArticle(linkId, opts),
+      onJumpSection: (sectionId) => this.jumpToSection(sectionId),
+      scrollContainer: this.ownScrollEl,
+      articleBody: this.ownBodyEl,
+    });
 
     this._bindEvents();
   }
@@ -40,7 +85,10 @@ export class RaceViewController {
       const link = event.target.closest("a.wiki-link");
       if (!link) return;
       event.preventDefault();
-      this._triggerLink(link);
+      const linkId = link.getAttribute("data-link-id");
+      if (linkId) {
+        this.requestNavigate(linkId);
+      }
     });
 
     this.ownBodyEl.addEventListener("keydown", (event) => {
@@ -48,19 +96,17 @@ export class RaceViewController {
       const link = event.target.closest("a.wiki-link");
       if (!link) return;
       event.preventDefault();
-      this._triggerLink(link);
+      const linkId = link.getAttribute("data-link-id");
+      if (linkId) {
+        this.requestNavigate(linkId);
+      }
     });
 
     this.backBtn.addEventListener("click", () => {
-      if (!this.isDriver || !this.canNavigate || !this.currentNodeId) return;
-      this.clearPaneError();
-      this.sendMessage({
-        type: "rollback",
-        expected_node_id: this.currentNodeId,
-        target_ancestor_id: null,
-      });
+      this.requestRollback(null);
     });
 
+    // Driver outgoing scroll sync (throttled)
     this.ownScrollEl.addEventListener(
       "scroll",
       () => {
@@ -75,161 +121,385 @@ export class RaceViewController {
       },
       { passive: true }
     );
+
+    // Teammate Viewer local user-gesture scroll grace pause (never triggered by programmatic scrollTop)
+    const markViewerGesture = () => {
+      if (!this.isDriver) {
+        this._pauseViewerScrollSync();
+      }
+    };
+    this.ownScrollEl.addEventListener("wheel", markViewerGesture, { passive: true });
+    this.ownScrollEl.addEventListener("touchmove", markViewerGesture, { passive: true });
+    this.ownScrollEl.addEventListener("pointerdown", markViewerGesture, { passive: true });
+    this.ownScrollEl.addEventListener("keydown", (event) => {
+      if (!this.isDriver && SCROLL_KEYS.has(event.key)) {
+        this._pauseViewerScrollSync();
+      }
+    });
   }
 
-  _triggerLink(linkEl) {
-    if (!this.isDriver || !this.canNavigate || !this.currentNodeId) return;
-    const linkId = linkEl.getAttribute("data-link-id");
-    if (!linkId) return;
+  _pauseViewerScrollSync(durationMs = 4000) {
+    this._viewerScrollPausedUntil = Date.now() + durationMs;
+  }
+
+  _lockPendingAction(nodeId) {
+    window.clearTimeout(this._pendingUnlockTimer);
+    this.pendingActionNodeId = nodeId;
+    this._pendingUnlockTimer = window.setTimeout(() => {
+      this.clearPendingAction();
+    }, 5000);
+    this._syncInteractiveControls();
+  }
+
+  clearPendingAction() {
+    window.clearTimeout(this._pendingUnlockTimer);
+    this._pendingUnlockTimer = null;
+    if (this.pendingActionNodeId !== null) {
+      this.pendingActionNodeId = null;
+      this._syncInteractiveControls();
+    }
+  }
+
+  requestNavigate(linkId) {
+    if (!this.isDriver || !this.canNavigate || !this.currentNodeId) return false;
+    if (this.pendingActionNodeId !== null || !linkId) return false;
+
     this.clearPaneError();
-    this.sendMessage({
+    const expectedNodeId = this.currentNodeId;
+    const sent = this.sendMessage({
       type: "navigate",
-      expected_node_id: this.currentNodeId,
+      expected_node_id: expectedNodeId,
       link_id: linkId,
     });
+    if (sent) {
+      this._lockPendingAction(expectedNodeId);
+    }
+    return sent;
+  }
+
+  requestRollback(targetAncestorId = null) {
+    if (!this.isDriver || !this.canNavigate || !this.currentNodeId) return false;
+    if (this.activeDepth <= 0 || this.pendingActionNodeId !== null) return false;
+
+    this.clearPaneError();
+    const expectedNodeId = this.currentNodeId;
+    const sent = this.sendMessage({
+      type: "rollback",
+      expected_node_id: expectedNodeId,
+      target_ancestor_id: targetAncestorId,
+    });
+    if (sent) {
+      this._lockPendingAction(expectedNodeId);
+    }
+    return sent;
   }
 
   setPermissions({ isDriver, canNavigate }) {
-    this.isDriver = isDriver;
-    this.canNavigate = canNavigate;
-    this.ownRoleBadgeEl.textContent = isDriver ? "Driver" : "Teammate Viewer (Read-Only)";
-    this.ownRoleBadgeEl.classList.toggle("viewer", !isDriver);
-    this.ownBodyEl.classList.toggle("viewer-readonly", !isDriver || !canNavigate);
-    for (const btn of this.ownBreadcrumbEl.querySelectorAll(".crumb-btn")) {
-      btn.disabled = !(this.isDriver && this.canNavigate);
+    this.isDriver = Boolean(isDriver);
+    this.canNavigate = Boolean(canNavigate);
+    if (!this.isDriver || !this.canNavigate) {
+      this.clearPendingAction();
     }
-    this._updateBackEnabled();
+    this._syncInteractiveControls();
   }
 
-  reset() {
-    window.clearTimeout(this._pendingOppTimer);
-    this._pendingOppTimer = null;
-    this._flashActiveUntil = 0;
-    this.currentNodeId = null;
-    this.ownTitleEl.textContent = "Loading…";
-    this.ownBodyEl.textContent = "";
-    this.ownBreadcrumbEl.textContent = "";
-    this.oppBodyEl.textContent = "";
-    this.toastStackEl.textContent = "";
-    this.clearPaneError();
+  syncTeamContext({ ownTeamId, oppTeamId, oppFinished, activeHops, currentNodeId }) {
+    this.ownTeamId = ownTeamId || "A";
+    this.oppTeamId = oppTeamId || "B";
+    if (currentNodeId && currentNodeId === this.currentNodeId && typeof activeHops === "number") {
+      this.activeDepth = activeHops;
+    }
+
+    const becameFinished = Boolean(oppFinished);
+    this.oppFinished = becameFinished;
+    if (becameFinished) {
+      window.clearTimeout(this._oppPulseTimer);
+      this._oppPulseTimer = null;
+      this._oppPulseUntil = 0;
+      this._oppPulsePriority = 0;
+      this._setOppPill("Finished ✓", "is-finished");
+    } else if (!this._oppPulseTimer && this.oppStatusPillEl?.classList.contains("is-finished")) {
+      this._setOppPill("Watching", "");
+    }
+    this._syncInteractiveControls();
   }
 
-  _updateBackEnabled() {
-    const hasParent = this.ownBreadcrumbEl.querySelectorAll(".crumb-btn").length > 0;
-    this.backBtn.disabled = !(this.isDriver && this.canNavigate && hasParent);
-  }
+  _syncInteractiveControls() {
+    const driverActive = this.isDriver && this.canNavigate;
+    const isBusy = this.pendingActionNodeId !== null;
 
-  renderOwnArticle(msg) {
-    this.currentNodeId = msg.node_id;
-    this.ownTitleEl.textContent = msg.display_title || msg.canonical_title || "Wikipedia";
-    this.ownSourceLinkEl.href = msg.source_url || "https://en.wikipedia.org/";
-    // Server-sanitized HTML allowlisted by BeautifulSoup on the backend
-    this.ownBodyEl.innerHTML = msg.html || "";
-    this.ownScrollEl.scrollTop = 0;
-    this.clearPaneError();
-    this._renderBreadcrumb(msg.active_path || []);
-    this._updateBackEnabled();
-  }
+    this.ownRoleBadgeEl.textContent = this.isDriver ? "Driver" : "Viewer";
+    this.ownRoleBadgeEl.classList.toggle("viewer", !this.isDriver);
+    this.ownBodyEl.classList.toggle("viewer-readonly", !driverActive);
+    this.backBtn.disabled = !(driverActive && this.activeDepth > 0 && !isBusy);
+    this._syncArticleLinkInteractivity(driverActive);
 
-  _renderBreadcrumb(path) {
-    this.ownBreadcrumbEl.textContent = "";
-    path.forEach((entry, idx) => {
-      if (idx > 0) {
-        const sep = document.createElement("span");
-        sep.className = "crumb-sep";
-        sep.setAttribute("aria-hidden", "true");
-        sep.textContent = "›";
-        this.ownBreadcrumbEl.appendChild(sep);
-      }
+    if (this.ownTraceHintEl) {
+      this.ownTraceHintEl.textContent = driverActive
+        ? "Click an earlier node to roll back"
+        : "Active branching path";
+    }
 
-      const isLast = idx === path.length - 1;
-      if (isLast) {
-        const current = document.createElement("span");
-        current.className = "crumb-current";
-        current.textContent = entry.display_title;
-        this.ownBreadcrumbEl.appendChild(current);
-      } else {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "crumb-btn";
-        btn.textContent = entry.display_title;
-        btn.disabled = !(this.isDriver && this.canNavigate);
-        btn.title = `Roll back directly to ${entry.display_title}`;
-        btn.addEventListener("click", () => {
-          if (!this.isDriver || !this.canNavigate || !this.currentNodeId) return;
-          this.clearPaneError();
-          this.sendMessage({
-            type: "rollback",
-            expected_node_id: this.currentNodeId,
-            target_ancestor_id: entry.node_id,
-          });
-        });
-        this.ownBreadcrumbEl.appendChild(btn);
-      }
+    this.linkNav.setPermissions({
+      isDriver: this.isDriver,
+      canNavigate: this.canNavigate,
+      isBusy,
     });
   }
 
-  renderOpponentArticle(msg) {
-    const remainingFlash = this._flashActiveUntil - Date.now();
-    window.clearTimeout(this._pendingOppTimer);
-    if (remainingFlash > 20) {
-      this._pendingOppTimer = window.setTimeout(() => {
-        this._pendingOppTimer = null;
-        this._applyOpponentArticleNow(msg);
-      }, remainingFlash);
+  _syncArticleLinkInteractivity(driverActive) {
+    if (this._lastSyncedDriverActive === driverActive) {
       return;
     }
-    this._applyOpponentArticleNow(msg);
-  }
-
-  _applyOpponentArticleNow(msg) {
-    const blockCount = Math.max(4, Math.min(28, msg.redacted_title_chars || 12));
-    this.oppTitleEl.textContent = "";
-    const redactedSpan = document.createElement("span");
-    redactedSpan.className = "redacted-block";
-    redactedSpan.setAttribute("aria-hidden", "true");
-    redactedSpan.textContent = "█".repeat(blockCount);
-    this.oppTitleEl.appendChild(redactedSpan);
-
-    // Server-redacted HTML (titles, links, and images stripped before serialization)
-    this.oppBodyEl.innerHTML = msg.html || "";
-    this.oppScrollEl.scrollTop = 0;
-  }
-
-  flashOpponentLink(linkId) {
-    if (!linkId) return;
-    const pill = this.oppBodyEl.querySelector(`.redacted-link[data-link-id="${CSS.escape(linkId)}"]`);
-    if (pill) {
-      pill.classList.add("click-flash");
-      this._flashActiveUntil = Date.now() + 320;
-      window.setTimeout(() => pill.classList.remove("click-flash"), 340);
+    this._lastSyncedDriverActive = driverActive;
+    for (const link of this.ownBodyEl.querySelectorAll("a.wiki-link")) {
+      if (driverActive) {
+        link.setAttribute("tabindex", "0");
+        link.removeAttribute("aria-disabled");
+      } else {
+        link.setAttribute("tabindex", "-1");
+        link.setAttribute("aria-disabled", "true");
+      }
     }
-    this.pulseOpponentActivity("Clicked a link!");
   }
 
-  pulseOpponentActivity(text) {
-    this.oppActivityPillEl.textContent = text;
-    this.oppActivityPillEl.classList.add("flash");
-    window.clearTimeout(this._pulseTimer);
-    this._pulseTimer = window.setTimeout(() => {
-      this.oppActivityPillEl.textContent = "Watching live";
-      this.oppActivityPillEl.classList.remove("flash");
-    }, 1800);
+  reset() {
+    this.clearPendingAction();
+    this._clearLocatedHighlight();
+    window.clearTimeout(this._oppPulseTimer);
+    this._oppPulseTimer = null;
+    this._oppPulseUntil = 0;
+    this._oppPulsePriority = 0;
+    this.oppFinished = false;
+    this._viewerScrollPausedUntil = 0;
+
+    this.currentNodeId = null;
+    this.activeDepth = 0;
+    this._lastSyncedDriverActive = null;
+    this.ownTitleEl.textContent = "Loading…";
+    if (this.ownLinkSummaryEl) {
+      this.ownLinkSummaryEl.textContent = "";
+    }
+    this.ownBodyEl.textContent = "";
+    this.toastStackEl.textContent = "";
+    this._setOppPill("Watching", "");
+    this.clearPaneError();
+    this.linkNav.reset();
+
+    clearTraceCache(document.getElementById("minimap-own"));
+    clearTraceCache(document.getElementById("minimap-opp"));
+    this._syncInteractiveControls();
   }
 
-  applyOpponentScroll(ratio) {
-    const maxScroll = this.oppScrollEl.scrollHeight - this.oppScrollEl.clientHeight;
-    if (maxScroll > 0) {
-      this.oppScrollEl.scrollTop = Math.round(maxScroll * ratio);
+  renderOwnArticle(msg) {
+    const activeEl = document.activeElement;
+    const minimapOwnEl = document.getElementById("minimap-own");
+    const shouldMoveFocusToTitle = Boolean(
+      activeEl &&
+        (activeEl === document.body ||
+          this.ownBodyEl.contains(activeEl) ||
+          this.linkNav.panelEl?.contains(activeEl) ||
+          minimapOwnEl?.contains(activeEl) ||
+          activeEl === this.backBtn)
+    );
+
+    this.clearPendingAction();
+    this._clearLocatedHighlight();
+    this._viewerScrollPausedUntil = 0;
+
+    this.currentNodeId = msg.node_id;
+    const pathLen = Array.isArray(msg.active_path) ? msg.active_path.length : 1;
+    this.activeDepth = Math.max(0, pathLen - 1);
+
+    const articleTitle = msg.display_title || msg.canonical_title || "Wikipedia";
+    this.ownTitleEl.textContent = articleTitle;
+    this.ownSourceLinkEl.href = msg.source_url || "https://en.wikipedia.org/";
+
+    const uniqueCount =
+      typeof msg.unique_link_count === "number"
+        ? msg.unique_link_count
+        : (msg.link_sections || []).reduce((acc, s) => acc + (s.links?.length || 0), 0);
+    const destWord = uniqueCount === 1 ? "destination" : "destinations";
+    if (this.ownLinkSummaryEl) {
+      this.ownLinkSummaryEl.textContent = `${uniqueCount} ${destWord}`;
+    }
+
+    // Server-sanitized HTML allowlisted by BeautifulSoup on the backend
+    this.ownBodyEl.innerHTML = msg.html || "";
+    for (const img of this.ownBodyEl.querySelectorAll("img:not([alt])")) {
+      img.setAttribute("alt", "");
+    }
+    this.ownScrollEl.scrollTop = 0;
+    this.clearPaneError();
+
+    this._lastSyncedDriverActive = null;
+    this.linkNav.renderSections(msg.link_sections || [], uniqueCount);
+    this._syncInteractiveControls();
+
+    if (this.liveAnnouncerEl) {
+      this.liveAnnouncerEl.textContent = `Loaded ${articleTitle}, ${uniqueCount} ${destWord}.`;
+    }
+    if (shouldMoveFocusToTitle && document.body.dataset.view === "race") {
+      this.ownTitleEl?.focus({ preventScroll: true });
+    }
+  }
+
+  _clearLocatedHighlight() {
+    window.clearTimeout(this._locateTimer);
+    this._locateTimer = null;
+    if (this._locateCleanup) {
+      this._locateCleanup();
+      this._locateCleanup = null;
+    }
+    if (this._locatedEl) {
+      this._locatedEl.classList.remove("is-located");
+      this._locatedEl = null;
+    }
+  }
+
+  _scrollContainerToOffset(targetEl, offsetPx) {
+    if (!targetEl || !this.ownScrollEl) return;
+    const scrollRect = this.ownScrollEl.getBoundingClientRect();
+    const targetRect = targetEl.getBoundingClientRect();
+    const nextTop = Math.max(
+      0,
+      Math.round(targetRect.top - scrollRect.top + this.ownScrollEl.scrollTop - offsetPx)
+    );
+    const prefersReduced = Boolean(
+      window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches
+    );
+    this.ownScrollEl.scrollTo({
+      top: nextTop,
+      behavior: prefersReduced ? "auto" : "smooth",
+    });
+  }
+
+  _scrollContainerToElement(targetEl, verticalRatio = 0.32) {
+    if (!targetEl || !this.ownScrollEl) return;
+    this._scrollContainerToOffset(targetEl, this.ownScrollEl.clientHeight * verticalRatio);
+  }
+
+  locateLinkInArticle(linkId, { moveFocus = false } = {}) {
+    if (!linkId) return;
+    const target = this.ownBodyEl.querySelector(
+      `a.wiki-link[data-link-id="${CSS.escape(linkId)}"]`
+    );
+    if (!target) return;
+
+    this._pauseViewerScrollSync();
+    this._clearLocatedHighlight();
+    this._scrollContainerToElement(target, 0.34);
+
+    target.classList.add("is-located");
+    this._locatedEl = target;
+    if (moveFocus) {
+      target.focus({ preventScroll: true });
+    }
+
+    // Restart the pulse once scrolling settles so it is visible on arrival in every engine
+    // (Firefox's smooth scroll can outlast a highlight started at click time).
+    const scroller = this.ownScrollEl;
+    let settled = false;
+    let fallbackTimer = null;
+    const cleanup = () => {
+      scroller.removeEventListener("scrollend", onSettled);
+      window.clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    };
+    const onSettled = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (this._locateCleanup === cleanup) {
+        this._locateCleanup = null;
+      }
+      if (this._locatedEl !== target) return;
+      target.classList.remove("is-located");
+      void target.getBoundingClientRect(); // force reflow so the animation replays
+      target.classList.add("is-located");
+      window.clearTimeout(this._locateTimer);
+      this._locateTimer = window.setTimeout(() => {
+        if (this._locatedEl === target) {
+          target.classList.remove("is-located");
+          this._locatedEl = null;
+        }
+        this._locateTimer = null;
+      }, 2800);
+    };
+    this._locateCleanup = cleanup;
+    scroller.addEventListener("scrollend", onSettled);
+    fallbackTimer = window.setTimeout(onSettled, 900);
+  }
+
+  jumpToSection(sectionId) {
+    if (!sectionId || !this.ownScrollEl) return;
+    this._pauseViewerScrollSync();
+    if (sectionId === "sec-overview") {
+      const prefersReduced = Boolean(
+        window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches
+      );
+      this.ownScrollEl.scrollTo({ top: 0, behavior: prefersReduced ? "auto" : "smooth" });
+      this.ownTitleEl?.focus({ preventScroll: true });
+      this.linkNav.updateActiveSectionFromScroll();
+      return;
+    }
+    const target = this.ownBodyEl.querySelector(`[data-section-id="${CSS.escape(sectionId)}"]`);
+    if (target) {
+      // Fixed 28px top offset ensures h2 always crosses the 96px scroll-spy threshold on tall screens
+      this._scrollContainerToOffset(target, 28);
+      if (!target.hasAttribute("tabindex")) {
+        target.setAttribute("tabindex", "-1");
+      }
+      target.focus({ preventScroll: true });
     }
   }
 
   applyTeammateScroll(ratio) {
     if (this.isDriver) return;
+    if (Date.now() < this._viewerScrollPausedUntil) return;
     const maxScroll = this.ownScrollEl.scrollHeight - this.ownScrollEl.clientHeight;
     if (maxScroll > 0) {
       this.ownScrollEl.scrollTop = Math.round(maxScroll * ratio);
     }
+  }
+
+  _setOppPill(text, modifierClass) {
+    if (!this.oppStatusPillEl) return;
+    this.oppStatusPillEl.textContent = text;
+    this.oppStatusPillEl.className = modifierClass
+      ? `opp-status-pill ${modifierClass}`
+      : "opp-status-pill";
+  }
+
+  _pulseOpponentStatus(kind, steps = 0) {
+    if (this.oppFinished) return;
+    const priority = ALERT_PRIORITY[kind] || 1;
+    const now = Date.now();
+    if (now < this._oppPulseUntil && priority < this._oppPulsePriority) {
+      return;
+    }
+
+    const labelMap = {
+      move: "Moved",
+      rollback: steps > 0 ? `Rolled back ${steps}` : "Rolled back",
+      paths_crossed: "Paths Crossed",
+      match_point: "Match Point!",
+    };
+    this._setOppPill(labelMap[kind] || "Active", `pulse-${kind}`);
+    this._oppPulsePriority = priority;
+    this._oppPulseUntil = now + 2400;
+
+    window.clearTimeout(this._oppPulseTimer);
+    this._oppPulseTimer = window.setTimeout(() => {
+      this._oppPulseTimer = null;
+      this._oppPulseUntil = 0;
+      this._oppPulsePriority = 0;
+      if (this.oppFinished) {
+        this._setOppPill("Finished ✓", "is-finished");
+      } else {
+        this._setOppPill("Watching", "");
+      }
+    }, 2400);
   }
 
   showDramaAlert(alert) {
@@ -244,10 +514,8 @@ export class RaceViewController {
     toast.textContent = `${prefixMap[alert.kind] || ""}${alert.message}`;
     this.toastStackEl.appendChild(toast);
 
-    if (alert.kind === "rollback") {
-      this.pulseOpponentActivity(`Rolled back ${alert.steps}!`);
-    } else if (alert.kind === "match_point") {
-      this.pulseOpponentActivity("1 click from Target!");
+    if (alert.team_id === this.oppTeamId || alert.kind === "paths_crossed") {
+      this._pulseOpponentStatus(alert.kind, alert.steps || 0);
     }
 
     window.setTimeout(() => {
@@ -256,6 +524,7 @@ export class RaceViewController {
   }
 
   showPaneError(message) {
+    this.clearPendingAction();
     this.ownErrorEl.textContent = message;
     this.ownErrorEl.hidden = false;
   }

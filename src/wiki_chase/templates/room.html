@@ -4,18 +4,45 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Wiki Chase — Room {{ room_code }}</title>
-  <link rel="stylesheet" href="/static/css/styles.css" />
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="{{ asset_base }}/css/styles.css" />
 </head>
-<body class="room-body" data-room-code="{{ room_code }}">
+<body class="room-body" data-room-code="{{ room_code }}" data-view="join">
+  <a class="skip-link" id="room-skip-link" href="#room-main">Skip to main content</a>
+  <div id="sr-live-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  <header class="site-header room-brand-bar">
+    <div class="brand">
+      <a href="/" class="brand-identity brand-link">
+        <span class="brand-mark" aria-hidden="true">W</span>
+        <div>
+          <span class="brand-title">Wiki Chase</span>
+          <span class="brand-subtitle">Tactical Wikipedia Link Racing</span>
+        </div>
+      </a>
+      <span class="brand-pill">Room <code>{{ room_code }}</code></span>
+    </div>
+  </header>
+
+  <main id="room-main" class="room-main">
   <!-- Join Gate (shown if player opened a direct room link without nickname) -->
   <section id="view-join" class="centered-stage" hidden>
-    <div class="card card-narrow">
-      <div class="stage-kicker">Room <code>{{ room_code }}</code></div>
-      <h2>Join Wiki Chase</h2>
+    <div class="card card-narrow stack-md">
+      <div>
+        <div class="stage-kicker">Invite Room <code class="room-code-pill">{{ room_code }}</code></div>
+        <h1 id="join-stage-heading" tabindex="-1">Join Wiki Chase</h1>
+      </div>
       <form id="room-join-form" class="stack-md">
         <div class="field">
           <label for="direct-nickname">Your Nickname</label>
-          <input id="direct-nickname" type="text" maxlength="32" required autocomplete="off" placeholder="Enter nickname" />
+          <input
+            id="direct-nickname"
+            type="text"
+            maxlength="32"
+            required
+            autocomplete="nickname"
+            aria-describedby="room-join-error"
+            placeholder="Enter nickname"
+          />
         </div>
         <button type="submit" class="btn btn-primary">Enter Lobby</button>
         <p class="form-error" id="room-join-error" role="alert" hidden></p>
@@ -29,7 +56,7 @@
       <div class="lobby-header">
         <div>
           <div class="stage-kicker" id="lobby-phase-label">Lobby</div>
-          <h2>Room <code id="lobby-room-code">{{ room_code }}</code></h2>
+          <h1 id="lobby-stage-heading" tabindex="-1">Room <code id="lobby-room-code" class="room-code-pill">{{ room_code }}</code></h1>
         </div>
         <div class="lobby-share">
           <button type="button" class="btn btn-secondary" id="copy-link-btn">Copy Invite Link</button>
@@ -38,18 +65,42 @@
       </div>
 
       <div id="lobby-roster-section">
-        <h3>Joined Players (<span id="lobby-player-count">0</span>)</h3>
+        <h2>Joined Players (<span id="lobby-player-count">0</span>)</h2>
         <ul id="lobby-player-list" class="player-chips"></ul>
         <p class="helper-text" id="lobby-hint">Waiting for at least 2 players before the host assigns teams.</p>
       </div>
 
       <div id="team-assignment-section" class="team-columns" hidden>
         <div class="team-card team-a-accent">
-          <h3>Team A</h3>
+          <div class="team-card-header">
+            <h2 id="assign-team-a-heading">Team A</h2>
+            <div class="team-name-edit" id="team-a-name-edit" hidden>
+              <label for="team-a-name-input" class="sr-only">Customize Team A name</label>
+              <input
+                id="team-a-name-input"
+                type="text"
+                maxlength="24"
+                autocomplete="off"
+                placeholder="Team A"
+              />
+            </div>
+          </div>
           <ul id="assign-team-a" class="player-list"></ul>
         </div>
         <div class="team-card team-b-accent">
-          <h3>Team B</h3>
+          <div class="team-card-header">
+            <h2 id="assign-team-b-heading">Team B</h2>
+            <div class="team-name-edit" id="team-b-name-edit" hidden>
+              <label for="team-b-name-input" class="sr-only">Customize Team B name</label>
+              <input
+                id="team-b-name-input"
+                type="text"
+                maxlength="24"
+                autocomplete="off"
+                placeholder="Team B"
+              />
+            </div>
+          </div>
           <ul id="assign-team-b" class="player-list"></ul>
         </div>
       </div>
@@ -60,6 +111,7 @@
         <button type="button" class="btn btn-primary" id="btn-confirm-teams" hidden>Confirm Teams &amp; Pick Pages</button>
       </div>
       <p class="helper-text" id="lobby-waiting-host" hidden>Waiting for the host to start team assignment…</p>
+      <p class="helper-text" id="team-name-hint" hidden>Tip: click a team name to rename it (defaults to Team A / Team B).</p>
     </div>
   </section>
 
@@ -69,7 +121,7 @@
       <div class="lobby-header">
         <div>
           <div class="stage-kicker" id="pick-kicker">Secret Page Selection</div>
-          <h2 id="pick-heading">Choose Your Wikipedia Article</h2>
+          <h1 id="pick-heading" tabindex="-1">Choose Your Wikipedia Article</h1>
         </div>
         <div class="pick-status-pills" id="pick-status-pills"></div>
       </div>
@@ -81,24 +133,36 @@
 
       <!-- Two-team picker -->
       <div id="two-team-picker" class="stack-md">
-        <div class="search-row">
-          <div class="autocomplete-wrap">
-            <label for="pick-search-input" class="sr-only">Search English Wikipedia articles</label>
-            <input
-              id="pick-search-input"
-              type="search"
-              autocomplete="off"
-              placeholder="Search or paste an English Wikipedia title or URL (e.g. Ancient Rome)…"
-            />
-            <ul id="pick-suggestions" class="suggestions-list" role="listbox" hidden></ul>
+        <div class="field">
+          <label for="pick-search-input">Wikipedia Article</label>
+          <div class="search-row">
+            <div class="autocomplete-wrap">
+              <input
+                id="pick-search-input"
+                type="text"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded="false"
+                aria-controls="pick-suggestions"
+                autocomplete="off"
+                placeholder="Search or paste an English Wikipedia title or URL (e.g. Ancient Rome)…"
+              />
+              <ul
+                id="pick-suggestions"
+                class="suggestions-list"
+                role="listbox"
+                aria-label="Wikipedia article suggestions"
+                hidden
+              ></ul>
+            </div>
+            <button type="button" class="btn btn-secondary" id="btn-random-pick">Random Article</button>
+            <button type="button" class="btn btn-primary" id="btn-lock-pick">Lock In Pick</button>
           </div>
-          <button type="button" class="btn btn-secondary" id="btn-random-pick">Random Article</button>
-          <button type="button" class="btn btn-primary" id="btn-lock-pick">Lock In Pick</button>
         </div>
         <p class="helper-text" id="pick-viewer-note" hidden>
           Only your team's active Driver can lock in the article pick.
         </p>
-        <p class="locked-banner" id="pick-locked-banner" hidden></p>
+        <p class="locked-banner" id="pick-locked-banner" role="status" aria-live="polite" hidden></p>
       </div>
 
       <!-- Solo picker -->
@@ -108,8 +172,23 @@
             <label for="solo-start-input">Starting Article</label>
             <div class="search-row">
               <div class="autocomplete-wrap">
-                <input id="solo-start-input" type="search" autocomplete="off" placeholder="Search or paste Start title/URL…" />
-                <ul id="solo-start-suggestions" class="suggestions-list" role="listbox" hidden></ul>
+                <input
+                  id="solo-start-input"
+                  type="text"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-expanded="false"
+                  aria-controls="solo-start-suggestions"
+                  autocomplete="off"
+                  placeholder="Search or paste Start title/URL…"
+                />
+                <ul
+                  id="solo-start-suggestions"
+                  class="suggestions-list"
+                  role="listbox"
+                  aria-label="Starting article suggestions"
+                  hidden
+                ></ul>
               </div>
               <button type="button" class="btn btn-secondary" id="btn-solo-random-start">Random</button>
             </div>
@@ -118,8 +197,23 @@
             <label for="solo-target-input">Target Article</label>
             <div class="search-row">
               <div class="autocomplete-wrap">
-                <input id="solo-target-input" type="search" autocomplete="off" placeholder="Search or paste Target title/URL…" />
-                <ul id="solo-target-suggestions" class="suggestions-list" role="listbox" hidden></ul>
+                <input
+                  id="solo-target-input"
+                  type="text"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-expanded="false"
+                  aria-controls="solo-target-suggestions"
+                  autocomplete="off"
+                  placeholder="Search or paste Target title/URL…"
+                />
+                <ul
+                  id="solo-target-suggestions"
+                  class="suggestions-list"
+                  role="listbox"
+                  aria-label="Target article suggestions"
+                  hidden
+                ></ul>
               </div>
               <button type="button" class="btn btn-secondary" id="btn-solo-random-target">Random</button>
             </div>
@@ -132,57 +226,56 @@
     </div>
   </section>
 
-  <!-- Countdown Overlay -->
+  <!-- Countdown Stage -->
   <section id="view-countdown" class="centered-stage" hidden>
     <div class="card card-narrow countdown-card">
-      <div class="stage-kicker">Coin Flip Result</div>
+      <h1 class="stage-kicker" id="countdown-kicker" tabindex="-1">Coin Flip Result</h1>
       <div class="route-reveal">
         <div class="route-stop">
           <span class="route-label">Start</span>
           <strong id="countdown-start">—</strong>
         </div>
         <span class="route-arrow" aria-hidden="true">→</span>
-        <div class="route-stop">
-          <span class="route-label">Target</span>
+        <div class="route-stop route-stop-target">
+          <span class="route-label">◎ Target</span>
           <strong id="countdown-target">—</strong>
         </div>
       </div>
-      <div class="countdown-number" id="countdown-number" aria-live="assertive">3</div>
-      <p class="helper-text">Get ready — only blue internal article links count.</p>
+      <div class="countdown-number" id="countdown-number" aria-live="polite" aria-atomic="true">3</div>
+      <p class="helper-text">Get ready — only internal blue Wikipedia links count.</p>
     </div>
   </section>
 
-  <!-- Active Split-Screen Race Workspace -->
+  <!-- Focused Active Race Workspace -->
   <section id="view-race" class="race-shell" hidden>
     <header class="race-hud">
-      <div class="hud-route">
-        <span class="hud-pill hud-start"><small>Start</small> <strong id="hud-start-title">—</strong></span>
-        <span class="hud-arrow" aria-hidden="true">→</span>
-        <span class="hud-pill hud-target"><small>Target</small> <strong id="hud-target-title">—</strong></span>
+      <div class="hud-cluster hud-left">
+        <span class="role-badge" id="own-role-badge">Driver</span>
+        <div id="driver-handoff-wrap" class="handoff-wrap" hidden>
+          <label for="handoff-select" class="sr-only">Hand off Driver control</label>
+          <select id="handoff-select"></select>
+          <button type="button" class="btn btn-sm btn-chrome" id="btn-handoff">Pass Driver</button>
+        </div>
       </div>
 
-      <div class="hud-metrics">
-        <div class="team-stat team-a-stat" id="hud-team-a">
-          <span class="team-badge team-a-bg" id="hud-team-a-name">Team A</span>
-          <span class="stat-timer" id="timer-a">00:00</span>
-          <span class="stat-pill" id="stats-a">0 hops · 0 moves · 0 back</span>
-        </div>
-        <div class="team-stat team-b-stat" id="hud-team-b">
-          <span class="team-badge team-b-bg" id="hud-team-b-name">Team B</span>
-          <span class="stat-timer" id="timer-b">00:00</span>
-          <span class="stat-pill" id="stats-b">0 hops · 0 moves · 0 back</span>
-        </div>
-        <div class="hud-controls">
-          <span class="time-cap-badge" id="hud-time-cap" hidden></span>
-          <button type="button" class="btn btn-sm btn-secondary" id="btn-toggle-minimap" aria-expanded="true">
-            Hide Trace Map
-          </button>
-          <div id="driver-handoff-wrap" class="handoff-wrap" hidden>
-            <label for="handoff-select" class="sr-only">Hand off Driver control</label>
-            <select id="handoff-select"></select>
-            <button type="button" class="btn btn-sm btn-secondary" id="btn-handoff">Pass Driver</button>
-          </div>
-        </div>
+      <div class="hud-route" role="group" aria-label="Match route">
+        <span class="hud-pill hud-start"><small>Start</small> <strong id="hud-start-title">—</strong></span>
+        <span class="hud-arrow" aria-hidden="true">→</span>
+        <span class="hud-pill hud-target"><small>◎ Target</small> <strong id="hud-target-title">—</strong></span>
+      </div>
+
+      <div class="hud-cluster hud-right">
+        <span class="race-clock" id="race-clock" role="timer" aria-label="Race clock">00:00</span>
+        <span class="time-cap-badge" id="hud-time-cap" hidden></span>
+        <button
+          type="button"
+          class="btn btn-sm btn-chrome"
+          id="btn-toggle-minimap"
+          aria-expanded="true"
+          aria-controls="minimap-panel"
+        >
+          Trace
+        </button>
       </div>
     </header>
 
@@ -198,15 +291,42 @@
       </div>
     </div>
 
-    <!-- Collapsible Live Dual-Trace Minimap -->
-    <section id="minimap-panel" class="minimap-panel" aria-label="Live branching trace minimap">
+    <!-- Collapsible Live Dual-Trace Progress Strip (with embedded team stats & Back) -->
+    <section id="minimap-panel" class="minimap-panel" aria-label="Live branching trace progress">
       <div class="minimap-grid" id="minimap-grid">
-        <div class="minimap-box">
-          <div class="minimap-title" id="minimap-own-label">Your Team Trace</div>
+        <div class="minimap-box" id="minimap-own-box">
+          <div class="minimap-box-header">
+            <div class="trace-header-identity">
+              <span class="team-badge team-a-bg" id="minimap-own-badge">Team A</span>
+              <span class="minimap-title" id="minimap-own-label">Your Team</span>
+              <div class="trace-stats" aria-label="Your team stats">
+                <span class="trace-finish" id="finish-own" hidden></span>
+                <span class="trace-hops" id="hops-own">0 hops</span>
+                <span class="trace-detail" id="stats-own">0 moves · 0 back</span>
+              </div>
+            </div>
+            <div class="trace-header-actions">
+              <span class="minimap-hint" id="minimap-own-hint">Click node to roll back</span>
+              <button type="button" class="btn btn-xs btn-secondary" id="btn-back" disabled>← Back</button>
+            </div>
+          </div>
           <div class="minimap-svg-host" id="minimap-own"></div>
         </div>
         <div class="minimap-box" id="minimap-opp-box">
-          <div class="minimap-title" id="minimap-opp-label">Opponent Trace (Titles Hidden)</div>
+          <div class="minimap-box-header">
+            <div class="trace-header-identity">
+              <span class="team-badge team-b-bg" id="minimap-opp-badge">Team B</span>
+              <span class="minimap-title" id="minimap-opp-label"></span>
+              <div class="trace-stats" aria-label="Opponent team stats">
+                <span class="trace-finish" id="finish-opp" hidden></span>
+                <span class="trace-hops" id="hops-opp">0 hops</span>
+                <span class="trace-detail" id="stats-opp">0 moves · 0 back</span>
+              </div>
+            </div>
+            <div class="trace-header-actions">
+              <span class="opp-status-pill" id="opp-trace-status">Watching</span>
+            </div>
+          </div>
           <div class="minimap-svg-host" id="minimap-opp"></div>
         </div>
       </div>
@@ -215,41 +335,109 @@
     <!-- Drama Alert Floating Region -->
     <div id="drama-toast-stack" class="drama-toast-stack" aria-live="polite" aria-atomic="false"></div>
 
-    <!-- Split-Screen Panes -->
-    <div class="split-panes" id="split-panes">
-      <!-- Left Pane: Own Interactive Team View -->
-      <article class="wiki-pane own-pane" aria-label="Your team Wikipedia view">
-        <div class="pane-toolbar">
-          <div class="toolbar-left">
-            <button type="button" class="btn btn-sm btn-secondary" id="btn-back" disabled>← Back</button>
-            <span class="role-badge" id="own-role-badge">Driver</span>
-          </div>
-          <a id="own-source-link" class="source-link" href="https://en.wikipedia.org/" target="_blank" rel="noopener noreferrer">
-            View on Wikipedia ↗
-          </a>
-        </div>
-        <nav class="breadcrumb-bar" id="own-breadcrumb" aria-label="Active path breadcrumb (click an ancestor to roll back)"></nav>
-        <div class="pane-error" id="own-pane-error" role="alert" hidden></div>
-        <div class="pane-scroll" id="own-scroll">
-          <h1 class="article-title" id="own-article-title">Loading…</h1>
-          <div class="wiki-content" id="own-article-body"></div>
-        </div>
-      </article>
+    <!-- Main Gameplay Workspace: [Left Link Navigator | Full-Width Article Reader] -->
+    <div class="race-workspace" id="race-workspace">
+      <div id="link-nav-backdrop" class="link-nav-backdrop" hidden></div>
 
-      <!-- Right Pane: Opponent Server-Redacted Live View -->
-      <article class="wiki-pane opp-pane" id="opp-pane" aria-label="Opponent live obfuscated view">
-        <div class="pane-toolbar">
-          <div class="toolbar-left">
-            <span class="opp-label" id="opp-pane-label">Opponent Live View</span>
-            <span class="opp-pulse-pill" id="opp-activity-pill">Watching live</span>
+      <button
+        type="button"
+        class="link-nav-expand-rail"
+        id="btn-expand-links"
+        aria-label="Show page links panel"
+        aria-expanded="false"
+        aria-controls="link-nav-panel"
+        title="Show page links"
+        hidden
+      >
+        <span class="rail-icon" aria-hidden="true">»</span>
+        <span class="rail-label">Links</span>
+      </button>
+
+      <aside id="link-nav-panel" class="link-nav-panel" aria-label="Article section link navigator">
+        <div class="link-nav-header">
+          <div class="link-nav-heading-group">
+            <div class="link-nav-title">Page Links</div>
+            <p class="link-nav-summary" id="link-nav-summary">Loading…</p>
           </div>
-          <span class="redacted-badge">Titles, links &amp; images redacted</span>
+          <button
+            type="button"
+            class="btn-icon-subtle link-nav-collapse-btn"
+            id="btn-collapse-links"
+            aria-label="Hide page links panel"
+            aria-expanded="true"
+            aria-controls="link-nav-panel"
+            title="Hide page links"
+          >
+            «
+          </button>
         </div>
-        <div class="pane-scroll opp-scroll" id="opp-scroll">
-          <h1 class="article-title redacted-title" id="opp-article-title" aria-label="Redacted opponent article title">
-            <span class="redacted-block">████████████</span>
-          </h1>
-          <div class="wiki-content opp-content" id="opp-article-body"></div>
+        <div class="link-nav-toolbar">
+          <span class="link-nav-mode-note" id="link-nav-mode-note">Click to hop · ⌖ locate</span>
+          <div class="link-nav-bulk-actions">
+            <button
+              type="button"
+              class="btn-link-micro"
+              id="btn-collapse-all-links"
+              title="Collapse all sections"
+              disabled
+            >
+              Collapse all
+            </button>
+            <button
+              type="button"
+              class="btn-link-micro"
+              id="btn-expand-all-links"
+              title="Expand all sections"
+              disabled
+            >
+              Expand all
+            </button>
+          </div>
+        </div>
+        <div class="link-nav-body" id="link-nav-body"></div>
+      </aside>
+
+      <div
+        class="link-nav-resizer"
+        id="link-nav-resizer"
+        role="separator"
+        tabindex="0"
+        aria-orientation="vertical"
+        aria-controls="link-nav-panel"
+        aria-label="Resize page links panel"
+        aria-valuemin="220"
+        aria-valuemax="560"
+        aria-valuenow="300"
+        title="Drag to resize · double-click to reset"
+      ></div>
+
+      <article class="wiki-pane own-pane" aria-label="Current Wikipedia article">
+        <div class="pane-error" id="own-pane-error" role="alert" hidden></div>
+        <div
+          class="pane-scroll"
+          id="own-scroll"
+          role="region"
+          tabindex="0"
+          aria-label="Wikipedia article content"
+        >
+          <div class="article-container">
+            <header class="article-header">
+              <h1 class="article-title" id="own-article-title" tabindex="-1">Loading…</h1>
+              <div class="article-meta">
+                <span id="own-link-summary"></span>
+                <a
+                  id="own-source-link"
+                  class="source-link"
+                  href="https://en.wikipedia.org/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  View on Wikipedia ↗
+                </a>
+              </div>
+            </header>
+            <div class="wiki-content" id="own-article-body"></div>
+          </div>
         </div>
       </article>
     </div>
@@ -261,7 +449,7 @@
       <header class="reveal-header card">
         <div>
           <div class="stage-kicker">Match Complete — Full Unblurred Reveal</div>
-          <h2 id="reveal-headline">Results</h2>
+          <h1 id="reveal-headline" tabindex="-1">Results</h1>
           <p class="helper-text" id="reveal-route-summary"></p>
         </div>
         <div class="action-row">
@@ -272,7 +460,11 @@
 
       <section id="reveal-awards" class="awards-grid" aria-label="Match awards"></section>
 
-      <section class="reveal-trees-grid" id="reveal-trees-grid" aria-label="Side-by-side unblurred trace trees"></section>
+      <section
+        class="reveal-trees-grid"
+        id="reveal-trees-grid"
+        aria-label="Side-by-side unblurred trace trees"
+      ></section>
     </div>
   </section>
 
@@ -280,11 +472,12 @@
   <section id="view-ended" class="centered-stage" hidden>
     <div class="card card-narrow stack-md">
       <div class="stage-kicker">Match Ended</div>
-      <h2>Game Over</h2>
+      <h1 id="ended-stage-heading" tabindex="-1">Game Over</h1>
       <p id="ended-reason">The host disconnected and the room was closed.</p>
       <a href="/" class="btn btn-primary">Return Home</a>
     </div>
   </section>
+  </main>
 
   <!-- Persistent Error Banner & Reconnect Status -->
   <div id="global-status-bar" class="status-bar" role="status" aria-live="polite" hidden></div>
@@ -298,6 +491,6 @@
     </p>
   </footer>
 
-  <script type="module" src="/static/js/app.js"></script>
+  <script type="module" src="{{ asset_base }}/js/app.js"></script>
 </body>
 </html>

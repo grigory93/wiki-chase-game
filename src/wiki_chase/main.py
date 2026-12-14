@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -17,7 +18,7 @@ from urllib.parse import urlparse
 
 from fastapi import FastAPI, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -38,7 +39,7 @@ _CSP_HEADER = (
     "script-src 'self'; "
     "style-src 'self'; "
     "img-src 'self' https://upload.wikimedia.org; "
-    "connect-src 'self' ws: wss:; "
+    "connect-src 'self'; "
     "object-src 'none'; "
     "frame-ancestors 'none'; "
     "base-uri 'self'; "
@@ -46,6 +47,15 @@ _CSP_HEADER = (
 )
 
 _RESYNC_ERROR_CODES = frozenset({"STALE_NODE", "NOT_DRIVER", "INVALID_LINK"})
+
+
+def _compute_asset_version(static_dir: Path) -> str:
+    """Content hash of all static assets so every change yields new, cache-busting URLs."""
+    digest = hashlib.sha256()
+    for path in sorted(p for p in static_dir.rglob("*") if p.is_file()):
+        digest.update(path.relative_to(static_dir).as_posix().encode("utf-8"))
+        digest.update(path.read_bytes())
+    return digest.hexdigest()[:12]
 
 
 class _SimpleRateLimiter:
@@ -141,8 +151,19 @@ async def _dispatch_ws_message(
     ws_manager: RoomConnectionManager,
     websocket: WebSocket,
     pick_limiter: _SimpleRateLimiter,
+    action_limiter: _SimpleRateLimiter,
 ) -> None:
     """Dispatch an authenticated WebSocket message for a joined player."""
+    if msg_type in {
+        "navigate",
+        "rollback",
+        "host_reshuffle_teams",
+        "host_rename_teams",
+        "team_handoff_driver",
+    }:
+        if not action_limiter.allow(player_id):
+            raise RoomError("RATE_LIMITED", "Too many rapid actions. Please slow down.")
+
     if msg_type == "host_assign_teams":
         room = room_manager.assign_teams(code, player_id)
         await ws_manager.broadcast_room_state(room)
@@ -151,8 +172,26 @@ async def _dispatch_ws_message(
         room = room_manager.reshuffle_teams(code, player_id)
         await ws_manager.broadcast_room_state(room)
 
+    elif msg_type == "host_rename_teams":
+        raw_a = raw.get("team_a_name")
+        raw_b = raw.get("team_b_name")
+        room = room_manager.rename_teams(
+            code,
+            player_id,
+            team_a_name=str(raw_a) if raw_a is not None else None,
+            team_b_name=str(raw_b) if raw_b is not None else None,
+        )
+        await ws_manager.broadcast_room_state(room)
+
     elif msg_type == "host_confirm_teams":
-        room = room_manager.confirm_teams(code, player_id)
+        raw_a = raw.get("team_a_name")
+        raw_b = raw.get("team_b_name")
+        room = room_manager.confirm_teams(
+            code,
+            player_id,
+            team_a_name=str(raw_a) if raw_a is not None else None,
+            team_b_name=str(raw_b) if raw_b is not None else None,
+        )
         await ws_manager.broadcast_room_state(room)
 
     elif msg_type == "team_handoff_driver":
@@ -192,7 +231,6 @@ async def _dispatch_ws_message(
             room,
             result.team_id,
             result.article,
-            clicked_link_id=result.clicked_link_id,
         )
         await ws_manager.broadcast_alerts(
             room,
@@ -256,6 +294,7 @@ def create_app(
     search_rate_limiter = _SimpleRateLimiter(max_requests=60, window_seconds=60.0)
     random_rate_limiter = _SimpleRateLimiter(max_requests=20, window_seconds=60.0)
     pick_rate_limiter = _SimpleRateLimiter(max_requests=20, window_seconds=60.0)
+    action_rate_limiter = _SimpleRateLimiter(max_requests=60, window_seconds=10.0)
 
     # FastAPI lifespan for clean startup/shutdown of background tasks & HTTP client
     # Source: https://fastapi.tiangolo.com/advanced/events/
@@ -289,6 +328,11 @@ def create_app(
         openapi_url=openapi_url,
     )
     templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
+    asset_version = _compute_asset_version(_STATIC_DIR)
+    asset_base = f"/assets/{asset_version}"
+    # Versioned mount: relative ES module imports resolve inside the same hashed path,
+    # so browsers can never mix a fresh page with stale cached JS/CSS.
+    app.mount(asset_base, StaticFiles(directory=str(_STATIC_DIR)), name="assets")
     app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
 
     @app.middleware("http")
@@ -299,6 +343,10 @@ def create_app(
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        if request.url.path.startswith("/assets/"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            response.headers["Cache-Control"] = "no-cache"
         if (
             request.url.scheme == "https"
             or request.headers.get("x-forwarded-proto", "").lower() == "https"
@@ -331,14 +379,20 @@ def create_app(
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/favicon.ico", include_in_schema=False)
+    async def favicon() -> FileResponse:
+        return FileResponse(_STATIC_DIR / "favicon.svg", media_type="image/svg+xml")
+
     @app.get("/", response_class=HTMLResponse)
     async def index_page(request: Request) -> HTMLResponse:
-        return templates.TemplateResponse(request, "index.html")
+        return templates.TemplateResponse(request, "index.html", {"asset_base": asset_base})
 
     @app.get("/room/{room_code}", response_class=HTMLResponse)
     async def room_page(request: Request, room_code: str) -> HTMLResponse:
         clean_code = re.sub(r"[^A-Z0-9]", "", room_code.upper())[:12]
-        return templates.TemplateResponse(request, "room.html", {"room_code": clean_code})
+        return templates.TemplateResponse(
+            request, "room.html", {"room_code": clean_code, "asset_base": asset_base}
+        )
 
     @app.post("/api/rooms", response_model=CreateRoomResponse, status_code=201)
     async def create_room_endpoint(
@@ -453,6 +507,7 @@ def create_app(
                         ws_manager=ws_manager,
                         websocket=websocket,
                         pick_limiter=pick_rate_limiter,
+                        action_limiter=action_rate_limiter,
                     )
 
                 except RoomError as exc:

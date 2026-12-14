@@ -3,32 +3,61 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Wiki Chase — Head-to-Head Wikipedia Racing</title>
-  <link rel="stylesheet" href="/static/css/styles.css" />
+  <title>Wiki Chase — Tactical Wikipedia Link Racing</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="{{ asset_base }}/css/styles.css" />
 </head>
 <body class="landing-body">
+  <a class="skip-link" href="#landing-main">Skip to main content</a>
   <header class="site-header">
     <div class="brand">
-      <span class="brand-mark" aria-hidden="true">W</span>
-      <div>
-        <h1>Wiki Chase</h1>
-        <p class="brand-subtitle">Parallel 2-Team Wikipedia Racing</p>
+      <div class="brand-identity">
+        <span class="brand-mark" aria-hidden="true">W</span>
+        <div>
+          <h1>Wiki Chase</h1>
+          <p class="brand-subtitle">Head-to-Head Wikipedia Link Racing</p>
+        </div>
       </div>
+      <span class="brand-pill">Live English Wikipedia</span>
     </div>
   </header>
 
-  <main class="landing-main">
-    <section class="intro-block">
-      <h2>Race from article to article using only blue links.</h2>
+  <main id="landing-main" class="landing-main">
+    <section class="intro-block" aria-labelledby="hero-heading">
+      <h2 id="hero-heading">Navigate from Start to Target—one blue link at a time.</h2>
       <p>
-        Two teams pick secret Wikipedia pages, flip a coin for Start and Target, and race side-by-side.
-        Watch your opponent's live prose and scroll movement while their titles, links, and images stay redacted.
+        Pick secret Wikipedia articles, reveal the route, and race using structured section link navigation
+        or inline reading while tracking your opponent's branching path in real time.
       </p>
+      <ol class="game-loop-strip" aria-label="How Wiki Chase works">
+        <li class="game-loop-step">
+          <span class="step-num">01</span>
+          <div>
+            <strong>Secret Article Pick</strong>
+            <small>Each team locks in one English Wikipedia page</small>
+          </div>
+        </li>
+        <li class="game-loop-step">
+          <span class="step-num">02</span>
+          <div>
+            <strong>Coin-Flip Route</strong>
+            <small>50/50 flip assigns Start and Target articles</small>
+          </div>
+        </li>
+        <li class="game-loop-step">
+          <span class="step-num">03</span>
+          <div>
+            <strong>Tactical Link Race</strong>
+            <small>Hop via section links, roll back detours, reach Target first</small>
+          </div>
+        </li>
+      </ol>
     </section>
 
     <div class="landing-grid">
       <section class="card" aria-labelledby="create-heading">
-        <h3 id="create-heading">Create a Match</h3>
+        <div class="stage-kicker">New Match</div>
+        <h2 id="create-heading">Create a Room</h2>
         <form id="create-room-form" class="stack-md">
           <div class="field">
             <label for="create-nickname">Your Nickname</label>
@@ -38,25 +67,26 @@
               type="text"
               maxlength="32"
               required
-              autocomplete="off"
+              autocomplete="nickname"
+              aria-describedby="create-error"
               placeholder="e.g. Alice"
             />
           </div>
 
-          <fieldset class="field radio-fieldset">
+          <fieldset class="field radio-fieldset stack-sm">
             <legend>Game Mode</legend>
             <label class="radio-option">
               <input type="radio" name="mode" value="two_team" checked />
               <span>
                 <strong>2-Team Race</strong>
-                <small>Split players into Team A &amp; Team B on parallel split screens</small>
+                <small>Focused article workspace, section link navigator &amp; live hidden-title opponent trace</small>
               </span>
             </label>
             <label class="radio-option">
               <input type="radio" name="mode" value="solo" />
               <span>
                 <strong>Solo Time-Trial</strong>
-                <small>Race the clock on your own with full dead-end trace history</small>
+                <small>Race the clock solo with interactive trace rollback &amp; post-game breakdown</small>
               </span>
             </label>
           </fieldset>
@@ -64,7 +94,7 @@
           <div class="field">
             <label for="time-limit">Match Time Limit</label>
             <select id="time-limit" name="time_limit">
-              <option value="" selected>Unlimited (per-team elapsed timers)</option>
+              <option value="" selected>Unlimited (elapsed timers)</option>
               <option value="300">5 minutes</option>
               <option value="600">10 minutes</option>
               <option value="900">15 minutes</option>
@@ -77,18 +107,21 @@
       </section>
 
       <section class="card" aria-labelledby="join-heading">
-        <h3 id="join-heading">Join an Existing Room</h3>
+        <div class="stage-kicker">Have an Invite?</div>
+        <h2 id="join-heading">Join an Existing Room</h2>
         <form id="join-room-form" class="stack-md">
           <div class="field">
             <label for="join-code">Room Code</label>
             <input
               id="join-code"
+              class="code-input"
               name="room_code"
               type="text"
               maxlength="12"
               required
               autocomplete="off"
-              placeholder="e.g. WIKI42"
+              aria-describedby="join-error"
+              placeholder="WIKI42"
             />
           </div>
 
@@ -100,7 +133,8 @@
               type="text"
               maxlength="32"
               required
-              autocomplete="off"
+              autocomplete="nickname"
+              aria-describedby="join-error"
               placeholder="e.g. Bob"
             />
           </div>
@@ -110,8 +144,8 @@
         </form>
 
         <div class="tip-box">
-          <strong>Local 2-Window Tip:</strong> Open two windows of this browser — each window keeps an
-          independent player session automatically.
+          <strong>Local 2-Window Tip:</strong> Open two windows or tabs of this browser—each tab keeps an
+          isolated player session automatically.
         </div>
       </section>
     </div>
@@ -129,6 +163,6 @@
     </p>
   </footer>
 
-  <script type="module" src="/static/js/landing.js"></script>
+  <script type="module" src="{{ asset_base }}/js/landing.js"></script>
 </body>
 </html>

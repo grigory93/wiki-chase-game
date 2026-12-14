@@ -1,13 +1,13 @@
-"""Wikipedia HTML sanitizer, server-side opponent redactor, and Match Point evaluator."""
+"""Wikipedia HTML sanitizer, section-grouped link extractor, and Match Point evaluator."""
 
 from __future__ import annotations
 
 import re
 from urllib.parse import quote, unquote, urlparse
 
-from bs4 import BeautifulSoup, Comment, NavigableString, Tag
+from bs4 import BeautifulSoup, Comment, Tag
 
-from wiki_chase.models import ArticleData
+from wiki_chase.models import ArticleData, ArticleLinkItem, ArticleLinkSection
 
 EXCLUDED_NAMESPACES: frozenset[str] = frozenset(
     {
@@ -85,7 +85,7 @@ DECOMPOSE_TAGS: frozenset[str] = frozenset(
         "canvas",
     }
 )
-_DECOMPOSE_TAG_NAMES = sorted(DECOMPOSE_TAGS)
+_DECOMPOSE_TAG_NAMES: list[str] = list(DECOMPOSE_TAGS)
 
 # Explicit allowlist of safe structural/formatting tags permitted in sanitized output
 SAFE_TAGS: frozenset[str] = frozenset(
@@ -141,6 +141,7 @@ CHROME_SELECTORS: tuple[str, ...] = (
     ".navbox",
     ".navbox-styles",
     ".vertical-navbox",
+    ".sidebar",
     ".sistersitebox",
     ".metadata",
     "#catlinks",
@@ -169,6 +170,10 @@ CHROME_SELECTORS: tuple[str, ...] = (
 _CHROME_CLASSES = frozenset(s[1:] for s in CHROME_SELECTORS if s.startswith("."))
 _CHROME_IDS = frozenset(s[1:] for s in CHROME_SELECTORS if s.startswith("#"))
 
+_EXCLUDED_ANCHOR_CLASSES: frozenset[str] = frozenset(
+    {"new", "external", "extiw", "mw-selflink", "selflink"}
+)
+
 
 def _is_chrome_tag(tag: Tag) -> bool:
     """Match CHROME_SELECTORS (simple .class / #id / sup.reference) without soupsieve."""
@@ -189,7 +194,7 @@ SAFE_ATTRS: dict[str, set[str]] = {
     "caption": {"class"},
     "tr": {"class"},
     "div": {"class"},
-    "span": {"class", "data-link-id", "aria-hidden"},
+    "span": {"class"},
     "figure": {"class"},
     "figcaption": {"class"},
     "p": {"class"},
@@ -224,16 +229,12 @@ ALLOWED_CLASSES: frozenset[str] = frozenset(
         "mw-heading",
         "mw-heading2",
         "mw-heading3",
-        "mw-selflink",
         "mw-default-size",
-        "redacted-link",
-        "redacted-block",
-        "redacted-image",
     }
 )
 
 _WHITESPACE_RE = re.compile(r"\s+")
-_PAREN_DISAMBIG_RE = re.compile(r"\s*\([^)]*\)\s*$")
+_FORMAT_CHARS_RE = re.compile(r"[\u200b-\u200f\ufeff\u00ad]+")
 
 
 def normalize_wiki_title(title: str) -> str:
@@ -247,6 +248,20 @@ def build_source_url(canonical_title: str) -> str:
     """Return the canonical English Wikipedia article URL for attribution."""
     encoded = quote(canonical_title.replace(" ", "_"), safe="/():,'-")
     return f"https://en.wikipedia.org/wiki/{encoded}"
+
+
+def _extract_clean_text(tag: Tag) -> str:
+    """Extract readable text without splitting inline tags (H<sub>2</sub>O -> H2O), spacing <br>."""
+    parts: list[str] = []
+    for node in tag.descendants:
+        if isinstance(node, Tag):
+            if node.name == "br":
+                parts.append(" ")
+        elif isinstance(node, str):
+            parts.append(str(node))
+    raw = "".join(parts)
+    without_format = _FORMAT_CHARS_RE.sub("", raw)
+    return _WHITESPACE_RE.sub(" ", without_format).strip()
 
 
 def _is_excluded_namespace(prefix: str) -> bool:
@@ -263,7 +278,7 @@ def _is_excluded_namespace(prefix: str) -> bool:
 def _extract_valid_wiki_target(anchor: Tag) -> str | None:
     """Extract canonical-form target title from an eligible ns=0 blue link, else None."""
     classes = set(anchor.get("class") or [])
-    if "new" in classes or "external" in classes or "extiw" in classes:
+    if not _EXCLUDED_ANCHOR_CLASSES.isdisjoint(classes):
         return None
 
     href = anchor.get("href")
@@ -295,7 +310,7 @@ def _is_excluded_section_heading(tag: Tag) -> bool:
     for child in tag.find_all(["h2", "h3", "span"], recursive=True):
         if child.get("id"):
             candidates.append(str(child.get("id")))
-    heading_text = _WHITESPACE_RE.sub("_", tag.get_text(" ", strip=True)).lower()
+    heading_text = _WHITESPACE_RE.sub("_", _extract_clean_text(tag)).lower()
     candidates.append(heading_text)
 
     for candidate in candidates:
@@ -314,23 +329,41 @@ def _is_section_boundary(tag: Tag) -> bool:
 
 
 def _strip_excluded_sections(root: Tag) -> None:
-    """Remove excluded top-level sections (References, External links, etc.) and their content."""
+    """Remove excluded top-level sections (References, External links, etc.) and <section> wraps."""
+    for sec in list(root.find_all("section")):
+        if sec.parent is None or sec.decomposed:
+            continue
+        first_el = next((c for c in sec.children if isinstance(c, Tag)), None)
+        if (
+            first_el is not None
+            and _is_section_boundary(first_el)
+            and _is_excluded_section_heading(first_el)
+        ):
+            sec.decompose()
+
     children = [c for c in list(root.children) if isinstance(c, Tag)]
     removing = False
     for child in children:
         if _is_section_boundary(child):
             removing = _is_excluded_section_heading(child)
+        elif child.name == "section":
+            first_el = next((c for c in child.children if isinstance(c, Tag)), None)
+            if first_el is not None and _is_section_boundary(first_el):
+                removing = _is_excluded_section_heading(first_el)
         if removing:
             child.decompose()
 
 
 def _sanitize_img_src(src: str | None) -> str | None:
-    """Allow only HTTPS images hosted on upload.wikimedia.org."""
+    """Allow only HTTPS images hosted directly on upload.wikimedia.org (no userinfo or port)."""
     if not src or not isinstance(src, str):
         return None
-    normalized = f"https:{src}" if src.startswith("//") else src
+    cleaned = src.strip()
+    if not cleaned or "\\" in cleaned:
+        return None
+    normalized = f"https:{cleaned}" if cleaned.startswith("//") else cleaned
     parsed = urlparse(normalized)
-    if parsed.scheme == "https" and parsed.hostname == "upload.wikimedia.org":
+    if parsed.scheme == "https" and parsed.netloc == "upload.wikimedia.org":
         return normalized
     return None
 
@@ -370,186 +403,115 @@ def _enforce_tag_and_attr_allowlist(root: Tag) -> None:
                 tag.decompose()
             else:
                 tag.attrs["loading"] = "lazy"
+                tag.attrs.setdefault("alt", "")
 
 
-def _redacted_bars(text: str, min_len: int = 4, max_len: int = 22) -> str:
-    length = max(min_len, min(max_len, len(text.strip()) or min_len))
-    return "█" * length
+def _is_inside_non_section_block(tag: Tag, root: Tag) -> bool:
+    for parent in tag.parents:
+        if parent is root:
+            break
+        if parent.name in {"table", "blockquote"}:
+            return True
+    return False
 
 
-def _build_title_pattern(canonical_title: str, display_title: str) -> re.Pattern[str] | None:
-    """Build case-insensitive regex matching article title (and base title before parens)."""
-    candidates: list[str] = []
-    for raw in (canonical_title, display_title):
-        cleaned = _WHITESPACE_RE.sub(" ", raw).strip()
-        if len(cleaned) >= 3:
-            candidates.append(cleaned)
-        base = _PAREN_DISAMBIG_RE.sub("", cleaned).strip()
-        if len(base) >= 3 and base not in candidates:
-            candidates.append(base)
-    if not candidates:
-        return None
-    candidates.sort(key=len, reverse=True)
-    joined = "|".join(re.escape(c) for c in candidates)
-    return re.compile(rf"(?i)\b(?:{joined})\b")
+def _find_enclosing_infobox(tag: Tag, root: Tag) -> Tag | None:
+    for parent in tag.parents:
+        if parent is root:
+            break
+        if parent.name == "table" and "infobox" in (parent.get("class") or []):
+            return parent
+    return None
 
 
-def _redact_title_mentions_in_tag(soup: BeautifulSoup, root: Tag, pattern: re.Pattern[str]) -> None:
-    """Replace subject-title text occurrences inside a subtree without touching redacted pills."""
-    for text_node in list(root.find_all(string=True)):
-        parent = text_node.parent
-        if parent is None or not isinstance(text_node, NavigableString):
-            continue
-        parent_classes = set(parent.get("class") or [])
-        if "redacted-link" in parent_classes or "redacted-block" in parent_classes:
-            continue
-        raw = str(text_node)
-        if not pattern.search(raw):
-            continue
-        parts = pattern.split(raw)
-        matches = pattern.findall(raw)
-        fragment = soup.new_tag("span")
-        for idx, part in enumerate(parts):
-            if part:
-                fragment.append(NavigableString(part))
-            if idx < len(matches):
-                block = soup.new_tag(
-                    "span",
-                    attrs={"class": "redacted-block", "aria-hidden": "true"},
-                )
-                block.string = _redacted_bars(matches[idx])
-                fragment.append(block)
-        text_node.replace_with(fragment)
-        fragment.unwrap()
+def _extract_link_sections(
+    root: Tag,
+    link_map: dict[str, str],
+    link_labels: dict[str, str],
+) -> list[ArticleLinkSection]:
+    """Group eligible links into Overview, lead Quick Facts, and body <h2> sections."""
+    overview_items: list[ArticleLinkItem] = []
+    overview_seen: set[str] = set()
 
+    quick_facts_items: list[ArticleLinkItem] = []
+    quick_facts_seen: set[str] = set()
+    first_lead_infobox_with_links: Tag | None = None
 
-def _is_heading_boundary_in_lead(tag: Tag) -> bool:
-    if tag.name in {"h2", "h3"}:
-        return True
-    classes = set(tag.get("class") or [])
-    if "mw-heading2" in classes or "mw-heading3" in classes:
-        return True
-    return tag.find(["h2", "h3"]) is not None
+    body_buckets: list[tuple[Tag, str, list[ArticleLinkItem], set[str]]] = []
+    seen_body_h2 = False
 
-
-def _redact_lead_bold(soup: BeautifulSoup, container: Tag) -> None:
-    """Redact bolded subject mentions in lead paragraphs before the first section heading."""
-
-    def _walk_lead(node: Tag) -> bool:
-        for child in list(node.children):
-            if not isinstance(child, Tag):
+    for el in root.find_all(["h2", "a"]):
+        if el.name == "h2":
+            if _is_inside_non_section_block(el, root):
                 continue
-            if _is_heading_boundary_in_lead(child):
-                return True
-            if child.name == "p":
-                for bold in list(child.find_all(["b", "strong"])):
-                    # Preserve redacted-link pills inside bold tags so click-flash link_id survives
-                    if bold.find(class_="redacted-link") is not None:
-                        for text_child in list(bold.find_all(string=True)):
-                            parent = text_child.parent
-                            if parent is not None and "redacted-link" in (
-                                parent.get("class") or []
-                            ):
-                                continue
-                            if str(text_child).strip():
-                                span = soup.new_tag(
-                                    "span",
-                                    attrs={"class": "redacted-block", "aria-hidden": "true"},
-                                )
-                                span.string = _redacted_bars(str(text_child))
-                                text_child.replace_with(span)
-                    else:
-                        bold_text = bold.get_text(" ", strip=True)
-                        span = soup.new_tag(
-                            "span",
-                            attrs={"class": "redacted-block", "aria-hidden": "true"},
-                        )
-                        span.string = _redacted_bars(bold_text)
-                        bold.replace_with(span)
-            elif child.name in {"section", "div"} and "infobox" not in (child.get("class") or []):
-                if _walk_lead(child):
-                    return True
-        return False
-
-    _walk_lead(container)
-
-
-def _replace_media_box(soup: BeautifulSoup, box: Tag) -> None:
-    """Replace an image container cleanly without breaking table cells (td/th)."""
-    placeholder = soup.new_tag("div", attrs={"class": "redacted-image", "aria-hidden": "true"})
-    if box.name in {"td", "th"}:
-        box.clear()
-        box.append(placeholder)
-    else:
-        box.replace_with(placeholder)
-
-
-def _build_opponent_html(own_html: str, canonical_title: str, display_title: str) -> str:
-    """Server-side redactor: strips titles, lead bold, links, and images + captions/alt/URLs."""
-    soup = BeautifulSoup(own_html, "lxml")
-    container = soup.body or soup
-
-    # 1. Replace image/gallery wrappers and any infobox cell containing an image
-    for img_box in list(
-        container.select("figure, .thumb, .infobox-image, .gallerybox, .tmulti, .tsingle")
-    ):
-        if img_box.parent is None:
+            heading_title = _extract_clean_text(el)
+            if not heading_title:
+                continue
+            seen_body_h2 = True
+            body_buckets.append((el, heading_title, [], set()))
             continue
-        _replace_media_box(soup, img_box)
 
-    for td in list(container.select(".infobox td")):
-        if td.parent is not None and td.find("img") is not None:
-            _replace_media_box(soup, td)
+        # el.name == "a"
+        if "wiki-link" not in (el.get("class") or []):
+            continue
+        link_id = str(el.get("data-link-id") or "")
+        target_title = link_map.get(link_id)
+        if not target_title:
+            continue
+        label = link_labels.get(link_id) or _extract_clean_text(el)
+        if not label:
+            continue
+        target_norm = normalize_wiki_title(target_title)
 
-    for img in list(container.find_all("img")):
-        placeholder = soup.new_tag("div", attrs={"class": "redacted-image", "aria-hidden": "true"})
-        img.replace_with(placeholder)
+        if not seen_body_h2:
+            infobox_tbl = _find_enclosing_infobox(el, root)
+            if infobox_tbl is not None:
+                if first_lead_infobox_with_links is None:
+                    first_lead_infobox_with_links = infobox_tbl
+                if target_norm not in quick_facts_seen:
+                    quick_facts_seen.add(target_norm)
+                    quick_facts_items.append(
+                        ArticleLinkItem(link_id=link_id, label=label, target_title=target_title)
+                    )
+            elif target_norm not in overview_seen:
+                overview_seen.add(target_norm)
+                overview_items.append(
+                    ArticleLinkItem(link_id=link_id, label=label, target_title=target_title)
+                )
+        else:
+            _h2_tag, _title, items, seen = body_buckets[-1]
+            if target_norm not in seen:
+                seen.add(target_norm)
+                items.append(
+                    ArticleLinkItem(link_id=link_id, label=label, target_title=target_title)
+                )
 
-    # Remove any leftover caption blocks (standard, thumb, infobox, gallery)
-    for caption in list(
-        container.select("figcaption, .thumbcaption, .infobox-caption, .gallerytext")
-    ):
-        caption.decompose()
-
-    # 2. Redact infobox title, captions, header cells, and self-links
-    for header in list(
-        container.select(
-            ".infobox-title, .infobox caption, .infobox-above, "
-            ".infobox-subheader, .infobox-header, .infobox th, .mw-selflink"
+    sections: list[ArticleLinkSection] = []
+    if overview_items:
+        sections.append(
+            ArticleLinkSection(section_id="sec-overview", title="Overview", links=overview_items)
         )
-    ):
-        text = header.get_text(" ", strip=True)
-        header.clear()
-        if text:
-            span = soup.new_tag("span", attrs={"class": "redacted-block", "aria-hidden": "true"})
-            span.string = _redacted_bars(text)
-            header.append(span)
-
-    # 3. Replace every eligible internal blue link FIRST so data-link-id survives bolded lead links
-    for link in list(container.select("a.wiki-link")):
-        link_id = str(link.get("data-link-id", ""))
-        link_text = link.get_text(" ", strip=True)
-        pill = soup.new_tag(
-            "span",
-            attrs={
-                "class": "redacted-link",
-                "data-link-id": link_id,
-                "aria-hidden": "true",
-            },
+    if quick_facts_items:
+        if first_lead_infobox_with_links is not None:
+            first_lead_infobox_with_links.attrs["data-section-id"] = "sec-infobox"
+        sections.append(
+            ArticleLinkSection(
+                section_id="sec-infobox",
+                title="Quick Facts",
+                links=quick_facts_items,
+            )
         )
-        pill.string = _redacted_bars(link_text)
-        link.replace_with(pill)
 
-    # 4. Redact bolded article subject/title mentions in lead paragraphs (before first section)
-    _redact_lead_bold(soup, container)
+    sec_index = 0
+    for h2_tag, heading_title, items, _seen in body_buckets:
+        if not items:
+            continue
+        sec_index += 1
+        sec_id = f"sec-{sec_index}"
+        h2_tag.attrs["data-section-id"] = sec_id
+        sections.append(ArticleLinkSection(section_id=sec_id, title=heading_title, links=items))
 
-    # 5. Redact exact subject-title occurrences in infobox data cells and section headings
-    title_pattern = _build_title_pattern(canonical_title, display_title)
-    if title_pattern is not None:
-        for target_el in list(container.select(".infobox td, h2, h3, h4")):
-            _redact_title_mentions_in_tag(soup, target_el, title_pattern)
-
-    return container.decode_contents()
+    return sections
 
 
 def sanitize_wikipedia_html(
@@ -557,23 +519,20 @@ def sanitize_wikipedia_html(
     display_title: str,
     raw_html: str,
 ) -> ArticleData:
-    """Sanitize raw Wikipedia HTML into own-team HTML and server-redacted opponent HTML."""
+    """Sanitize raw Wikipedia HTML into own-team HTML and structured section-grouped links."""
     soup = BeautifulSoup(raw_html, "lxml")
 
     # Strip all HTML comments (MediaWiki embeds parser cache comments containing article titles)
     for comment in soup.find_all(string=lambda text: isinstance(text, Comment)):
         comment.extract()
 
-    # One find_all(list) walk instead of one walk per tag name (73ms -> 42ms per pass).
     for tag in soup.find_all(_DECOMPOSE_TAG_NAMES):
         if not tag.decomposed:
             tag.decompose()
 
     root = soup.select_one(".mw-parser-output") or soup.body or soup
 
-    # Strip Wikipedia chrome, navboxes, categories, citations, edit links.
-    # A single pure-Python class/id scan is ~13x faster than 27 soupsieve select() walks
-    # (United States: 357ms -> 26ms) with byte-identical output.
+    # Strip Wikipedia chrome, navboxes, sidebars, categories, citations, edit links
     for tag in root.find_all(_is_chrome_tag):
         if tag.parent is not None and not tag.decomposed:
             tag.decompose()
@@ -581,8 +540,10 @@ def sanitize_wikipedia_html(
     # Strip References / External links / Notes / Further reading sections
     _strip_excluded_sections(root)
 
-    # Rewrite links: keep only eligible ns=0 article links with sequential data-link-id
+    # Rewrite links: keep only eligible non-empty, non-self ns=0 article links
+    canonical_norm = normalize_wiki_title(canonical_title)
     link_map: dict[str, str] = {}
+    link_labels: dict[str, str] = {}
     normalized_targets: set[str] = set()
     link_counter = 0
 
@@ -592,20 +553,20 @@ def sanitize_wikipedia_html(
             anchor.unwrap()
             continue
 
-        # Keep mw-selflink as a span so the opponent redactor can redact it
-        if "mw-selflink" in (anchor.get("class") or []):
-            anchor.name = "span"
-            anchor.attrs = {"class": ["mw-selflink"]}
+        target = _extract_valid_wiki_target(anchor)
+        if target is None or normalize_wiki_title(target) == canonical_norm:
+            anchor.unwrap()
             continue
 
-        target = _extract_valid_wiki_target(anchor)
-        if target is None:
+        label = _extract_clean_text(anchor)
+        if not label:
             anchor.unwrap()
             continue
 
         link_counter += 1
         link_id = f"L{link_counter}"
         link_map[link_id] = target
+        link_labels[link_id] = label
         normalized_targets.add(normalize_wiki_title(target))
 
         anchor.attrs = {
@@ -618,24 +579,22 @@ def sanitize_wikipedia_html(
     # Enforce strict tag & attribute allowlist across the entire tree
     _enforce_tag_and_attr_allowlist(root)
 
+    # Extract section-grouped links & stamp trusted data-section-id attributes BEFORE serialization
+    link_sections = _extract_link_sections(root, link_map, link_labels)
+
     clean_display_title = (
         _WHITESPACE_RE.sub(" ", BeautifulSoup(display_title, "lxml").get_text()).strip()
         or canonical_title
     )
     own_html = root.decode_contents()
-    opponent_html = _build_opponent_html(
-        own_html,
-        canonical_title=canonical_title,
-        display_title=clean_display_title,
-    )
 
     return ArticleData(
         canonical_title=canonical_title,
         display_title=clean_display_title,
         source_url=build_source_url(canonical_title),
         own_html=own_html,
-        opponent_html=opponent_html,
         link_map=link_map,
+        link_sections=link_sections,
         normalized_targets=normalized_targets,
     )
 

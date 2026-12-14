@@ -8,6 +8,8 @@ from pydantic import ValidationError
 from wiki_chase.config import Settings
 from wiki_chase.models import (
     ArticleData,
+    ArticleLinkItem,
+    ArticleLinkSection,
     Award,
     CreateRoomRequest,
     DramaAlert,
@@ -111,16 +113,51 @@ def test_trace_node_and_team_state_metrics() -> None:
 
 
 def test_article_data_and_award_and_alert_models() -> None:
+    assert "opponent_html" not in ArticleData.model_fields
+
+    section = ArticleLinkSection(
+        section_id="sec-overview",
+        title="Overview",
+        links=[ArticleLinkItem(link_id="L1", label="Plant", target_title="Plant")],
+    )
     article = ArticleData(
         canonical_title="Banana",
         display_title="Banana",
         source_url="https://en.wikipedia.org/wiki/Banana",
         own_html="<p>Fruit</p>",
-        opponent_html="<p>Fruit</p>",
         link_map={"L1": "Plant"},
+        link_sections=[section],
         normalized_targets={"plant"},
     )
     assert article.outgoing_link_count == 1
+    assert article.link_sections[0].links[0].target_title == "Plant"
+
+    with pytest.raises(ValidationError):
+        ArticleData(
+            canonical_title="Banana",
+            display_title="Banana",
+            source_url="https://en.wikipedia.org/wiki/Banana",
+            own_html="<p>Fruit</p>",
+            opponent_html="<p>Legacy</p>",  # type: ignore[call-arg]
+        )
+
+    with pytest.raises(ValidationError):
+        ArticleLinkItem(
+            link_id="L1",
+            label="Plant",
+            target_title="Plant",
+            extra_field="nope",  # type: ignore[call-arg]
+        )
+
+    with pytest.raises(ValidationError):
+        ArticleLinkSection(
+            section_id="sec-1",
+            title="History",
+            unexpected="nope",  # type: ignore[call-arg]
+        )
+
+    with pytest.raises(ValidationError):
+        CreateRoomRequest(unknown_field="nope")  # type: ignore[call-arg]
 
     player = Player(player_id="p_1", client_token="tok_1", nickname="Alice", is_host=True)
     assert player.is_host is True

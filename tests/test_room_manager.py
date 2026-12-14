@@ -50,11 +50,22 @@ async def test_lobby_team_split_no_late_join_and_reshuffle() -> None:
     assert room.phase == RoomPhase.TEAM_ASSIGNMENT
     assert len([p for p in room.players.values() if p.team_id == TeamId.A]) == 2
 
+    # Host can customize team names during TEAM_ASSIGNMENT; empty reverts to default; >24 rejected
+    with pytest.raises(RoomError, match="Only the host"):
+        mgr.rename_teams(room.room_code, p2.player_id, team_a_name="Hackers")
+    with pytest.raises(RoomError, match="1 to 24"):
+        mgr.rename_teams(room.room_code, p1.player_id, team_a_name="X" * 25)
+    mgr.rename_teams(room.room_code, p1.player_id, team_a_name="  Blue  Comets ", team_b_name="   ")
+    assert room.teams[TeamId.A].name == "Blue Comets"
+    assert room.teams[TeamId.B].name == "Team B"
+
     # Non-host cannot confirm teams
     with pytest.raises(RoomError, match="Only the host"):
         mgr.confirm_teams(room.room_code, p2.player_id)
 
-    mgr.confirm_teams(room.room_code, p1.player_id)
+    mgr.confirm_teams(room.room_code, p1.player_id, team_b_name="Orange Sparks")
+    assert room.teams[TeamId.A].name == "Blue Comets"
+    assert room.teams[TeamId.B].name == "Orange Sparks"
     assert room.phase == RoomPhase.PAGE_PICK
 
 
@@ -102,6 +113,9 @@ async def test_secret_pick_coin_flip_navigation_rollback_alerts_and_win_continue
     # Switzerland links directly to Banana -> triggers Match Point! to Team B ONLY
     res_a1 = await mgr.navigate(room.room_code, driver_a, start_a, "L1")
     assert res_a1.article.canonical_title == "Switzerland"
+    assert not hasattr(res_a1, "clicked_link_id")
+    assert res_a1.node.clicked_link_id == "L1"
+    assert room.events[-1].clicked_link_id == "L1"
     assert any(a.kind == "move" for a in res_a1.opponent_alerts)
     assert any(a.kind == "match_point" for a in res_a1.opponent_alerts)
     assert not any(a.kind == "match_point" for a in res_a1.own_alerts)
@@ -157,6 +171,21 @@ async def test_secret_pick_coin_flip_navigation_rollback_alerts_and_win_continue
     assert room.winner_team_id == TeamId.A
     assert team_a.finished_at_ms is not None
     assert team_b.finished_at_ms is None
+
+    # Once a team finishes, it may see the opponent's full path; the runner-up still may not
+    from wiki_chase.ws_manager import project_room_state
+
+    winner_view = project_room_state(room, room.players[driver_a], mgr)
+    runner_view = project_room_state(room, room.players[driver_b], mgr)
+    assert any(n["canonical_title"] == "Tennis" for n in winner_view["teams"]["B"]["nodes"])
+    assert not any(
+        n["canonical_title"] == "Switzerland" and n["depth"] > 0 and n["status"] != "target"
+        for n in runner_view["teams"]["A"]["nodes"]
+    )
+    assert any(
+        n["canonical_title"] == "Banana" and n["status"] == "target"
+        for n in runner_view["teams"]["A"]["nodes"]
+    )
 
     # Runner-up chooses "Keep Playing" -> FINISHED_CONTINUE
     mgr.runner_up_action(room.room_code, driver_b, "continue")

@@ -296,3 +296,37 @@ async def test_validate_article_accepts_english_wikipedia_urls_and_rejects_other
             await client.validate_article("https://fr.wikipedia.org/wiki/Rome")
         with pytest.raises(WikiEligibilityError, match="English Wikipedia"):
             await client.validate_article("https://example.com/wiki/Seville")
+
+
+@pytest.mark.asyncio
+async def test_fake_wiki_client_custom_html_empty_pages_and_redirects() -> None:
+    from tests.fakes import FakeWikiClient
+
+    fake = FakeWikiClient(
+        pages={},
+        redirects={},
+        custom_html={
+            "Ancient Rome": (
+                "<div class='mw-parser-output'>"
+                "<p><a href='/wiki/Italy'>Italy</a> and <a href='/wiki/Italy'>Italian</a>.</p>"
+                "<h2>History</h2><p><a href='/wiki/Roman_Senate'>Senate</a></p>"
+                "</div>"
+            ),
+            "Italy": (
+                "<div class='mw-parser-output'><p><a href='/wiki/Ancient_Rome'>Rome</a></p></div>"
+            ),
+        },
+    )
+    assert [r["title"] for r in await fake.search_titles("rome")] == ["Ancient Rome"]
+    art = await fake.fetch_article("ancient_rome")
+    assert art.canonical_title == "Ancient Rome"
+    assert art.outgoing_link_count == 3
+    assert len(art.normalized_targets) == 2
+    assert [(s.section_id, s.title) for s in art.link_sections] == [
+        ("sec-overview", "Overview"),
+        ("sec-1", "History"),
+    ]
+    validated = await fake.validate_article("Ancient Rome")
+    assert validated.canonical_title == "Ancient Rome"
+    rand = await fake.fetch_random_eligible()
+    assert rand.canonical_title in {"Ancient Rome", "Italy"}

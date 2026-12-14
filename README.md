@@ -1,18 +1,20 @@
 # Wiki Chase
 
-A real-time, head-to-head Wikipedia racing game for two teams (plus Solo Time-Trial mode), built in Python and designed to run locally or on **Google Cloud Run**.
+A real-time, head-to-head Wikipedia link-racing game for two teams (plus Solo Time-Trial mode), built in Python and designed to run locally or on **Google Cloud Run**.
 
 ## Highlights
-- **Parallel Split-Screen Play:** Interactive Wikipedia pane on the left, live read-only opponent pane on the right.
-- **"Redacted Prose" Fog of War:** Article titles, infobox headers, lead bolded subject, internal blue links, and images (including URLs, filenames, alt text, and captions) are redacted **server-side** before reaching the opposing team, while surrounding prose, live scrolling, click flashes, drama alerts (`Move!`, `Rollback!`, `Paths Crossed!`, `Match Point!`), and an unnamed branching minimap remain visible.
-- **Strict Single-Path & Dead-End History:** Server-authoritative navigation (`link_id` only), 1-step Back or direct ancestor rollback, full branching trace history, and unblurred post-game reveal with 3 deterministic awards.
+- **Focused Game-First Workspace:** High-contrast dark-ink game HUD framing a spacious warm-paper Wikipedia reading canvas—giving 100% of the screen to your team's active race without split-screen clutter.
+- **Section-Grouped Left Link Navigator:** Every article's eligible outgoing Wikipedia links are parsed and organized by section (`Overview`, `Quick Facts`, and article headings) so players can hop immediately or click **Locate (`⌖`)** to scroll and highlight any link in context—without a keyword search box that would trivialize gameplay.
+- **Non-Overlapping Interactive Dual-Trace & Fog of War:** Track your own branching path (clicking any earlier ancestor node or `← Back` to roll back detours) alongside your opponent's live hidden-title branching trace (`?`) and non-blocking drama alerts (`Move`, `Rollback`, `Paths Crossed!`, `Match Point!`)—with zero leakage of opponent article titles before Post-Game Reveal.
+- **Strict Single-Path & Post-Game Reveal:** Server-authoritative navigation (`link_id` only), full dead-end branch history, unblurred side-by-side post-game trace trees, and 3 deterministic awards (`Winner`, `Biggest Rabbit Hole`, `Most Detours`).
 - **Zero Login, Zero Database:** Join with a nickname, auto-split into Team A & Team B, all state held cleanly in memory.
 
 ## Specification & Planning Docs
 - [docs/spec/README.md](docs/spec/README.md)
 - [docs/spec/001-v1-core-game/SPEC.md](docs/spec/001-v1-core-game/SPEC.md)
-- [docs/spec/001-v1-core-game/plan.md](docs/spec/001-v1-core-game/plan.md)
-- [docs/spec/001-v1-core-game/tasks.md](docs/spec/001-v1-core-game/tasks.md)
+- [docs/spec/002-v2-focused-ui-ux/SPEC.md](docs/spec/002-v2-focused-ui-ux/SPEC.md)
+- [docs/spec/002-v2-focused-ui-ux/plan.md](docs/spec/002-v2-focused-ui-ux/plan.md)
+- [docs/spec/002-v2-focused-ui-ux/tasks.md](docs/spec/002-v2-focused-ui-ux/tasks.md)
 - [docs/BACKLOG.md](docs/BACKLOG.md) — known edge cases, follow-up decisions, and future improvements
 
 ## Local Development
@@ -41,7 +43,7 @@ uv run pip-audit
 
 ## Deploy to Google Cloud Run
 
-Because V1 keeps active room state in memory, deploy as a single container instance (`--max-instances=1`) with scale-to-zero (`--min-instances=0`) and 60-minute WebSocket timeout (`--timeout=3600`):
+Because active room state lives in memory, deploy as a single container instance (`--max-instances=1`) with scale-to-zero (`--min-instances=0`) and 60-minute WebSocket timeout (`--timeout=3600`):
 
 ```bash
 chmod +x deploy.sh

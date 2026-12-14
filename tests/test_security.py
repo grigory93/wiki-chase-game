@@ -21,11 +21,63 @@ def test_security_headers_present_on_http_responses() -> None:
     with _make_client() as client:
         resp = client.get("/")
         assert resp.status_code == 200
-        assert "default-src 'self'" in resp.headers.get("content-security-policy", "")
-        assert "frame-ancestors 'none'" in resp.headers.get("content-security-policy", "")
+        csp = resp.headers.get("content-security-policy", "")
+        assert "default-src 'self'" in csp
+        assert "script-src 'self'" in csp
+        assert "style-src 'self'" in csp
+        assert "img-src 'self' https://upload.wikimedia.org" in csp
+        assert "connect-src 'self'" in csp
+        assert "object-src 'none'" in csp
+        assert "frame-ancestors 'none'" in csp
+        assert "unsafe-inline" not in csp
         assert resp.headers.get("x-content-type-options") == "nosniff"
         assert resp.headers.get("x-frame-options") == "DENY"
         assert resp.headers.get("referrer-policy") == "no-referrer"
+
+        fav = client.get("/favicon.ico")
+        assert fav.status_code == 200
+        assert fav.headers.get("content-type", "").startswith("image/svg+xml")
+        assert "<svg" in fav.text
+        assert "default-src 'self'" in fav.headers.get("content-security-policy", "")
+
+
+def test_versioned_assets_are_immutable_and_pages_revalidate() -> None:
+    import re
+
+    with _make_client() as client:
+        page = client.get("/room/ABC123")
+        assert page.headers.get("cache-control") == "no-cache"
+        match = re.search(r'src="(/assets/[0-9a-f]{12}/js/app\.js)"', page.text)
+        assert match is not None
+        app_js = client.get(match.group(1))
+        assert app_js.status_code == 200
+        assert "immutable" in app_js.headers.get("cache-control", "")
+        # Relative ES module imports resolve inside the same versioned path
+        base = match.group(1).rsplit("/", 1)[0]
+        for module in ("race.js", "trace.js", "link_nav.js", "session.js"):
+            assert client.get(f"{base}/{module}").status_code == 200
+        legacy = client.get("/static/js/app.js")
+        assert legacy.status_code == 200
+        assert legacy.headers.get("cache-control") == "no-cache"
+
+
+def test_non_ascii_client_token_rejected_without_locking_out_room() -> None:
+    with _make_client() as client:
+        code = client.post("/api/rooms", json={"mode": "two_team"}).json()["room_code"]
+        with (
+            client.websocket_connect(f"/ws/{code}") as bad_ws,
+            client.websocket_connect(f"/ws/{code}") as good_ws,
+        ):
+            bad_ws.send_json({"type": "join", "nickname": "BadTok", "client_token": "tok-π-🚀"})
+            err = bad_ws.receive_json()
+            assert err["type"] == "error"
+            assert err["code"] == "INVALID_TOKEN"
+
+            # Subsequent ASCII token player can still join cleanly without TypeError lockout
+            good_ws.send_json({"type": "join", "nickname": "Alice", "client_token": "ascii-tok-1"})
+            joined = good_ws.receive_json()
+            assert joined["type"] == "room_state"
+            assert joined["self"]["nickname"] == "Alice"
 
 
 def test_no_spectator_role_and_forged_target_is_ignored() -> None:
@@ -187,8 +239,62 @@ def test_ws_origin_check_rate_limiting_room_xss_and_session_storage_only() -> No
         assert limited.status_code == 429
         assert limited.json()["error"]["code"] == "RATE_LIMITED"
 
-    # Frontend uses sessionStorage only (never localStorage) for two-window local independence
-    js_dir = Path(__file__).resolve().parent.parent / "src" / "wiki_chase" / "static" / "js"
-    for js_file in js_dir.glob("*.js"):
+    # Frontend uses sessionStorage only and obeys strict CSP (no inline style or data: URI)
+    import re
+
+    base_dir = Path(__file__).resolve().parent.parent / "src" / "wiki_chase"
+    js_files = sorted((base_dir / "static" / "js").glob("*.js"))
+    css_files = sorted((base_dir / "static" / "css").glob("*.css"))
+    svg_files = sorted((base_dir / "static").glob("*.svg"))
+    tpl_files = sorted((base_dir / "templates").glob("*.html"))
+    assert len(js_files) >= 5
+    assert len(css_files) >= 1
+    assert len(svg_files) >= 1
+    assert len(tpl_files) >= 2
+
+    for js_file in js_files:
         content = js_file.read_text(encoding="utf-8")
         assert "localStorage" not in content, f"Forbidden localStorage in {js_file.name}"
+        assert not re.search(r"\.style\b", content), f"Forbidden .style mutation in {js_file.name}"
+        assert not re.search(r'setAttribute\(\s*["\']style["\']', content, flags=re.IGNORECASE), (
+            f"Forbidden setAttribute(style) in {js_file.name}"
+        )
+
+    for css_file in css_files:
+        css_text = css_file.read_text(encoding="utf-8").lower()
+        assert "data:" not in css_text, f"CSP-incompatible data: URI in {css_file.name}"
+
+    for svg_file in svg_files:
+        svg_text = svg_file.read_text(encoding="utf-8").lower()
+        assert "<script" not in svg_text, f"Forbidden script in {svg_file.name}"
+        assert not re.search(r"\bstyle\s*=", svg_text), f"Inline style in {svg_file.name}"
+
+    for tpl_file in tpl_files:
+        tpl_text = tpl_file.read_text(encoding="utf-8").lower()
+        assert not re.search(r"\bstyle\s*=", tpl_text), (
+            f"CSP-incompatible inline style in {tpl_file.name}"
+        )
+
+
+def test_frontend_js_modules_have_valid_es_syntax() -> None:
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    import pytest
+
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not available in PATH")
+
+    js_dir = Path(__file__).resolve().parent.parent / "src" / "wiki_chase" / "static" / "js"
+    js_files = sorted(js_dir.glob("*.js"))
+    assert len(js_files) >= 5
+    for js_file in js_files:
+        proc = subprocess.run(  # noqa: S603
+            [node_bin, "--check", str(js_file)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, f"Syntax error in {js_file.name}: {proc.stderr}"
