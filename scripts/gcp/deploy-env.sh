@@ -70,7 +70,8 @@ gcloud run deploy "${SERVICE_NAME}" \
   --memory=512Mi \
   --startup-probe="httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=2,periodSeconds=5,timeoutSeconds=3,failureThreshold=5" \
   --liveness-probe="httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=10,periodSeconds=30,timeoutSeconds=5,failureThreshold=3" \
-  --set-env-vars="^|^WIKI_CHASE_WIKI_USER_AGENT=${WIKI_CHASE_WIKI_USER_AGENT}" \
+  --set-secrets="${GCP_ACCESS_CODE_MOUNT_PATH}=${GCP_ACCESS_CODE_SECRET}:latest" \
+  --set-env-vars="^|^WIKI_CHASE_WIKI_USER_AGENT=${WIKI_CHASE_WIKI_USER_AGENT}|WIKI_CHASE_ACCESS_CODE_FILE=${GCP_ACCESS_CODE_MOUNT_PATH}" \
   --update-labels="app=wiki-chase-game,env=${TARGET_ENV},managed-by=gcp-cicd" \
   "${BINAUTHZ_FLAG}" \
   --quiet

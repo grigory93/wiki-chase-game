@@ -1,12 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end post-deployment smoke test for Wiki Chase on Cloud Run.
-# Verifies:
-#   1. GET /health returns 200 {"status":"ok"} (Cloud Run GFE reserves /healthz externally)
-#   2. GET / returns 200 HTML with required security headers (CSP, HSTS, X-Frame-Options, nosniff)
-#   3. Versioned static asset returns 200 with immutable Cache-Control
-#   4. POST /api/rooms creates a Solo room (HTTP 201)
-#   5. GET /api/wiki/search?q=Python&limit=3 confirms live Wikimedia API connectivity
-#   6. WebSocket /ws/<ROOM_CODE> handshake + join returns authoritative room_state (LOBBY)
+# When WIKI_CHASE_ACCESS_CODE is set, verifies both access-gate enforcement
+# (unauthenticated blocked, host unlock via POST /access/unlock, frictionless guest
+# invite via /room/<CODE>) and core gameplay HTTP + WebSocket endpoints.
 
 set -euo pipefail
 
@@ -16,6 +12,7 @@ SERVICE_URL="${SERVICE_URL%/}"
 python3 - "${SERVICE_URL}" <<'PYEOF'
 import base64
 import hashlib
+import http.cookiejar
 import json
 import os
 import re
@@ -23,25 +20,53 @@ import socket
 import ssl
 import struct
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 
 base_url = sys.argv[1]
+access_code = os.environ.get("WIKI_CHASE_ACCESS_CODE", "").strip()
 parsed = urllib.parse.urlparse(base_url)
 if parsed.scheme not in ("http", "https") or not parsed.netloc:
     raise SystemExit(f"Invalid service URL: {base_url}")
 
 
-def http_request(path: str, method: str = "GET", body: dict | None = None):
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def make_opener() -> tuple[urllib.request.OpenerDirector, http.cookiejar.CookieJar]:
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(jar),
+        _NoRedirect(),
+    )
+    return opener, jar
+
+
+def http_request(
+    opener: urllib.request.OpenerDirector,
+    path: str,
+    method: str = "GET",
+    body: dict | None = None,
+    extra_headers: dict[str, str] | None = None,
+):
     url = f"{base_url}{path}"
     data = json.dumps(body).encode("utf-8") if body is not None else None
     headers = {"Accept": "application/json, text/html"}
     if data is not None:
         headers["Content-Type"] = "application/json"
+    if extra_headers:
+        headers.update(extra_headers)
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        raw = resp.read().decode("utf-8")
-        return resp.status, {k.lower(): v for k, v in resp.headers.items()}, raw
+    try:
+        with opener.open(req, timeout=20) as resp:
+            raw = resp.read().decode("utf-8")
+            return resp.status, {k.lower(): v for k, v in resp.headers.items()}, raw
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace")
+        return exc.code, {k.lower(): v for k, v in exc.headers.items()}, raw
 
 
 def ws_smoke_join(room_code: str) -> dict:
@@ -87,7 +112,6 @@ def ws_smoke_join(room_code: str) -> dict:
         if expected_accept not in header_text:
             raise RuntimeError("Invalid Sec-WebSocket-Accept header")
 
-        # Send masked client text frame (RFC 6455)
         payload = json.dumps(
             {
                 "type": "join",
@@ -109,7 +133,6 @@ def ws_smoke_join(room_code: str) -> dict:
             header.extend(struct.pack("!Q", length))
         sock.sendall(bytes(header) + mask_key + masked)
 
-        # Read server text frame
         def recv_exact(n: int) -> bytes:
             nonlocal remainder
             while len(remainder) < n:
@@ -135,14 +158,44 @@ def ws_smoke_join(room_code: str) -> dict:
         sock.close()
 
 
-# 1. /health (Cloud Run GFE reserves /healthz on external requests)
-status, _, body = http_request("/health")
+host_opener, _ = make_opener()
+
+# 1. /health must always be unauthenticated (Cloud Run probes & uptime checks)
+status, _, body = http_request(host_opener, "/health")
 assert status == 200, f"/health expected 200, got {status}"
 assert json.loads(body) == {"status": "ok"}, f"Unexpected /health body: {body}"
-print("[PASS] GET /health -> 200 ok")
+print("[PASS] GET /health -> 200 ok (unauthenticated)")
 
-# 2. Landing page & security headers
-status, headers, html = http_request("/")
+# 2. Access gate enforcement & host unlock (when WIKI_CHASE_ACCESS_CODE is set)
+if access_code:
+    s_home, h_home, _ = http_request(host_opener, "/")
+    assert s_home == 401, f"Expected unauthenticated GET / -> 401, got {s_home}"
+    assert h_home.get("cache-control") == "no-store", f"Expected no-store on gate, got {h_home}"
+
+    s_room, _, _ = http_request(host_opener, "/api/rooms", method="POST", body={"mode": "solo"})
+    assert s_room == 401, f"Expected unauthenticated POST /api/rooms -> 401, got {s_room}"
+
+    s_wiki, _, _ = http_request(host_opener, "/api/wiki/search?q=Python&limit=2")
+    assert s_wiki == 401, f"Expected unauthenticated GET /api/wiki/search -> 401, got {s_wiki}"
+
+    s_bogus, _, _ = http_request(host_opener, "/room/NOPE99")
+    assert s_bogus == 404, f"Expected unauthenticated GET /room/NOPE99 -> 404, got {s_bogus}"
+    print("[PASS] Access gate blocks unauthenticated /, /api/rooms, /api/wiki/*, /room/NOPE99")
+
+    s_unlock, h_unlock, unlock_body = http_request(
+        host_opener,
+        "/access/unlock",
+        method="POST",
+        body={"code": access_code},
+        extra_headers={"Origin": f"{parsed.scheme}://{parsed.netloc}"},
+    )
+    assert s_unlock == 200, f"POST /access/unlock expected 200, got {s_unlock}: {unlock_body}"
+    assert json.loads(unlock_body) == {"unlocked": True}
+    assert "wiki_chase_access=" in h_unlock.get("set-cookie", "")
+    print("[PASS] POST /access/unlock -> 200 + signed HttpOnly host cookie")
+
+# 3. Unlocked landing page & strict security headers
+status, headers, html = http_request(host_opener, "/")
 assert status == 200, f"/ expected 200, got {status}"
 assert "Wiki Chase" in html, "Landing page missing 'Wiki Chase' title"
 for required_header in (
@@ -159,33 +212,49 @@ if parsed.scheme == "https":
     assert "strict-transport-security" in headers, "Missing HSTS header on HTTPS response"
 print("[PASS] GET / -> 200 + strict security headers verified")
 
-# 3. Versioned static asset immutable caching
+# 4. Versioned static asset immutable caching
 asset_match = re.search(r'(/assets/[0-9a-f]+/[^"\']+)', html)
 assert asset_match, "Could not locate versioned /assets/<hash>/... URL in landing HTML"
 asset_path = asset_match.group(1)
-status, asset_headers, _ = http_request(asset_path)
+status, asset_headers, _ = http_request(host_opener, asset_path)
 assert status == 200, f"Static asset {asset_path} returned {status}"
 assert "immutable" in asset_headers.get("cache-control", ""), (
     f"Expected immutable cache-control on {asset_path}, got {asset_headers.get('cache-control')}"
 )
 print(f"[PASS] GET {asset_path} -> 200 immutable")
 
-# 4. Create room API
-status, _, room_body = http_request("/api/rooms", method="POST", body={"mode": "solo"})
+# 5. Create room API
+status, _, room_body = http_request(host_opener, "/api/rooms", method="POST", body={"mode": "solo"})
 assert status == 201, f"POST /api/rooms expected 201, got {status}"
 room_data = json.loads(room_body)
 room_code = room_data["room_code"]
 assert re.fullmatch(r"[A-Z0-9]{4,12}", room_code), f"Unexpected room_code: {room_code}"
 print(f"[PASS] POST /api/rooms -> 201 room_code={room_code}")
 
-# 5. Live Wikimedia search proxy
-status, _, wiki_body = http_request("/api/wiki/search?q=Python&limit=3")
+# 6. Live Wikimedia search proxy
+status, _, wiki_body = http_request(host_opener, "/api/wiki/search?q=Python&limit=3")
 assert status == 200, f"GET /api/wiki/search expected 200, got {status}"
 wiki_results = json.loads(wiki_body).get("results", [])
 assert len(wiki_results) > 0, "Expected non-empty Wikimedia search results"
 print(f"[PASS] GET /api/wiki/search -> 200 ({len(wiki_results)} results)")
 
-# 6. Live WebSocket handshake & room join (Solo mode transitions directly to PAGE_PICK)
+# 7. Frictionless guest invite flow (fresh unauthenticated client)
+if access_code:
+    guest_opener, _ = make_opener()
+    s_guest_room, h_guest_room, _ = http_request(guest_opener, f"/room/{room_code}")
+    assert s_guest_room == 200, f"Guest GET /room/{room_code} expected 200, got {s_guest_room}"
+    assert "wiki_chase_room_access=" in h_guest_room.get("set-cookie", "")
+    s_guest_wiki, _, _ = http_request(guest_opener, "/api/wiki/search?q=Python&limit=2")
+    assert s_guest_wiki == 200, f"Guest GET /api/wiki/search expected 200, got {s_guest_wiki}"
+    s_guest_home, _, _ = http_request(guest_opener, "/")
+    assert s_guest_home == 401, f"Guest GET / must stay 401, got {s_guest_home}"
+    s_guest_create, _, _ = http_request(
+        guest_opener, "/api/rooms", method="POST", body={"mode": "solo"}
+    )
+    assert s_guest_create == 401, f"Guest POST /api/rooms must stay 401, got {s_guest_create}"
+    print(f"[PASS] Guest invite /room/{room_code} -> frictionless room + wiki access, / & create blocked")
+
+# 8. Live WebSocket handshake & room join (Solo mode transitions directly to PAGE_PICK)
 ws_msg = ws_smoke_join(room_code)
 assert ws_msg.get("type") == "room_state", f"Expected room_state message, got {ws_msg}"
 assert ws_msg.get("room_code") == room_code, f"Unexpected room_code in room_state: {ws_msg}"

@@ -76,5 +76,14 @@ SERVICE_URL="$(
 )"
 
 log_info "Running post-rollback smoke test against ${SERVICE_URL}..."
+if [[ -z "${WIKI_CHASE_ACCESS_CODE:-}" ]]; then
+  WIKI_CHASE_ACCESS_CODE="$(
+    gcloud secrets versions access latest \
+      --secret="${GCP_ACCESS_CODE_SECRET}" \
+      --project="${GCP_PROJECT_ID}" \
+      --quiet 2>/dev/null || true
+  )"
+  export WIKI_CHASE_ACCESS_CODE
+fi
 "${SCRIPT_DIR}/smoke-test.sh" "${SERVICE_URL}"
 log_info "Rollback complete and verified: ${SERVICE_NAME} -> ${REVISION}"

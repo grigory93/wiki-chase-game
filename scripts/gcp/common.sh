@@ -16,6 +16,8 @@ GCP_DEPLOYER_SA_NAME="${GCP_DEPLOYER_SA_NAME:-wiki-chase-deployer}"
 GCP_GITHUB_REPO="${GCP_GITHUB_REPO:-grigory93/wiki-chase-game}"
 GCP_WIF_POOL="${GCP_WIF_POOL:-github-pool}"
 GCP_WIF_PROVIDER="${GCP_WIF_PROVIDER:-github-provider}"
+GCP_ACCESS_CODE_SECRET="${GCP_ACCESS_CODE_SECRET:-wiki-chase-access-code}"
+GCP_ACCESS_CODE_MOUNT_PATH="${GCP_ACCESS_CODE_MOUNT_PATH:-/run/secrets/access-code/code}"
 WIKI_CHASE_WIKI_USER_AGENT="${WIKI_CHASE_WIKI_USER_AGENT:-WikiChase/0.1 (https://github.com/grigory93/wiki-chase-game)}"
 
 log_info() {

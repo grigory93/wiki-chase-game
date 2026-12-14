@@ -66,6 +66,15 @@ fi
 
 DIGEST_URI="$("${GCP_SCRIPTS}/build.sh" "${BUILD_ARGS[@]}")"
 SERVICE_URL="$("${GCP_SCRIPTS}/deploy-env.sh" --env "${TARGET_ENV}" --image "${DIGEST_URI}")"
+if [[ -z "${WIKI_CHASE_ACCESS_CODE:-}" && -n "${GCP_PROJECT_ID:-}" ]]; then
+  WIKI_CHASE_ACCESS_CODE="$(
+    gcloud secrets versions access latest \
+      --secret="${GCP_ACCESS_CODE_SECRET:-wiki-chase-access-code}" \
+      --project="${GCP_PROJECT_ID}" \
+      --quiet 2>/dev/null || true
+  )"
+  export WIKI_CHASE_ACCESS_CODE
+fi
 "${GCP_SCRIPTS}/smoke-test.sh" "${SERVICE_URL}"
 
 printf '\nDeployment succeeded (%s): %s\n' "${TARGET_ENV}" "${SERVICE_URL}"

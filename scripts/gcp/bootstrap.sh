@@ -29,6 +29,7 @@ REQUIRED_APIS=(
   "containeranalysis.googleapis.com"
   "containerscanning.googleapis.com"
   "binaryauthorization.googleapis.com"
+  "secretmanager.googleapis.com"
   "storage.googleapis.com"
 )
 
@@ -231,6 +232,46 @@ gcloud iam service-accounts add-iam-policy-binding "${DEPLOYER_SA}" \
   --role="roles/iam.workloadIdentityUser" \
   --project="${GCP_PROJECT_ID}" \
   --quiet >/dev/null
+
+# 4b. Secret Manager Access Passcode (secret-scoped least-privilege IAM)
+if gcloud secrets describe "${GCP_ACCESS_CODE_SECRET}" \
+  --project="${GCP_PROJECT_ID}" \
+  --quiet >/dev/null 2>&1; then
+  log_info "Secret Manager secret already exists: ${GCP_ACCESS_CODE_SECRET}"
+else
+  log_info "Creating Secret Manager secret: ${GCP_ACCESS_CODE_SECRET}"
+  gcloud secrets create "${GCP_ACCESS_CODE_SECRET}" \
+    --replication-policy="automatic" \
+    --labels="app=wiki-chase-game,managed-by=gcp-cicd" \
+    --project="${GCP_PROJECT_ID}" \
+    --quiet
+fi
+
+EXISTING_SECRET_VER="$(
+  gcloud secrets versions list "${GCP_ACCESS_CODE_SECRET}" \
+    --project="${GCP_PROJECT_ID}" \
+    --filter="state=ENABLED" \
+    --format="value(name)" \
+    --limit=1 \
+    --quiet || true
+)"
+if [[ -z "${EXISTING_SECRET_VER}" ]]; then
+  log_info "Generating initial random passcode version for ${GCP_ACCESS_CODE_SECRET}..."
+  python3 -c 'import secrets; print(secrets.token_urlsafe(15), end="")' | \
+    gcloud secrets versions add "${GCP_ACCESS_CODE_SECRET}" \
+      --data-file=- \
+      --project="${GCP_PROJECT_ID}" \
+      --quiet >/dev/null
+fi
+
+for secret_reader in "${RUNTIME_SA}" "${DEPLOYER_SA}"; do
+  gcloud secrets add-iam-policy-binding "${GCP_ACCESS_CODE_SECRET}" \
+    --member="serviceAccount:${secret_reader}" \
+    --role="roles/secretmanager.secretAccessor" \
+    --condition=None \
+    --project="${GCP_PROJECT_ID}" \
+    --quiet >/dev/null
+done
 
 # 5. Cloud Monitoring PromQL Alert Policies (idempotent by displayName via Monitoring v3 API)
 log_info "Provisioning Cloud Monitoring PromQL alert policies..."
