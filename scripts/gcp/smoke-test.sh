@@ -185,11 +185,13 @@ wiki_results = json.loads(wiki_body).get("results", [])
 assert len(wiki_results) > 0, "Expected non-empty Wikimedia search results"
 print(f"[PASS] GET /api/wiki/search -> 200 ({len(wiki_results)} results)")
 
-# 6. Live WebSocket handshake & room join
+# 6. Live WebSocket handshake & room join (Solo mode transitions directly to PAGE_PICK)
 ws_msg = ws_smoke_join(room_code)
 assert ws_msg.get("type") == "room_state", f"Expected room_state message, got {ws_msg}"
-assert ws_msg.get("room", {}).get("phase") == "LOBBY", f"Expected LOBBY phase, got {ws_msg}"
-print(f"[PASS] WSS /ws/{room_code} -> handshake & join room_state verified")
+assert ws_msg.get("room_code") == room_code, f"Unexpected room_code in room_state: {ws_msg}"
+assert ws_msg.get("phase") == "PAGE_PICK", f"Expected PAGE_PICK phase for solo room, got {ws_msg}"
+assert ws_msg.get("self", {}).get("nickname") == "SmokeBot", f"Unexpected self payload: {ws_msg}"
+print(f"[PASS] WSS /ws/{room_code} -> handshake & join room_state (phase=PAGE_PICK) verified")
 
 print(f"\nAll smoke checks PASSED for {base_url}")
 PYEOF
