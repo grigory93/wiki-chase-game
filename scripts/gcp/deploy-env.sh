@@ -68,8 +68,8 @@ gcloud run deploy "${SERVICE_NAME}" \
   --timeout=3600 \
   --cpu=1 \
   --memory=512Mi \
-  --startup-probe="httpGet.path=/healthz,httpGet.port=8080,initialDelaySeconds=2,periodSeconds=5,timeoutSeconds=3,failureThreshold=5" \
-  --liveness-probe="httpGet.path=/healthz,httpGet.port=8080,initialDelaySeconds=10,periodSeconds=30,timeoutSeconds=5,failureThreshold=3" \
+  --startup-probe="httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=2,periodSeconds=5,timeoutSeconds=3,failureThreshold=5" \
+  --liveness-probe="httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=10,periodSeconds=30,timeoutSeconds=5,failureThreshold=3" \
   --set-env-vars="^|^WIKI_CHASE_WIKI_USER_AGENT=${WIKI_CHASE_WIKI_USER_AGENT}" \
   --update-labels="app=wiki-chase-game,env=${TARGET_ENV},managed-by=gcp-cicd" \
   "${BINAUTHZ_FLAG}" \
@@ -94,7 +94,7 @@ log_info "Deployed ${SERVICE_NAME}: url=${SERVICE_URL} revision=${LATEST_REVISIO
 
 # Ensure Cloud Monitoring HTTPS uptime check exists for production
 if [[ "${TARGET_ENV}" == "prod" && "${SETUP_UPTIME}" == "true" ]]; then
-  UPTIME_DISPLAY_NAME="${SERVICE_NAME}-healthz-uptime"
+  UPTIME_DISPLAY_NAME="${SERVICE_NAME}-health-uptime"
   SERVICE_HOST="${SERVICE_URL#https://}"
   SERVICE_HOST="${SERVICE_HOST%%/*}"
   EXISTING_UPTIME="$(
@@ -108,13 +108,13 @@ if [[ "${TARGET_ENV}" == "prod" && "${SETUP_UPTIME}" == "true" ]]; then
   if [[ -n "${EXISTING_UPTIME}" ]]; then
     log_info "Cloud Monitoring uptime check already exists: ${UPTIME_DISPLAY_NAME}"
   else
-    log_info "Creating Cloud Monitoring HTTPS uptime check for https://${SERVICE_HOST}/healthz..."
+    log_info "Creating Cloud Monitoring HTTPS uptime check for https://${SERVICE_HOST}/health..."
     gcloud monitoring uptime create "${UPTIME_DISPLAY_NAME}" \
       --project="${GCP_PROJECT_ID}" \
       --resource-type=uptime-url \
       --resource-labels="host=${SERVICE_HOST},project_id=${GCP_PROJECT_ID}" \
       --protocol=https \
-      --path=/healthz \
+      --path=/health \
       --port=443 \
       --request-method=get \
       --validate-ssl=true \

@@ -375,8 +375,10 @@ def create_app(
         logger.exception("Unhandled HTTP exception", exc_info=exc)
         return _error_json(500, "INTERNAL_ERROR", "An unexpected error occurred.")
 
+    @app.get("/health")
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
+        # /health is safe through Google Cloud Run GFE (which reserves /healthz externally).
         return {"status": "ok"}
 
     @app.get("/favicon.ico", include_in_schema=False)

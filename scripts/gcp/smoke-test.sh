@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end post-deployment smoke test for Wiki Chase on Cloud Run.
 # Verifies:
-#   1. GET /healthz returns 200 {"status":"ok"}
+#   1. GET /health returns 200 {"status":"ok"} (Cloud Run GFE reserves /healthz externally)
 #   2. GET / returns 200 HTML with required security headers (CSP, HSTS, X-Frame-Options, nosniff)
 #   3. Versioned static asset returns 200 with immutable Cache-Control
 #   4. POST /api/rooms creates a Solo room (HTTP 201)
@@ -135,11 +135,11 @@ def ws_smoke_join(room_code: str) -> dict:
         sock.close()
 
 
-# 1. /healthz
-status, _, body = http_request("/healthz")
-assert status == 200, f"/healthz expected 200, got {status}"
-assert json.loads(body) == {"status": "ok"}, f"Unexpected /healthz body: {body}"
-print("[PASS] GET /healthz -> 200 ok")
+# 1. /health (Cloud Run GFE reserves /healthz on external requests)
+status, _, body = http_request("/health")
+assert status == 200, f"/health expected 200, got {status}"
+assert json.loads(body) == {"status": "ok"}, f"Unexpected /health body: {body}"
+print("[PASS] GET /health -> 200 ok")
 
 # 2. Landing page & security headers
 status, headers, html = http_request("/")

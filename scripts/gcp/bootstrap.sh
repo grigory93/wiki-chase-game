@@ -27,6 +27,7 @@ REQUIRED_APIS=(
   "logging.googleapis.com"
   "monitoring.googleapis.com"
   "containeranalysis.googleapis.com"
+  "containerscanning.googleapis.com"
   "binaryauthorization.googleapis.com"
   "storage.googleapis.com"
 )

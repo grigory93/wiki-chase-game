@@ -9,6 +9,7 @@ locals {
     "logging.googleapis.com",
     "monitoring.googleapis.com",
     "containeranalysis.googleapis.com",
+    "containerscanning.googleapis.com",
     "binaryauthorization.googleapis.com",
     "storage.googleapis.com",
   ])
@@ -260,7 +261,7 @@ resource "google_cloud_run_v2_service" "staging" {
         period_seconds        = 5
         failure_threshold     = 5
         http_get {
-          path = "/healthz"
+          path = "/health"
           port = 8080
         }
       }
@@ -271,7 +272,7 @@ resource "google_cloud_run_v2_service" "staging" {
         period_seconds        = 30
         failure_threshold     = 3
         http_get {
-          path = "/healthz"
+          path = "/health"
           port = 8080
         }
       }
@@ -334,7 +335,7 @@ resource "google_cloud_run_v2_service" "prod" {
         period_seconds        = 5
         failure_threshold     = 5
         http_get {
-          path = "/healthz"
+          path = "/health"
           port = 8080
         }
       }
@@ -345,7 +346,7 @@ resource "google_cloud_run_v2_service" "prod" {
         period_seconds        = 30
         failure_threshold     = 3
         http_get {
-          path = "/healthz"
+          path = "/health"
           port = 8080
         }
       }

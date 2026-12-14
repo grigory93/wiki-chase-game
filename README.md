@@ -48,7 +48,7 @@ Wiki Chase ships to **Google Cloud Run** via a verified supply-chain pipeline:
 - **Cloud Build (`cloudbuild.yaml`)**: Secret scan, `ruff`, `pytest`, `pip-audit`, multi-stage container build, Artifact Registry push with SLSA provenance (`requestedVerifyOption: VERIFIED`), and SPDX 2.3 SBOM export.
 - **Staged Immutable Promotion**: Deploys the immutable `@sha256` digest to **Staging** (`wiki-chase-game-staging`) for automated HTTP + WebSocket smoke testing, then promotes the exact verified digest to **Production** (`wiki-chase-game`) with **Binary Authorization** (`ENFORCED_BLOCK_AND_AUDIT_LOG`).
 - **Keyless GitHub Actions CD (`.github/workflows/cd.yml`)**: Authenticates via OIDC Workload Identity Federation (zero JSON keys) and dedicated least-privilege service accounts.
-- **Single-Instance WebSocket Runtime**: Because active room state lives in memory, both environments deploy with `--max-instances=1`, `--min-instances=0`, `--concurrency=100`, `--timeout=3600`, and `/healthz` probes.
+- **Single-Instance WebSocket Runtime**: Because active room state lives in memory, both environments deploy with `--max-instances=1`, `--min-instances=0`, `--concurrency=100`, `--timeout=3600`, and `/health` probes.
 
 ```bash
 # 1. One-time idempotent GCP bootstrap (APIs, Artifact Registry, SAs, IAM, WIF, Cloud Monitoring alerts)

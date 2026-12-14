@@ -1,14 +1,14 @@
 # Production-grade Cloud Run PromQL Alerting & Uptime Monitoring Suite
 # Follows Google SRE & cloud-run-alert-configuration standards.
 
-resource "google_monitoring_uptime_check_config" "prod_healthz" {
+resource "google_monitoring_uptime_check_config" "prod_health" {
   project      = var.scoping_project_id
-  display_name = "wiki-chase-game-healthz-uptime"
+  display_name = "wiki-chase-game-health-uptime"
   timeout      = "10s"
   period       = "900s"
 
   http_check {
-    path           = "/healthz"
+    path           = "/health"
     port           = 443
     use_ssl        = true
     validate_ssl   = true

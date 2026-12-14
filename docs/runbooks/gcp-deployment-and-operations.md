@@ -33,8 +33,8 @@ This runbook governs releasing, monitoring, troubleshooting, rolling back, and t
 ### Infrastructure & Observability
 - [ ] `WIKI_CHASE_WIKI_USER_AGENT` set to real contact URL (`WikiChase/0.1 (https://github.com/grigory93/wiki-chase-game)`) — no `example.com` placeholder
 - [ ] Single-instance WebSocket configuration verified (`--max-instances=1`, `--min-instances=0`, `--timeout=3600`, `--concurrency=100`, `--workers 1`)
-- [ ] Startup & liveness probes configured on `GET /healthz`
-- [ ] Cloud Monitoring HTTPS uptime check (`wiki-chase-game-healthz-uptime`) active
+- [ ] Startup & liveness probes configured on `GET /health` (Cloud Run GFE reserves `/healthz` on external requests)
+- [ ] Cloud Monitoring HTTPS uptime check (`wiki-chase-game-health-uptime`) active
 - [ ] Cloud Monitoring PromQL alert policies active (5xx SLO fast burn, P95 latency, OOM memory >= 90%, CPU > 85%, 4xx surge)
 - [ ] Rollback procedure tested / ready (`scripts/gcp/rollback.sh`)
 

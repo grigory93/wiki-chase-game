@@ -26,8 +26,9 @@ gcloud container binauthz policy export \
   --project="${GCP_PROJECT_ID}" \
   --quiet > "${BACKUP_PATH}"
 
-RENDERED_POLICY="$(mktemp)"
-trap 'rm -f "${RENDERED_POLICY}"' EXIT
+RENDERED_DIR="$(mktemp -d)"
+trap 'rm -rf "${RENDERED_DIR}"' EXIT
+RENDERED_POLICY="${RENDERED_DIR}/policy.yaml"
 sed "s|wiki-2-teams-game|${GCP_PROJECT_ID}|g" \
   "${REPO_ROOT}/infra/gcp/binauthz-policy.yaml" > "${RENDERED_POLICY}"
 
