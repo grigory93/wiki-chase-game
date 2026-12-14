@@ -112,6 +112,22 @@ def test_html_templates_dom_contract_aria_and_js_element_id_parity() -> None:
     missing_ids = referenced_ids - all_template_ids
     assert missing_ids == set(), f"JS references missing template IDs: {sorted(missing_ids)}"
 
+    # Regression guard: flex-column .link-nav-body must scroll and .link-section must never shrink
+    css_text = (
+        Path(__file__).resolve().parent.parent
+        / "src"
+        / "wiki_chase"
+        / "static"
+        / "css"
+        / "styles.css"
+    ).read_text(encoding="utf-8")
+    body_block = re.search(r"\.link-nav-body\s*\{([^}]*)\}", css_text)
+    section_block = re.search(r"\.link-section\s*\{([^}]*)\}", css_text)
+    assert body_block is not None and section_block is not None
+    assert "min-height: 0" in body_block.group(1)
+    assert "overflow-y: auto" in body_block.group(1)
+    assert "flex: 0 0 auto" in section_block.group(1) or "flex-shrink: 0" in section_block.group(1)
+
 
 def test_two_team_websocket_race_obfuscation_and_reveal() -> None:
     custom_wiki = FakeWikiClient(
