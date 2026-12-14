@@ -11,6 +11,7 @@ locals {
     "containeranalysis.googleapis.com",
     "containerscanning.googleapis.com",
     "binaryauthorization.googleapis.com",
+    "secretmanager.googleapis.com",
     "storage.googleapis.com",
   ])
 
@@ -194,6 +195,37 @@ resource "google_service_account_iam_member" "github_wif_deployer" {
   member             = "principalSet://iam.googleapis.com/projects/${data.google_project.main.number}/locations/global/workloadIdentityPools/${google_iam_workload_identity_pool.github.workload_identity_pool_id}/attribute.repository/${var.github_repository}"
 }
 
+# 5b. Secret Manager Access Passcode (secret-scoped least-privilege IAM)
+resource "google_secret_manager_secret" "access_code" {
+  project   = var.project_id
+  secret_id = "wiki-chase-access-code"
+
+  labels = {
+    app        = "wiki-chase-game"
+    managed-by = "terraform"
+  }
+
+  replication {
+    auto {}
+  }
+
+  depends_on = [google_project_service.main["secretmanager.googleapis.com"]]
+}
+
+resource "google_secret_manager_secret_iam_member" "runtime_access_code" {
+  project   = var.project_id
+  secret_id = google_secret_manager_secret.access_code.secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.runtime.email}"
+}
+
+resource "google_secret_manager_secret_iam_member" "deployer_access_code" {
+  project   = var.project_id
+  secret_id = google_secret_manager_secret.access_code.secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.deployer.email}"
+}
+
 # 6. Binary Authorization Production Policy (requires prior verified Cloud Build attestor)
 resource "google_binary_authorization_policy" "main" {
   count                         = var.enable_binary_authorization_policy ? 1 : 0
@@ -255,6 +287,16 @@ resource "google_cloud_run_v2_service" "staging" {
         value = var.wiki_user_agent
       }
 
+      env {
+        name  = "WIKI_CHASE_ACCESS_CODE_FILE"
+        value = "/run/secrets/access-code/code"
+      }
+
+      volume_mounts {
+        name       = "access-code"
+        mount_path = "/run/secrets/access-code"
+      }
+
       startup_probe {
         initial_delay_seconds = 2
         timeout_seconds       = 3
@@ -274,6 +316,17 @@ resource "google_cloud_run_v2_service" "staging" {
         http_get {
           path = "/health"
           port = 8080
+        }
+      }
+    }
+
+    volumes {
+      name = "access-code"
+      secret {
+        secret = google_secret_manager_secret.access_code.secret_id
+        items {
+          version = "latest"
+          path    = "code"
         }
       }
     }
@@ -329,6 +382,16 @@ resource "google_cloud_run_v2_service" "prod" {
         value = var.wiki_user_agent
       }
 
+      env {
+        name  = "WIKI_CHASE_ACCESS_CODE_FILE"
+        value = "/run/secrets/access-code/code"
+      }
+
+      volume_mounts {
+        name       = "access-code"
+        mount_path = "/run/secrets/access-code"
+      }
+
       startup_probe {
         initial_delay_seconds = 2
         timeout_seconds       = 3
@@ -348,6 +411,17 @@ resource "google_cloud_run_v2_service" "prod" {
         http_get {
           path = "/health"
           port = 8080
+        }
+      }
+    }
+
+    volumes {
+      name = "access-code"
+      secret {
+        secret = google_secret_manager_secret.access_code.secret_id
+        items {
+          version = "latest"
+          path    = "code"
         }
       }
     }

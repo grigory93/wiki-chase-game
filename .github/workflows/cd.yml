@@ -79,8 +79,11 @@ jobs:
           SERVICE_URL="$(./scripts/gcp/deploy-env.sh --env staging --image "${{ needs.build-and-attest.outputs.image_digest }}")"
           echo "service_url=${SERVICE_URL}" >> "${GITHUB_OUTPUT}"
 
-      - name: Run Staging smoke test (HTTP + headers + REST API + WebSocket)
-        run: ./scripts/gcp/smoke-test.sh "${{ steps.deploy.outputs.service_url }}"
+      - name: Run Staging smoke test (Access gate + HTTP + REST API + WebSocket)
+        run: |
+          ACCESS_CODE="$(gcloud secrets versions access latest --secret=wiki-chase-access-code --project="${GCP_PROJECT_ID}" --quiet)"
+          echo "::add-mask::${ACCESS_CODE}"
+          WIKI_CHASE_ACCESS_CODE="${ACCESS_CODE}" ./scripts/gcp/smoke-test.sh "${{ steps.deploy.outputs.service_url }}"
 
   deploy-prod:
     name: Deploy Production (BinAuthz) & Smoke Test
@@ -107,5 +110,8 @@ jobs:
           SERVICE_URL="$(./scripts/gcp/deploy-env.sh --env prod --image "${{ needs.build-and-attest.outputs.image_digest }}" --skip-uptime)"
           echo "service_url=${SERVICE_URL}" >> "${GITHUB_OUTPUT}"
 
-      - name: Run Production smoke test (HTTP + headers + REST API + WebSocket)
-        run: ./scripts/gcp/smoke-test.sh "${{ steps.deploy.outputs.service_url }}"
+      - name: Run Production smoke test (Access gate + HTTP + REST API + WebSocket)
+        run: |
+          ACCESS_CODE="$(gcloud secrets versions access latest --secret=wiki-chase-access-code --project="${GCP_PROJECT_ID}" --quiet)"
+          echo "::add-mask::${ACCESS_CODE}"
+          WIKI_CHASE_ACCESS_CODE="${ACCESS_CODE}" ./scripts/gcp/smoke-test.sh "${{ steps.deploy.outputs.service_url }}"

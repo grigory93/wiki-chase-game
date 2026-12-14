@@ -40,6 +40,27 @@ This runbook governs releasing, monitoring, troubleshooting, rolling back, and t
 
 ---
 
+## 2b. Access Passcode Management (GCP Secret Manager)
+
+Both Staging and Production are protected by the isolated passcode access gate (`src/wiki_chase/access_gate.py`) backed by GCP Secret Manager secret `wiki-chase-access-code` mounted at `/run/secrets/access-code/code`:
+- **Host access:** Required on `/`, `POST /api/rooms`, and arbitrary `/api/wiki/*` calls.
+- **Invited players:** Opening a live `/room/<CODE>` invite link enters frictionlessly without a passcode prompt and grants a room-scoped session for `/api/wiki/*` while that room stays active.
+- **View or rotate via CLI:**
+  ```bash
+  # Show current passcode and ready-to-share Staging/Prod /?code=... unlock links
+  GCP_PROJECT_ID=wiki-2-teams-game ./scripts/gcp/access-code.sh show
+
+  # Set a custom memorable passphrase (>= 8 chars)
+  GCP_PROJECT_ID=wiki-2-teams-game ./scripts/gcp/access-code.sh set "my-new-passphrase"
+
+  # Emergency rotation (generates new random passcode; immediately invalidates all prior host cookies)
+  GCP_PROJECT_ID=wiki-2-teams-game ./scripts/gcp/access-code.sh rotate
+  ```
+- **View or rotate via GCP Console:** **Security → Secret Manager → `wiki-chase-access-code` → View secret value / New Version**.
+- **Magic-link trade-off:** `/?code=...` redirects `303 /` with `Cache-Control: no-store` to strip the query parameter from browser history; however, Cloud Run GFE request logs record URL query strings. Rotate immediately via `./scripts/gcp/access-code.sh rotate` if a link leaks.
+
+---
+
 ## 3. Release Workflow (Automated & Manual)
 
 ### Automated (GitHub Actions Keyless WIF)

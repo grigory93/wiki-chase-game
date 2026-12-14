@@ -65,6 +65,10 @@ GCP_PROJECT_ID=wiki-2-teams-game GCP_REGION=us-central1 ./deploy.sh --env prod
 
 # Instant zero-downtime rollback (auto-selects previous ready revision or accepts an explicit revision)
 GCP_PROJECT_ID=wiki-2-teams-game GCP_REGION=us-central1 ./deploy.sh --rollback
+
+# View or rotate the invite-only access passcode stored in GCP Secret Manager
+GCP_PROJECT_ID=wiki-2-teams-game ./scripts/gcp/access-code.sh show
+GCP_PROJECT_ID=wiki-2-teams-game ./scripts/gcp/access-code.sh rotate
 ```
 
 See [docs/runbooks/gcp-deployment-and-operations.md](docs/runbooks/gcp-deployment-and-operations.md) for the full Shipping & Launch checklist, SLO thresholds, monitoring queries, and troubleshooting guide, and [infra/terraform/README.md](infra/terraform/README.md) for Terraform IaC.
