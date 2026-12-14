@@ -1,0 +1,55 @@
+# Wiki Chase — Terraform IaC (GCP)
+
+Production-grade Terraform configuration mirroring the GCP infrastructure bootstrapped by `scripts/gcp/bootstrap.sh` and extending observability with the full Cloud Run PromQL SRE alerting suite (`cloud-run-alert-configuration`).
+
+## Prerequisites
+
+1. Install Terraform `>= 1.6.0` and `tflint`.
+2. Authenticate ADC: `gcloud auth application-default login`.
+3. Create a versioned GCS remote state bucket (never commit local `.tfstate` files):
+   ```bash
+   gcloud storage buckets create gs://tf-state-wiki-2-teams-game \
+     --project=wiki-2-teams-game \
+     --location=us-central1 \
+     --uniform-bucket-level-access \
+     --public-access-prevention \
+     --quiet
+   gcloud storage buckets update gs://tf-state-wiki-2-teams-game \
+     --versioning \
+     --project=wiki-2-teams-game \
+     --quiet
+   ```
+
+## Execution Protocol
+
+```bash
+cd infra/terraform
+
+# 1. Initialize remote GCS backend and lock provider versions
+terraform init -backend-config="bucket=tf-state-wiki-2-teams-game"
+
+# 2. Validate HCL syntax and Google provider rules
+terraform validate
+tflint --recursive
+
+# 3. Generate a speculative plan (review all actions before applying)
+terraform plan \
+  -var="image_digest_uri=us-central1-docker.pkg.dev/wiki-2-teams-game/wiki-chase/wiki-chase-game@sha256:<DIGEST>" \
+  -out=tfplan
+
+# 4. Apply only after explicit human review of tfplan
+terraform apply tfplan
+```
+
+## Customizable Alerting Defaults
+
+All thresholds in `monitoring.tf` are exposed via `variables.tf` (`availability_slo_target = 0.999`, `latency_p95_threshold_ms = 500`, `latency_p99_threshold_ms = 1000`, `saturation_warning_ratio = 0.80`, `saturation_critical_ratio = 0.95`, `memory_saturation_ratio = 0.90`, `cpu_saturation_ratio = 0.85`, `client_error_4xx_ratio = 0.10`, `notification_channels = []`) and can be overridden via `-var` or a `.tfvars` file.
+
+## Teardown
+
+Always inspect a speculative destroy plan before destroying resources:
+
+```bash
+terraform plan -destroy -var="image_digest_uri=..." -out=tfdestroy
+terraform apply tfdestroy
+```
