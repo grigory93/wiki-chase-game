@@ -47,6 +47,7 @@ export class RaceViewController {
 
     this._locatedEl = null;
     this._locateTimer = null;
+    this._locateCleanup = null;
 
     this._oppPulseTimer = null;
     this._oppPulseUntil = 0;
@@ -346,6 +347,10 @@ export class RaceViewController {
   _clearLocatedHighlight() {
     window.clearTimeout(this._locateTimer);
     this._locateTimer = null;
+    if (this._locateCleanup) {
+      this._locateCleanup();
+      this._locateCleanup = null;
+    }
     if (this._locatedEl) {
       this._locatedEl.classList.remove("is-located");
       this._locatedEl = null;
@@ -391,13 +396,39 @@ export class RaceViewController {
       target.focus({ preventScroll: true });
     }
 
-    this._locateTimer = window.setTimeout(() => {
-      if (this._locatedEl === target) {
-        target.classList.remove("is-located");
-        this._locatedEl = null;
+    // Restart the pulse once scrolling settles so it is visible on arrival in every engine
+    // (Firefox's smooth scroll can outlast a highlight started at click time).
+    const scroller = this.ownScrollEl;
+    let settled = false;
+    let fallbackTimer = null;
+    const cleanup = () => {
+      scroller.removeEventListener("scrollend", onSettled);
+      window.clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    };
+    const onSettled = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (this._locateCleanup === cleanup) {
+        this._locateCleanup = null;
       }
-      this._locateTimer = null;
-    }, 2200);
+      if (this._locatedEl !== target) return;
+      target.classList.remove("is-located");
+      void target.getBoundingClientRect(); // force reflow so the animation replays
+      target.classList.add("is-located");
+      window.clearTimeout(this._locateTimer);
+      this._locateTimer = window.setTimeout(() => {
+        if (this._locatedEl === target) {
+          target.classList.remove("is-located");
+          this._locatedEl = null;
+        }
+        this._locateTimer = null;
+      }, 2800);
+    };
+    this._locateCleanup = cleanup;
+    scroller.addEventListener("scrollend", onSettled);
+    fallbackTimer = window.setTimeout(onSettled, 900);
   }
 
   jumpToSection(sectionId) {

@@ -119,6 +119,9 @@ function syncDefaultMinimapForViewport() {
   panel.hidden = isCompactMobile;
   toggleBtn.setAttribute("aria-expanded", String(!isCompactMobile));
   if (!isCompactMobile) {
+    if (wasHidden && roomState && isRacePhase(roomState.phase)) {
+      renderLiveTraces(roomState);
+    }
     clampAndScrollTrace(document.getElementById("minimap-own"), { scrollToActive: wasHidden });
     clampAndScrollTrace(document.getElementById("minimap-opp"), { scrollToActive: wasHidden });
   }
@@ -398,6 +401,10 @@ function renderLobby(state) {
   const connectedCount = state.players.filter((p) => p.connected).length;
   hostControls.hidden = !state.self.is_host;
   waitingHost.hidden = state.self.is_host;
+  waitingHost.textContent = isAssign
+    ? "Waiting for the host to name and confirm teams…"
+    : "Waiting for the host to start team assignment…";
+  document.getElementById("team-name-hint").hidden = !(isAssign && state.self.is_host);
 
   btnAssign.hidden = isAssign;
   btnAssign.disabled = connectedCount < 2;
@@ -479,11 +486,19 @@ function updateCountdownDisplay() {
 function renderTraceTeamStats(prefix, teamId, team) {
   const badge = document.getElementById(`minimap-${prefix}-badge`);
   badge.textContent = team.name;
+  badge.title = team.name;
   badge.className = `team-badge ${teamId === "A" ? "team-a-bg" : "team-b-bg"}`;
   const hopWord = team.active_hops === 1 ? "hop" : "hops";
   document.getElementById(`hops-${prefix}`).textContent = `${team.active_hops} ${hopWord}`;
   document.getElementById(`stats-${prefix}`).textContent =
     `${team.total_moves} moves · ${team.rollback_count} back`;
+  const finishEl = document.getElementById(`finish-${prefix}`);
+  if (team.finished_at_ms != null) {
+    finishEl.textContent = `✓ ${formatMs(team.finished_at_ms)}`;
+    finishEl.hidden = false;
+  } else {
+    finishEl.hidden = true;
+  }
 }
 
 function renderRaceHud(state) {
@@ -516,8 +531,7 @@ function renderRaceHud(state) {
     state.phase === "RACING" ||
     (state.phase === "FINISHED_CONTINUE" && state.winner_team_id !== ownTeamId);
 
-  raceView.setPermissions({ isDriver: state.self.is_driver, canNavigate });
-  raceView.syncTeamContext({
+  raceView.setPermissions({ isDriver: state.self.is_driver, canNavigate });  raceView.syncTeamContext({
     ownTeamId,
     oppTeamId,
     oppFinished: Boolean(oppTeam && oppTeam.finished_at_ms != null),
@@ -557,9 +571,11 @@ function renderRaceHud(state) {
     const winnerTeam = state.teams[state.winner_team_id];
     const isRunnerUpDriver = state.self.is_driver && ownTeamId !== state.winner_team_id;
     winnerBanner.hidden = false;
+    const winHopWord = winnerTeam.active_hops === 1 ? "hop" : "hops";
+    const winMoveWord = winnerTeam.total_moves === 1 ? "move" : "moves";
     winnerText.textContent =
       state.phase === "WINNER_DECLARED"
-        ? `${winnerTeam.name} reached "${state.target_title}" in ${formatMs(winnerTeam.finished_at_ms)} (${winnerTeam.active_hops} hops, ${winnerTeam.total_moves} moves)!`
+        ? `${winnerTeam.name} reached "${state.target_title}" in ${formatMs(winnerTeam.finished_at_ms)} (${winnerTeam.active_hops} ${winHopWord}, ${winnerTeam.total_moves} ${winMoveWord})!`
         : `${winnerTeam.name} won! Runner-up is continuing to finish (winner's path stays hidden until Reveal).`;
     runnerUpActions.hidden = !(state.phase === "WINNER_DECLARED" && isRunnerUpDriver);
     continuingActions.hidden = !(state.phase === "FINISHED_CONTINUE" && isRunnerUpDriver);
@@ -567,9 +583,25 @@ function renderRaceHud(state) {
     winnerBanner.hidden = true;
   }
 
-  // Live Interactive Dual-Trace Strip (always includes isolated Target node on far right)
-  const canRollback = Boolean(state.self.is_driver && canNavigate);
+  // Live Interactive Dual-Trace Strip (unreached Target pinned to the far right)
   document.getElementById("minimap-own-label").textContent = isSolo ? "Trace" : "Your Team";
+  renderLiveTraces(state);
+  updateTimers();
+}
+
+function renderLiveTraces(state) {
+  if (!state) return;
+  const isSolo = state.mode === "solo";
+  const ownTeamId = state.self.team_id || "A";
+  const oppTeamId = ownTeamId === "A" ? "B" : "A";
+  const ownTeam = state.teams[ownTeamId];
+  const oppTeam = !isSolo ? state.teams[oppTeamId] : null;
+  if (!ownTeam) return;
+  const canNavigate =
+    state.phase === "RACING" ||
+    (state.phase === "FINISHED_CONTINUE" && state.winner_team_id !== ownTeamId);
+  const canRollback = Boolean(state.self.is_driver && canNavigate);
+
   renderTraceSvg(document.getElementById("minimap-own"), ownTeam.nodes, {
     showLabels: true,
     compact: true,
@@ -579,17 +611,32 @@ function renderRaceHud(state) {
   });
 
   if (!isSolo && oppTeam) {
-    document.getElementById("minimap-opp-label").textContent = "Titles Hidden";
+    // Once your team finishes, the server discloses the opponent's full path
+    const oppRevealed = ownTeam.finished_at_ms != null;
+    document.getElementById("minimap-opp-label").textContent = oppRevealed ? "Revealed" : "";
     renderTraceSvg(document.getElementById("minimap-opp"), oppTeam.nodes, {
-      showLabels: false,
+      showLabels: oppRevealed,
       compact: true,
       teamColor: oppTeamId === "A" ? "#1d4ed8" : "#c2410c",
       targetTitle: state.target_title,
     });
   }
-
-  updateTimers();
 }
+
+function isRacePhase(phase) {
+  return phase === "RACING" || phase === "WINNER_DECLARED" || phase === "FINISHED_CONTINUE";
+}
+
+let traceResizeRaf = 0;
+window.addEventListener("resize", () => {
+  if (traceResizeRaf) return;
+  traceResizeRaf = window.requestAnimationFrame(() => {
+    traceResizeRaf = 0;
+    if (roomState && isRacePhase(roomState.phase)) {
+      renderLiveTraces(roomState);
+    }
+  });
+});
 
 function updateTimers() {
   if (!roomState) return;
@@ -597,11 +644,7 @@ function updateTimers() {
     updateCountdownDisplay();
     return;
   }
-  if (
-    roomState.phase !== "RACING" &&
-    roomState.phase !== "WINNER_DECLARED" &&
-    roomState.phase !== "FINISHED_CONTINUE"
-  ) {
+  if (!isRacePhase(roomState.phase)) {
     return;
   }
 
@@ -609,21 +652,18 @@ function updateTimers() {
     ? Math.max(0, Date.now() - roomState.race_started_epoch_ms - serverOffsetMs)
     : roomState.elapsed_ms || 0;
 
-  const ownTeamId = roomState.self?.team_id || "A";
-  const oppTeamId = ownTeamId === "A" ? "B" : "A";
-  for (const [prefix, tid] of [
-    ["own", ownTeamId],
-    ["opp", oppTeamId],
-  ]) {
-    const team = roomState.teams?.[tid];
-    const el = document.getElementById(`timer-${prefix}`);
-    if (!team || !el) continue;
-    const displayMs = team.finished_at_ms != null ? team.finished_at_ms : liveElapsedMs;
-    el.textContent = formatMs(displayMs);
+  // Single race clock: freezes at the winning time once the game is decided
+  const winner = roomState.winner_team_id ? roomState.teams?.[roomState.winner_team_id] : null;
+  const clockMs = winner && winner.finished_at_ms != null ? winner.finished_at_ms : liveElapsedMs;
+  const clockEl = document.getElementById("race-clock");
+  const clockText = formatMs(clockMs);
+  if (clockEl.textContent !== clockText) {
+    clockEl.textContent = clockText;
   }
+  clockEl.classList.toggle("is-stopped", Boolean(winner));
 
   const capEl = document.getElementById("hud-time-cap");
-  if (roomState.time_limit_seconds) {
+  if (roomState.time_limit_seconds && !winner) {
     const remMs = Math.max(0, roomState.time_limit_seconds * 1000 - liveElapsedMs);
     capEl.textContent = `Left ${formatMs(remMs)}`;
     capEl.hidden = false;
@@ -848,7 +888,11 @@ document.getElementById("btn-reshuffle-teams").addEventListener("click", () => {
   sendMessage({ type: "host_reshuffle_teams" });
 });
 
+let teamNameDebounce = null;
+
 function sendTeamNames() {
+  window.clearTimeout(teamNameDebounce);
+  teamNameDebounce = null;
   const teamAName = document.getElementById("team-a-name-input").value;
   const teamBName = document.getElementById("team-b-name-input").value;
   sendMessage({
@@ -858,10 +902,26 @@ function sendTeamNames() {
   });
 }
 
-document.getElementById("team-a-name-input").addEventListener("change", sendTeamNames);
-document.getElementById("team-b-name-input").addEventListener("change", sendTeamNames);
+for (const inputId of ["team-a-name-input", "team-b-name-input"]) {
+  const inputEl = document.getElementById(inputId);
+  // Live-sync names to all players as the host types (debounced), and on blur / Enter
+  inputEl.addEventListener("input", () => {
+    window.clearTimeout(teamNameDebounce);
+    teamNameDebounce = window.setTimeout(sendTeamNames, 400);
+  });
+  inputEl.addEventListener("change", sendTeamNames);
+  inputEl.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      sendTeamNames();
+      inputEl.blur();
+    }
+  });
+}
 
 document.getElementById("btn-confirm-teams").addEventListener("click", () => {
+  window.clearTimeout(teamNameDebounce);
+  teamNameDebounce = null;
   const teamAName = document.getElementById("team-a-name-input").value;
   const teamBName = document.getElementById("team-b-name-input").value;
   sendMessage({
@@ -917,6 +977,9 @@ document.getElementById("btn-toggle-minimap").addEventListener("click", (e) => {
   panel.hidden = isNowHidden;
   e.currentTarget.setAttribute("aria-expanded", String(!isNowHidden));
   if (!isNowHidden) {
+    if (roomState && isRacePhase(roomState.phase)) {
+      renderLiveTraces(roomState);
+    }
     clampAndScrollTrace(document.getElementById("minimap-own"), { scrollToActive: true });
     clampAndScrollTrace(document.getElementById("minimap-opp"), { scrollToActive: true });
   }

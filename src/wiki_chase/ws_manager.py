@@ -10,7 +10,7 @@ from typing import Any
 
 from fastapi import WebSocket
 
-from wiki_chase.models import ArticleData, DramaAlert, Player, RoomPhase, TeamId
+from wiki_chase.models import ArticleData, DramaAlert, NodeStatus, Player, RoomPhase, TeamId
 from wiki_chase.room_manager import Room, RoomError, RoomManager
 from wiki_chase.wiki_sanitizer import build_source_url
 
@@ -41,7 +41,8 @@ def _serialize_nodes(
             "entered_at_ms": node.entered_at_ms,
             "left_at_ms": node.left_at_ms,
         }
-        if include_titles:
+        if include_titles or node.depth == 0 or node.status == NodeStatus.TARGET:
+            # Start and Target articles are public knowledge once the race begins
             entry["canonical_title"] = node.canonical_title
             entry["display_title"] = node.display_title
             entry["source_url"] = build_source_url(node.canonical_title)
@@ -74,9 +75,12 @@ def project_room_state(room: Room, viewer: Player, manager: RoomManager) -> dict
     ]
 
     teams_payload: dict[str, Any] = {}
+    viewer_team = room.teams.get(viewer.team_id) if viewer.team_id else None
+    viewer_finished = viewer_team is not None and viewer_team.finished_at_ms is not None
     for team_id, team in room.teams.items():
         is_own = viewer.team_id == team_id
-        include_titles = is_own or is_reveal
+        # A team that already reached the Target may see the opponent's full path
+        include_titles = is_own or is_reveal or viewer_finished
         teams_payload[team_id.value] = {
             "team_id": team_id.value,
             "name": team.name,

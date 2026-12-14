@@ -41,6 +41,26 @@ def test_security_headers_present_on_http_responses() -> None:
         assert "default-src 'self'" in fav.headers.get("content-security-policy", "")
 
 
+def test_versioned_assets_are_immutable_and_pages_revalidate() -> None:
+    import re
+
+    with _make_client() as client:
+        page = client.get("/room/ABC123")
+        assert page.headers.get("cache-control") == "no-cache"
+        match = re.search(r'src="(/assets/[0-9a-f]{12}/js/app\.js)"', page.text)
+        assert match is not None
+        app_js = client.get(match.group(1))
+        assert app_js.status_code == 200
+        assert "immutable" in app_js.headers.get("cache-control", "")
+        # Relative ES module imports resolve inside the same versioned path
+        base = match.group(1).rsplit("/", 1)[0]
+        for module in ("race.js", "trace.js", "link_nav.js", "session.js"):
+            assert client.get(f"{base}/{module}").status_code == 200
+        legacy = client.get("/static/js/app.js")
+        assert legacy.status_code == 200
+        assert legacy.headers.get("cache-control") == "no-cache"
+
+
 def test_non_ascii_client_token_rejected_without_locking_out_room() -> None:
     with _make_client() as client:
         code = client.post("/api/rooms", json={"mode": "two_team"}).json()["room_code"]

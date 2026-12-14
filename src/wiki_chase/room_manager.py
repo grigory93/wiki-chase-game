@@ -891,8 +891,6 @@ class RoomManager:
         room.countdown_ends_monotonic = None
 
         for team in room.teams.values():
-            if room.mode == GameMode.TWO_TEAM:
-                team.name = f"Team {team.team_id.value}"
             team.picked_title = None
             team.picked_display_title = None
             team.current_node_id = None

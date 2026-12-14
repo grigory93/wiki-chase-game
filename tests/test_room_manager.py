@@ -172,6 +172,21 @@ async def test_secret_pick_coin_flip_navigation_rollback_alerts_and_win_continue
     assert team_a.finished_at_ms is not None
     assert team_b.finished_at_ms is None
 
+    # Once a team finishes, it may see the opponent's full path; the runner-up still may not
+    from wiki_chase.ws_manager import project_room_state
+
+    winner_view = project_room_state(room, room.players[driver_a], mgr)
+    runner_view = project_room_state(room, room.players[driver_b], mgr)
+    assert any(n["canonical_title"] == "Tennis" for n in winner_view["teams"]["B"]["nodes"])
+    assert not any(
+        n["canonical_title"] == "Switzerland" and n["depth"] > 0 and n["status"] != "target"
+        for n in runner_view["teams"]["A"]["nodes"]
+    )
+    assert any(
+        n["canonical_title"] == "Banana" and n["status"] == "target"
+        for n in runner_view["teams"]["A"]["nodes"]
+    )
+
     # Runner-up chooses "Keep Playing" -> FINISHED_CONTINUE
     mgr.runner_up_action(room.room_code, driver_b, "continue")
     assert room.phase == RoomPhase.FINISHED_CONTINUE

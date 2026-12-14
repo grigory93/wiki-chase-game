@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -46,6 +47,15 @@ _CSP_HEADER = (
 )
 
 _RESYNC_ERROR_CODES = frozenset({"STALE_NODE", "NOT_DRIVER", "INVALID_LINK"})
+
+
+def _compute_asset_version(static_dir: Path) -> str:
+    """Content hash of all static assets so every change yields new, cache-busting URLs."""
+    digest = hashlib.sha256()
+    for path in sorted(p for p in static_dir.rglob("*") if p.is_file()):
+        digest.update(path.relative_to(static_dir).as_posix().encode("utf-8"))
+        digest.update(path.read_bytes())
+    return digest.hexdigest()[:12]
 
 
 class _SimpleRateLimiter:
@@ -318,6 +328,11 @@ def create_app(
         openapi_url=openapi_url,
     )
     templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
+    asset_version = _compute_asset_version(_STATIC_DIR)
+    asset_base = f"/assets/{asset_version}"
+    # Versioned mount: relative ES module imports resolve inside the same hashed path,
+    # so browsers can never mix a fresh page with stale cached JS/CSS.
+    app.mount(asset_base, StaticFiles(directory=str(_STATIC_DIR)), name="assets")
     app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
 
     @app.middleware("http")
@@ -328,6 +343,10 @@ def create_app(
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        if request.url.path.startswith("/assets/"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            response.headers["Cache-Control"] = "no-cache"
         if (
             request.url.scheme == "https"
             or request.headers.get("x-forwarded-proto", "").lower() == "https"
@@ -366,12 +385,14 @@ def create_app(
 
     @app.get("/", response_class=HTMLResponse)
     async def index_page(request: Request) -> HTMLResponse:
-        return templates.TemplateResponse(request, "index.html")
+        return templates.TemplateResponse(request, "index.html", {"asset_base": asset_base})
 
     @app.get("/room/{room_code}", response_class=HTMLResponse)
     async def room_page(request: Request, room_code: str) -> HTMLResponse:
         clean_code = re.sub(r"[^A-Z0-9]", "", room_code.upper())[:12]
-        return templates.TemplateResponse(request, "room.html", {"room_code": clean_code})
+        return templates.TemplateResponse(
+            request, "room.html", {"room_code": clean_code, "asset_base": asset_base}
+        )
 
     @app.post("/api/rooms", response_model=CreateRoomResponse, status_code=201)
     async def create_room_endpoint(

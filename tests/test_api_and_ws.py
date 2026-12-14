@@ -91,8 +91,19 @@ def test_html_templates_dom_contract_aria_and_js_element_id_parity() -> None:
     # Back button & team stats live inside trace boxes, not the top race HUD
     assert room_soup.select_one("#minimap-own-box #btn-back") is not None
     assert room_soup.select_one(".race-hud #btn-back") is None
-    assert room_soup.select_one("#minimap-own-box #timer-own") is not None
-    assert room_soup.select_one("#minimap-opp-box #timer-opp") is not None
+    # One race clock in the HUD; per-team trace cards only show a finish badge
+    assert room_soup.select_one(".race-hud #race-clock") is not None
+    assert room_soup.select_one("#timer-own") is None
+    assert room_soup.select_one("#minimap-own-box #finish-own") is not None
+    assert room_soup.select_one("#minimap-opp-box #finish-opp") is not None
+    resizer = room_soup.select_one("#link-nav-resizer")
+    assert resizer is not None and resizer.get("role") == "separator"
+    # Assets load from a content-hashed path so browsers never mix fresh HTML with stale JS
+    for soup in (landing_soup, room_soup):
+        scripts = [s.get("src", "") for s in soup.find_all("script")]
+        assert scripts and all(re.match(r"^/assets/[0-9a-f]{12}/js/", s) for s in scripts)
+        css = [link.get("href", "") for link in soup.find_all("link", rel="stylesheet")]
+        assert css and all(re.match(r"^/assets/[0-9a-f]{12}/css/", h) for h in css)
 
     # WAI-ARIA 1.2 combobox + listbox contract on all 3 picker inputs
     for input_id, list_id in (
@@ -293,9 +304,11 @@ def test_two_team_websocket_race_obfuscation_and_reveal() -> None:
                 ws2, lambda m: m["type"] == "drama_alert" and m["kind"] == "rollback"
             )
             p2_rb_state = next(m for m in reversed(p2_rb) if m["type"] == "room_state")
-            opp_dead_nodes = [
-                n for n in p2_rb_state["teams"][team1_id]["nodes"] if n["status"] == "dead_end"
-            ]
+            opp_nodes = p2_rb_state["teams"][team1_id]["nodes"]
+            # Start article is public knowledge; intermediate titles stay hidden
+            opp_start = next(n for n in opp_nodes if n["depth"] == 0)
+            assert opp_start["canonical_title"] == start_title
+            opp_dead_nodes = [n for n in opp_nodes if n["status"] == "dead_end"]
             assert len(opp_dead_nodes) == 1
             assert opp_dead_nodes[0]["canonical_title"] is None
             assert opp_dead_nodes[0]["display_title"] is None
@@ -325,6 +338,11 @@ def test_two_team_websocket_race_obfuscation_and_reveal() -> None:
             p2_win_state = p2_win_msgs[-1]
             # Winner's dead-end detour title MUST remain hidden during WINNER_DECLARED
             assert moved_title.lower() not in json.dumps(p2_win_state).lower()
+            # ...but the reached Target node is public knowledge for the runner-up
+            winner_target = next(
+                n for n in p2_win_state["teams"][team1_id]["nodes"] if n["status"] == "target"
+            )
+            assert winner_target["canonical_title"] == target_title
 
             # Invalid runner_up_action rejected cleanly
             ws2.send_json({"type": "runner_up_action", "action": "forfeit"})

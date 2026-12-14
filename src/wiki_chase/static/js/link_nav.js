@@ -14,6 +14,11 @@ function normalizeCompareText(value) {
     .toLowerCase();
 }
 
+const LINK_NAV_WIDTH_KEY = "wiki_chase_link_nav_width";
+const LINK_NAV_DEFAULT_WIDTH = 300;
+const LINK_NAV_MIN_WIDTH = 220;
+const LINK_NAV_MAX_WIDTH = 560;
+
 export class LinkNavigator {
   constructor({ canHop, onHop, onLocate, onJumpSection, scrollContainer, articleBody }) {
     this.canHop = canHop;
@@ -33,6 +38,10 @@ export class LinkNavigator {
     this.summaryEl = document.getElementById("link-nav-summary");
     this.modeNoteEl = document.getElementById("link-nav-mode-note");
     this.bodyEl = document.getElementById("link-nav-body");
+    this.resizerEl = document.getElementById("link-nav-resizer");
+    this.workspaceEl = document.getElementById("race-workspace");
+    this._widthSheet = null;
+    this._dragState = null;
 
     this.mediaQuery = window.matchMedia("(max-width: 959px)");
     this.isDesktopOpen = true;
@@ -45,7 +54,96 @@ export class LinkNavigator {
     this._spyRaf = 0;
 
     this._bindEvents();
+    this._initResizer();
     this._syncPanelVisibility();
+  }
+
+  /* ---------- Resizable width (CSP-safe constructable stylesheet, no inline styles) ---------- */
+
+  _initResizer() {
+    if (!this.resizerEl) return;
+    const supportsSheets =
+      typeof CSSStyleSheet === "function" &&
+      "adoptedStyleSheets" in document &&
+      typeof CSSStyleSheet.prototype.replaceSync === "function";
+    if (!supportsSheets) {
+      this.resizerEl.remove();
+      this.resizerEl = null;
+      return;
+    }
+    this._widthSheet = new CSSStyleSheet();
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, this._widthSheet];
+
+    const saved = Number(sessionStorage.getItem(LINK_NAV_WIDTH_KEY));
+    this.setPanelWidth(Number.isFinite(saved) && saved > 0 ? saved : LINK_NAV_DEFAULT_WIDTH, {
+      persist: false,
+    });
+
+    this.resizerEl.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || this._isMobileViewport()) return;
+      event.preventDefault();
+      this.resizerEl.setPointerCapture(event.pointerId);
+      this._dragState = {
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startWidth: this.panelEl.getBoundingClientRect().width,
+      };
+      document.body.classList.add("is-resizing-nav");
+    });
+    this.resizerEl.addEventListener("pointermove", (event) => {
+      if (!this._dragState || event.pointerId !== this._dragState.pointerId) return;
+      const delta = event.clientX - this._dragState.startX;
+      this.setPanelWidth(this._dragState.startWidth + delta, { persist: false });
+    });
+    const endDrag = (event) => {
+      if (!this._dragState || event.pointerId !== this._dragState.pointerId) return;
+      this._dragState = null;
+      document.body.classList.remove("is-resizing-nav");
+      this.setPanelWidth(this.currentWidth, { persist: true });
+    };
+    this.resizerEl.addEventListener("pointerup", endDrag);
+    this.resizerEl.addEventListener("pointercancel", endDrag);
+    this.resizerEl.addEventListener("dblclick", () => {
+      this.setPanelWidth(LINK_NAV_DEFAULT_WIDTH, { persist: true });
+    });
+    this.resizerEl.addEventListener("keydown", (event) => {
+      const step = event.shiftKey ? 64 : 16;
+      let next = null;
+      if (event.key === "ArrowLeft") next = this.currentWidth - step;
+      else if (event.key === "ArrowRight") next = this.currentWidth + step;
+      else if (event.key === "Home") next = LINK_NAV_MIN_WIDTH;
+      else if (event.key === "End") next = this._maxPanelWidth();
+      else if (event.key === "Enter") next = LINK_NAV_DEFAULT_WIDTH;
+      if (next !== null) {
+        event.preventDefault();
+        this.setPanelWidth(next, { persist: true });
+      }
+    });
+    window.addEventListener("resize", () => {
+      if (this.currentWidth > this._maxPanelWidth()) {
+        this.setPanelWidth(this.currentWidth, { persist: false });
+      }
+    });
+  }
+
+  _maxPanelWidth() {
+    const workspaceWidth = this.workspaceEl?.clientWidth || window.innerWidth;
+    // Always leave a comfortable reading column for the article
+    return Math.max(LINK_NAV_MIN_WIDTH, Math.min(LINK_NAV_MAX_WIDTH, workspaceWidth - 380));
+  }
+
+  setPanelWidth(width, { persist = true } = {}) {
+    if (!this._widthSheet) return;
+    const clamped = Math.round(
+      Math.min(this._maxPanelWidth(), Math.max(LINK_NAV_MIN_WIDTH, Number(width) || 0))
+    );
+    this.currentWidth = clamped;
+    this._widthSheet.replaceSync(`:root { --link-nav-width: ${clamped}px; }`);
+    this.resizerEl?.setAttribute("aria-valuenow", String(clamped));
+    this.resizerEl?.setAttribute("aria-valuemax", String(this._maxPanelWidth()));
+    if (persist) {
+      sessionStorage.setItem(LINK_NAV_WIDTH_KEY, String(clamped));
+    }
   }
 
   _isMobileViewport() {
@@ -131,6 +229,9 @@ export class LinkNavigator {
     const isOpen = isMobile ? this.isMobileOpen : this.isDesktopOpen;
 
     this.panelEl.hidden = !isOpen;
+    if (this.resizerEl) {
+      this.resizerEl.hidden = !isOpen || isMobile;
+    }
     if (this.expandRailBtn) {
       this.expandRailBtn.hidden = isOpen;
       this.expandRailBtn.setAttribute("aria-expanded", String(isOpen));

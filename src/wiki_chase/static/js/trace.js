@@ -18,6 +18,9 @@ const DEAD_TEXT_COLOR = "#4b5563"; // >= 6.7:1 on #f3f1eb (WCAG SC 1.4.3 >= 4.5:
 const DEAD_FILL_COLOR = "#e5e7eb";
 const TARGET_COLOR = "#15803d";
 const ACTIVE_TEXT_COLOR = "#14181f";
+const GOAL_STROKE_COLOR = "#d97706";
+const GOAL_FILL_COLOR = "#fef3c7";
+const GOAL_TEXT_COLOR = "#92400e"; // >= 7:1 on #ffffff
 
 const traceCache = new WeakMap();
 
@@ -108,15 +111,16 @@ function layoutTree(nodes) {
 
 function getTraceMetrics({ showLabels, compact }) {
   if (!showLabels) {
+    // Wide enough to read the publicly known Start / Target titles
     return {
-      colStep: 58,
-      rowStep: 52,
-      r: 6,
-      padX: 36,
+      colStep: 104,
+      rowStep: 56,
+      r: 6.5,
+      padX: 54,
       padTop: 30,
-      padBottom: 30,
-      maxChars: 6,
-      maxLabelPx: 36,
+      padBottom: 34,
+      maxChars: 14,
+      maxLabelPx: 92,
       fontSize: 10.5,
     };
   }
@@ -237,14 +241,13 @@ export function clampAndScrollTrace(container, { scrollToActive = false } = {}) 
 
 /**
  * Render an SVG branching tree inside container.
- * @param {HTMLElement} container
- * @param {Array} nodes
- * @param {{
- *   showLabels: boolean,
- *   compact: boolean,
- *   teamColor: string,
- *   onRollbackToNode?: ((nodeId: string) => void) | null
- * }} options
+ *
+ * - showLabels=true: every node shows its (truncated) title.
+ * - showLabels=false (opponent mid-race): node titles are hidden ("?") except nodes whose
+ *   title the server already disclosed (Start and Target are public knowledge).
+ * - targetTitle: until the team reaches the Target, an unconnected Target node is pinned to
+ *   the far right edge of the trace. Once reached, the Target is drawn in sequence.
+ * - Every node carries a native <title> tooltip with the full name (or hidden status).
  */
 export function renderTraceSvg(
   container,
@@ -269,6 +272,7 @@ export function renderTraceSvg(
   const activeEntry =
     nodes.find((n) => n.status === "active" || n.status === "target") || nodes[nodes.length - 1];
   const activeNodeId = activeEntry ? activeEntry.node_id : null;
+  const hostWidth = Math.floor(container.clientWidth || 0);
 
   const signature = JSON.stringify({
     showLabels,
@@ -276,6 +280,7 @@ export function renderTraceSvg(
     teamColor,
     isInteractive,
     targetTitle: showIsolatedGoal ? targetTitle : "",
+    hostBucket: showIsolatedGoal ? Math.round(hostWidth / 12) : 0,
     nodes: nodes.map((n) => [n.node_id, n.parent_id, n.depth, n.status, n.display_title || ""]),
   });
 
@@ -293,9 +298,16 @@ export function renderTraceSvg(
   const metrics = getTraceMetrics({ showLabels, compact });
   const { colStep, rowStep, r, padX, padTop, padBottom, maxChars, maxLabelPx, fontSize } = metrics;
 
-  const goalCol = maxDepth + 1;
-  const totalCols = showIsolatedGoal ? goalCol : maxDepth;
-  const width = Math.max(220, padX * 2 + totalCols * colStep);
+  // Pin the unreached Target to the far right edge (at least one column past the frontier)
+  let width;
+  let goalX = 0;
+  if (showIsolatedGoal) {
+    const minWidth = padX * 2 + (maxDepth + 1) * colStep;
+    width = Math.max(220, minWidth, hostWidth - 2);
+    goalX = width - padX;
+  } else {
+    width = Math.max(220, padX * 2 + maxDepth * colStep);
+  }
   const height = Math.max(68, padTop + padBottom + (rows - 1) * rowStep);
 
   const svgAttrs = {
@@ -304,19 +316,21 @@ export function renderTraceSvg(
     viewBox: `0 0 ${width} ${height}`,
     class: "trace-svg",
   };
+  const deadCount = nodes.filter((n) => n.status === "dead_end").length;
+  const activeDepth = activeEntry ? activeEntry.depth : maxDepth;
+  const hopWord = activeDepth === 1 ? "hop" : "hops";
+  const detourWord = deadCount === 1 ? "detour" : "detours";
   if (showLabels) {
     svgAttrs.role = "group";
     svgAttrs["aria-label"] = isInteractive
       ? "Your team branching trace (select an earlier article to roll back)"
-      : "Unblurred branching Wikipedia trace tree";
+      : `Branching Wikipedia trace: ${activeDepth} active ${hopWord}, ${deadCount} ${detourWord}`;
   } else {
-    const deadCount = nodes.filter((n) => n.status === "dead_end").length;
-    const activeDepth = activeEntry ? activeEntry.depth : maxDepth;
-    const hopWord = activeDepth === 1 ? "hop" : "hops";
-    const detourWord = deadCount === 1 ? "detour" : "detours";
     svgAttrs.role = "img";
     svgAttrs["aria-label"] =
-      `Opponent branching trace tree (titles hidden): ${activeDepth} active ${hopWord}, ${deadCount} ${detourWord}`;
+      `Opponent trace (intermediate titles hidden): ${activeDepth} active ${hopWord}, ` +
+      `${deadCount} ${detourWord}` +
+      (targetTitle ? `, target ${targetTitle}` : "");
   }
   const svg = createSvgEl("svg", svgAttrs);
 
@@ -326,9 +340,8 @@ export function renderTraceSvg(
     if (!node.parent_id || !positions.has(node.parent_id)) {
       continue;
     }
-    const parentPos = positions.get(node.parent_id);
     edgeEntries.push({
-      parentPos,
+      parentPos: positions.get(node.parent_id),
       col,
       row,
       isDead: node.status === "dead_end",
@@ -355,7 +368,6 @@ export function renderTraceSvg(
         "stroke-linejoin": "round",
       })
     );
-
     svg.appendChild(
       createSvgEl("polygon", {
         points: `${tipX},${tipY} ${tipX - 6},${tipY - 3.5} ${tipX - 6},${tipY + 3.5}`,
@@ -364,7 +376,7 @@ export function renderTraceSvg(
     );
   }
 
-  // Render nodes with strict column-parity above/below bands
+  // Render nodes with strict column-parity above/below label bands
   for (const { col, row, node } of positions.values()) {
     const cx = padX + col * colStep;
     const cy = padTop + row * rowStep;
@@ -387,7 +399,22 @@ export function renderTraceSvg(
       stroke = teamColor;
     }
 
-    const fullTitle = node.display_title || node.canonical_title || "Article";
+    const knownTitle = node.display_title || node.canonical_title || "";
+    const stateLabel = isTarget
+      ? "Target reached"
+      : isActive
+        ? "Current article"
+        : isDead
+          ? "Rolled-back detour"
+          : node.depth === 0
+            ? "Start article"
+            : "Path article";
+    const tooltipText = canClickRollback
+      ? `Roll back to ${knownTitle}`
+      : knownTitle
+        ? `${knownTitle} — ${stateLabel}`
+        : `Hidden article · hop ${node.depth} — ${stateLabel}`;
+
     const groupAttrs = {
       class: canClickRollback
         ? "trace-node trace-node-btn"
@@ -401,28 +428,16 @@ export function renderTraceSvg(
     if (canClickRollback) {
       groupAttrs.role = "button";
       groupAttrs.tabindex = "0";
-      groupAttrs["aria-label"] = `Roll back to ${fullTitle}`;
+      groupAttrs["aria-label"] = `Roll back to ${knownTitle}`;
     } else if (showLabels) {
-      const stateLabel = isTarget
-        ? "Target reached"
-        : isActive
-          ? "Current article"
-          : isDead
-            ? "Rolled-back detour"
-            : node.depth === 0
-              ? "Start article"
-              : "Path article";
       groupAttrs.role = "img";
-      groupAttrs["aria-label"] = `${fullTitle} (${stateLabel})`;
+      groupAttrs["aria-label"] = `${knownTitle || "Article"} (${stateLabel})`;
     }
 
     const nodeGroup = createSvgEl("g", groupAttrs);
-
-    if (showLabels) {
-      const tooltip = createSvgEl("title");
-      tooltip.textContent = canClickRollback ? `Roll back to ${fullTitle}` : fullTitle;
-      nodeGroup.appendChild(tooltip);
-    }
+    const tooltip = createSvgEl("title");
+    tooltip.textContent = tooltipText;
+    nodeGroup.appendChild(tooltip);
 
     if (canClickRollback) {
       // 32x32px transparent hit target (>= 24x24px WCAG 2.2 AA SC 2.5.8)
@@ -437,17 +452,9 @@ export function renderTraceSvg(
           class: "trace-hit-target",
         })
       );
-      // Dedicated tight hover/focus ring that never enters the above/below label bands
       nodeGroup.appendChild(
-        createSvgEl("circle", {
-          cx,
-          cy,
-          r: r + 3.5,
-          fill: "none",
-          class: "trace-focus-ring",
-        })
+        createSvgEl("circle", { cx, cy, r: r + 3.5, fill: "none", class: "trace-focus-ring" })
       );
-
       const handleActivate = (event) => {
         event.preventDefault();
         onRollbackToNode(node.node_id);
@@ -458,72 +465,59 @@ export function renderTraceSvg(
           handleActivate(event);
         }
       });
-    } else if (isActive || isTarget) {
+    } else {
+      // Generous invisible hover area so native <title> tooltips trigger reliably
       nodeGroup.appendChild(
-        createSvgEl("circle", {
-          cx,
-          cy,
-          r: r + 3.5,
-          fill: "none",
-          stroke: isTarget ? TARGET_COLOR : teamColor,
-          "stroke-width": 1.5,
-          "stroke-opacity": "0.32",
+        createSvgEl("rect", {
+          x: cx - 14,
+          y: cy - 14,
+          width: 28,
+          height: 28,
+          rx: 6,
+          fill: "transparent",
         })
       );
+      if (isActive || isTarget) {
+        nodeGroup.appendChild(
+          createSvgEl("circle", {
+            cx,
+            cy,
+            r: r + 3.5,
+            fill: "none",
+            stroke: isTarget ? TARGET_COLOR : teamColor,
+            "stroke-width": 1.5,
+            "stroke-opacity": "0.32",
+          })
+        );
+      }
     }
 
-    nodeGroup.appendChild(
-      createSvgEl("circle", {
-        cx,
-        cy,
-        r,
-        fill,
-        stroke,
-        "stroke-width": 2.2,
-      })
-    );
+    nodeGroup.appendChild(createSvgEl("circle", { cx, cy, r, fill, stroke, "stroke-width": 2.2 }));
 
     if (isDead) {
-      nodeGroup.appendChild(
-        createSvgEl("line", {
-          x1: cx - 2.8,
-          y1: cy - 2.8,
-          x2: cx + 2.8,
-          y2: cy + 2.8,
-          stroke: DEAD_STROKE_COLOR,
-          "stroke-width": 1.5,
-        })
-      );
-      nodeGroup.appendChild(
-        createSvgEl("line", {
-          x1: cx + 2.8,
-          y1: cy - 2.8,
-          x2: cx - 2.8,
-          y2: cy + 2.8,
-          stroke: DEAD_STROKE_COLOR,
-          "stroke-width": 1.5,
-        })
-      );
+      for (const [ax, ay, bx, by] of [
+        [-2.8, -2.8, 2.8, 2.8],
+        [2.8, -2.8, -2.8, 2.8],
+      ]) {
+        nodeGroup.appendChild(
+          createSvgEl("line", {
+            x1: cx + ax,
+            y1: cy + ay,
+            x2: cx + bx,
+            y2: cy + by,
+            stroke: DEAD_STROKE_COLOR,
+            "stroke-width": 1.5,
+          })
+        );
+      }
     } else if (isTarget) {
-      nodeGroup.appendChild(
-        createSvgEl("circle", {
-          cx,
-          cy,
-          r: 2.5,
-          fill: "#ffffff",
-        })
-      );
+      nodeGroup.appendChild(createSvgEl("circle", { cx, cy, r: 2.5, fill: "#ffffff" }));
     }
 
     // Strict column parity: even columns above node, odd columns below node
     const placeAbove = col % 2 === 0;
     const labelY = placeAbove ? cy - r - 9 : cy + r + 17;
-    const labelText = showLabels
-      ? truncate(fullTitle, maxChars)
-      : node.depth === 0
-        ? "Start"
-        : "?";
-
+    const labelText = knownTitle ? truncate(knownTitle, maxChars) : showLabels ? "Article" : "?";
     const textAttrs = {
       x: cx,
       y: labelY,
@@ -544,66 +538,65 @@ export function renderTraceSvg(
     svg.appendChild(nodeGroup);
   }
 
-  // Render isolated Target ("End") node on the far right until the team connects to it
+  // Unreached Target stays isolated and pinned to the far right edge
   if (showIsolatedGoal) {
-    const gx = padX + goalCol * colStep;
     const gy = padTop;
+    const goalTooltip = `Target: ${targetTitle} (not reached yet)`;
     const goalGroupAttrs = {
       class: "trace-node status-goal-pending",
       "data-goal-node": "true",
-      "data-cx": gx,
+      "data-cx": goalX,
     };
     if (showLabels) {
       goalGroupAttrs.role = "img";
-      goalGroupAttrs["aria-label"] = `Target: ${targetTitle} (not yet reached)`;
+      goalGroupAttrs["aria-label"] = goalTooltip;
     }
     const goalGroup = createSvgEl("g", goalGroupAttrs);
+    const tooltip = createSvgEl("title");
+    tooltip.textContent = goalTooltip;
+    goalGroup.appendChild(tooltip);
 
-    if (showLabels) {
-      const tooltip = createSvgEl("title");
-      tooltip.textContent = `Target: ${targetTitle} (not yet reached)`;
-      goalGroup.appendChild(tooltip);
-    }
+    goalGroup.appendChild(
+      createSvgEl("rect", {
+        x: goalX - 14,
+        y: gy - 14,
+        width: 28,
+        height: 28,
+        rx: 6,
+        fill: "transparent",
+      })
+    );
 
     goalGroup.appendChild(
       createSvgEl("circle", {
-        cx: gx,
+        cx: goalX,
         cy: gy,
         r: r + 3.5,
         fill: "none",
-        stroke: "#d97706",
+        stroke: GOAL_STROKE_COLOR,
         "stroke-width": 1.4,
         "stroke-dasharray": "3 2.5",
       })
     );
     goalGroup.appendChild(
       createSvgEl("circle", {
-        cx: gx,
+        cx: goalX,
         cy: gy,
         r,
-        fill: "#fef3c7",
-        stroke: "#d97706",
+        fill: GOAL_FILL_COLOR,
+        stroke: GOAL_STROKE_COLOR,
         "stroke-width": 2.2,
       })
     );
-    goalGroup.appendChild(
-      createSvgEl("circle", {
-        cx: gx,
-        cy: gy,
-        r: 2.5,
-        fill: "#b45309",
-      })
-    );
+    goalGroup.appendChild(createSvgEl("circle", { cx: goalX, cy: gy, r: 2.5, fill: "#b45309" }));
 
-    const placeAbove = goalCol % 2 === 0;
-    const labelY = placeAbove ? gy - r - 9 : gy + r + 17;
     const goalLabelAttrs = {
-      x: gx,
-      y: labelY,
+      x: goalX,
+      y: gy + r + 17,
       "text-anchor": "middle",
       "font-size": fontSize,
       "font-weight": "700",
-      fill: "#92400e",
+      fill: GOAL_TEXT_COLOR,
       class: "trace-node-label trace-goal-label",
       "data-max-label-px": maxLabelPx,
     };
@@ -611,7 +604,7 @@ export function renderTraceSvg(
       goalLabelAttrs["aria-hidden"] = "true";
     }
     const goalLabelEl = createSvgEl("text", goalLabelAttrs);
-    goalLabelEl.textContent = showLabels ? truncate(targetTitle, maxChars) : "Target";
+    goalLabelEl.textContent = truncate(targetTitle, maxChars);
     goalGroup.appendChild(goalLabelEl);
     svg.appendChild(goalGroup);
   }

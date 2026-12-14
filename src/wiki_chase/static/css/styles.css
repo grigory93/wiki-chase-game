@@ -1064,6 +1064,34 @@ a:focus-visible,
   background: var(--team-b);
 }
 
+.race-clock {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.95rem;
+  font-weight: 700;
+  padding: 0.18rem 0.6rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--chrome-border);
+  background: var(--chrome-surface);
+  color: var(--chrome-text);
+}
+
+.race-clock.is-stopped {
+  border-color: var(--accent-success);
+  color: #bbf7d0;
+}
+
+.trace-finish {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 0.72rem;
+  padding: 0.04rem 0.38rem;
+  border-radius: var(--radius-pill);
+  background: var(--accent-success-soft);
+  color: var(--accent-success);
+  border: 1px solid #86efac;
+}
+
 .time-cap-badge {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -1164,10 +1192,8 @@ a:focus-visible,
   font-variant-numeric: tabular-nums;
 }
 
-.trace-timer {
-  font-family: var(--font-mono);
-  font-weight: 700;
-  color: var(--text-primary);
+.minimap-title:empty {
+  display: none;
 }
 
 .trace-hops {
@@ -1244,6 +1270,18 @@ a:focus-visible,
 
 .trace-svg {
   display: block;
+}
+
+.trace-node-btn {
+  cursor: pointer;
+}
+
+.trace-node-btn text {
+  cursor: pointer;
+}
+
+.trace-node:not(.trace-node-btn) {
+  cursor: help;
 }
 
 .trace-node-btn {
@@ -1377,14 +1415,57 @@ a:focus-visible,
 }
 
 .link-nav-panel {
-  width: 300px;
+  width: var(--link-nav-width, 300px);
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   min-height: 0;
   background: var(--bg-sidebar);
-  border-right: 1px solid var(--border-default);
   z-index: 33;
+}
+
+/* Draggable splitter between Page Links and the article */
+.link-nav-resizer {
+  position: relative;
+  flex: 0 0 7px;
+  width: 7px;
+  cursor: col-resize;
+  background: var(--bg-sidebar);
+  border-left: 1px solid var(--border-default);
+  border-right: 1px solid var(--border-default);
+  touch-action: none;
+  z-index: 34;
+  transition: background-color 120ms ease;
+}
+
+.link-nav-resizer::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 3px;
+  height: 28px;
+  transform: translate(-50%, -50%);
+  border-left: 1px dotted var(--border-strong);
+  border-right: 1px dotted var(--border-strong);
+}
+
+.link-nav-resizer:hover,
+.link-nav-resizer:focus-visible,
+.is-resizing-nav .link-nav-resizer {
+  background: var(--team-a-soft);
+  border-color: var(--team-a);
+}
+
+.link-nav-resizer:focus-visible {
+  outline: 2px solid var(--team-a);
+  outline-offset: -2px;
+}
+
+.is-resizing-nav,
+.is-resizing-nav * {
+  cursor: col-resize !important;
+  user-select: none !important;
 }
 
 .link-nav-header {
@@ -1768,10 +1849,18 @@ a:focus-visible,
   text-decoration-style: dotted;
 }
 
-.wiki-content a.wiki-link.is-located {
-  background: var(--locate-bg);
+.wiki-content a.wiki-link.is-located,
+.wiki-content a.wiki-link.is-located:focus,
+.wiki-content a.wiki-link.is-located:focus-visible {
+  background-color: var(--locate-bg);
   color: #14181f;
+  padding: 0.04em 0.18em;
+  border-radius: 4px;
+  outline: 3px solid var(--locate-ring);
+  outline-offset: 1px;
   box-shadow: 0 0 0 3px var(--locate-ring);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
   animation: locate-pulse 650ms ease-in-out 2;
 }
 
@@ -2103,6 +2192,11 @@ a:focus-visible,
     left: 0;
     width: min(310px, 88vw);
     box-shadow: 6px 0 24px rgba(15, 23, 42, 0.22);
+    border-right: 1px solid var(--border-default);
+  }
+
+  .link-nav-resizer {
+    display: none;
   }
 
   .pane-scroll {

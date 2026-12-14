@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Wiki Chase — Room {{ room_code }}</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/static/css/styles.css" />
+  <link rel="stylesheet" href="{{ asset_base }}/css/styles.css" />
 </head>
 <body class="room-body" data-room-code="{{ room_code }}" data-view="join">
   <a class="skip-link" id="room-skip-link" href="#room-main">Skip to main content</a>
@@ -111,6 +111,7 @@
         <button type="button" class="btn btn-primary" id="btn-confirm-teams" hidden>Confirm Teams &amp; Pick Pages</button>
       </div>
       <p class="helper-text" id="lobby-waiting-host" hidden>Waiting for the host to start team assignment…</p>
+      <p class="helper-text" id="team-name-hint" hidden>Tip: click a team name to rename it (defaults to Team A / Team B).</p>
     </div>
   </section>
 
@@ -264,6 +265,7 @@
       </div>
 
       <div class="hud-cluster hud-right">
+        <span class="race-clock" id="race-clock" role="timer" aria-label="Race clock">00:00</span>
         <span class="time-cap-badge" id="hud-time-cap" hidden></span>
         <button
           type="button"
@@ -298,7 +300,7 @@
               <span class="team-badge team-a-bg" id="minimap-own-badge">Team A</span>
               <span class="minimap-title" id="minimap-own-label">Your Team</span>
               <div class="trace-stats" aria-label="Your team stats">
-                <span class="trace-timer" id="timer-own">00:00</span>
+                <span class="trace-finish" id="finish-own" hidden></span>
                 <span class="trace-hops" id="hops-own">0 hops</span>
                 <span class="trace-detail" id="stats-own">0 moves · 0 back</span>
               </div>
@@ -314,9 +316,9 @@
           <div class="minimap-box-header">
             <div class="trace-header-identity">
               <span class="team-badge team-b-bg" id="minimap-opp-badge">Team B</span>
-              <span class="minimap-title" id="minimap-opp-label">Titles Hidden</span>
+              <span class="minimap-title" id="minimap-opp-label"></span>
               <div class="trace-stats" aria-label="Opponent team stats">
-                <span class="trace-timer" id="timer-opp">00:00</span>
+                <span class="trace-finish" id="finish-opp" hidden></span>
                 <span class="trace-hops" id="hops-opp">0 hops</span>
                 <span class="trace-detail" id="stats-opp">0 moves · 0 back</span>
               </div>
@@ -394,6 +396,20 @@
         </div>
         <div class="link-nav-body" id="link-nav-body"></div>
       </aside>
+
+      <div
+        class="link-nav-resizer"
+        id="link-nav-resizer"
+        role="separator"
+        tabindex="0"
+        aria-orientation="vertical"
+        aria-controls="link-nav-panel"
+        aria-label="Resize page links panel"
+        aria-valuemin="220"
+        aria-valuemax="560"
+        aria-valuenow="300"
+        title="Drag to resize · double-click to reset"
+      ></div>
 
       <article class="wiki-pane own-pane" aria-label="Current Wikipedia article">
         <div class="pane-error" id="own-pane-error" role="alert" hidden></div>
@@ -475,6 +491,6 @@
     </p>
   </footer>
 
-  <script type="module" src="/static/js/app.js"></script>
+  <script type="module" src="{{ asset_base }}/js/app.js"></script>
 </body>
 </html>
