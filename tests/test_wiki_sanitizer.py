@@ -1,4 +1,4 @@
-"""Unit tests for Wikipedia HTML sanitization, server-side redaction, and Match Point checks."""
+"""Unit tests for Wikipedia HTML sanitization, section link extraction, and Match Point checks."""
 
 from __future__ import annotations
 
@@ -89,6 +89,8 @@ def test_sanitizer_strips_xss_and_disallowed_sections_and_links() -> None:
         raw_html=SAMPLE_WIKI_HTML,
     )
 
+    assert not hasattr(article, "opponent_html")
+
     # No scripts, styles, iframes, or inline JS event handlers
     assert "<script" not in article.own_html.lower()
     assert "<style" not in article.own_html.lower()
@@ -123,46 +125,21 @@ def test_sanitizer_strips_xss_and_disallowed_sections_and_links() -> None:
     assert expected_img in article.own_html
     assert article.source_url == "https://en.wikipedia.org/wiki/Roger_Federer"
 
-
-def test_opponent_redactor_leaks_zero_titles_links_or_image_metadata() -> None:
-    article = sanitize_wikipedia_html(
-        canonical_title="Roger Federer",
-        display_title="Roger Federer",
-        raw_html=SAMPLE_WIKI_HTML,
-    )
-    opp = article.opponent_html
-    opp_lower = opp.lower()
-
-    # Main title, infobox title, and bolded lead title must NOT leak
-    assert "roger federer" not in opp_lower
-    assert "federer" not in opp_lower
-
-    # Link targets and link display texts must NOT leak
-    for forbidden in (
-        "switzerland",
-        "tennis",
-        "grand slam",
-        "bananas",
-        "rafael nadal",
-        "data-target",
-        "href=",
-    ):
-        assert forbidden not in opp_lower, f"Leaked forbidden string in opponent_html: {forbidden}"
-
-    # Images must be neutral placeholders with ZERO image URLs, filenames, alt text, or captions
-    assert "<img" not in opp_lower
-    assert "upload.wikimedia.org" not in opp_lower
-    assert "roger_federer_2015.jpg" not in opp_lower
-    assert "wimbledon" not in opp_lower
-    assert "swiss_flag.svg" not in opp_lower
-    assert "swiss flag caption" not in opp_lower
-    assert "redacted-image" in opp
-
-    # Surrounding non-link prose and link IDs for click-flash MUST remain present
-    assert "is a Swiss former professional" in opp
-    assert "redacted-link" in opp
-    for link_id in article.link_map:
-        assert f'data-link-id="{link_id}"' in opp
+    # Section grouping orders Overview -> Quick Facts -> See also
+    assert [(s.section_id, s.title) for s in article.link_sections] == [
+        ("sec-overview", "Overview"),
+        ("sec-infobox", "Quick Facts"),
+        ("sec-1", "See also"),
+    ]
+    assert [item.target_title for item in article.link_sections[0].links] == [
+        "Tennis",
+        "Grand Slam (tennis)",
+        "Bananas",
+    ]
+    assert [item.target_title for item in article.link_sections[1].links] == ["Switzerland"]
+    assert [item.target_title for item in article.link_sections[2].links] == ["Rafael Nadal"]
+    assert 'data-section-id="sec-infobox"' in article.own_html
+    assert 'data-section-id="sec-1"' in article.own_html
 
 
 def test_match_point_detects_direct_and_redirect_aliases() -> None:
@@ -184,8 +161,12 @@ def test_sanitizer_strips_parser_comments_modern_mw_headings_and_external_images
     html = """
     <div class="mw-parser-output">
       <!-- Saved in parser cache with key enwiki:Secret_Title -->
-      <p><b>Secret Title</b> links to <a href="/wiki/Valid_Link">valid</a>.</p>
+      <p style="color:red"><b>Secret Title</b> links to <a href="/wiki/Valid_Link">valid</a>.</p>
       <img src="https://evil.example/tracker.png" alt="tracker" />
+      <img src="https://evil.example\\@upload.wikimedia.org/a.png" alt="backslash" />
+      <img src="https://user@upload.wikimedia.org/a.png" alt="userinfo" />
+      <img src="https://upload.wikimedia.org:8443/a.png" alt="badport" />
+      <img src="https://upload.wikimedia.org/wikipedia/commons/no_alt.png" />
       <div class="mw-heading mw-heading2"><h2 id="References">References</h2></div>
       <p><a href="/wiki/Should_Be_Removed">ref</a></p>
     </div>
@@ -193,32 +174,21 @@ def test_sanitizer_strips_parser_comments_modern_mw_headings_and_external_images
     article = sanitize_wikipedia_html("Secret Title", "<i>Secret</i> Title", html)
     assert article.display_title == "Secret Title"
     assert "Saved in parser cache" not in article.own_html
-    assert "secret_title" not in article.opponent_html.lower()
-    assert "secret title" not in article.opponent_html.lower()
+    assert "style=" not in article.own_html.lower()
     assert "evil.example" not in article.own_html
+    assert "user@upload" not in article.own_html
+    assert ":8443" not in article.own_html
+    assert 'alt=""' in article.own_html
     assert "Should_Be_Removed" not in article.own_html
     assert list(article.link_map.values()) == ["Valid Link"]
 
 
-def test_opponent_redactor_preserves_table_cells_lead_link_ids_and_body_bold() -> None:
+def test_sanitizer_retains_colon_articles_and_decomposes_math_dialog_and_talk_namespaces() -> None:
     html = """
     <div class="mw-parser-output">
-      <table class="infobox">
-        <tr><td class="infobox-image">
-          <img src="https://upload.wikimedia.org/wikipedia/commons/a.jpg" alt="Portrait" />
-          <div class="infobox-caption">Secret Portrait Caption</div>
-        </td></tr>
-        <tr><th>Full name</th><td class="infobox-data">Ada Lovelace</td></tr>
-      </table>
       <p><b>Ada Lovelace</b> pioneered <b><a href="/wiki/Computer_program">computing</a></b>.</p>
       <div class="mw-heading mw-heading2"><h2 id="Legacy">Ada Lovelace Legacy</h2></div>
       <p>Later historians kept <b>bold emphasis</b> in body text.</p>
-      <ul class="gallery">
-        <li class="gallerybox">
-          <img src="https://upload.wikimedia.org/wikipedia/commons/b.jpg" alt="Gallery pic" />
-          <div class="gallerytext">Secret gallery caption text</div>
-        </li>
-      </ul>
       <math><mi>x</mi></math>
       <dialog open>Spoofed modal</dialog>
       <p>
@@ -230,23 +200,156 @@ def test_opponent_redactor_preserves_table_cells_lead_link_ids_and_body_bold() -
     """
     article = sanitize_wikipedia_html("Ada Lovelace", "<i>Ada</i> (pioneer)", html)
     assert article.display_title == "Ada (pioneer)"
-
-    # Tag allowlist decomposed math/dialog; colon title kept, talk/WP namespaces rejected
     assert "<math" not in article.own_html.lower()
     assert "<dialog" not in article.own_html.lower()
     assert set(article.link_map.values()) == {"Computer program", "Star Wars: Episode IV"}
+    assert [(s.section_id, s.title) for s in article.link_sections] == [
+        ("sec-overview", "Overview"),
+        ("sec-1", "Ada Lovelace Legacy"),
+    ]
 
-    opp = article.opponent_html
-    opp_lower = opp.lower()
-    # Zero leaks from infobox data, captions, gallery, or headings
-    assert "ada lovelace" not in opp_lower
-    assert "secret portrait caption" not in opp_lower
-    assert "secret gallery caption" not in opp_lower
-    assert "<img" not in opp_lower
-    # Infobox image cell kept valid <td> wrapper instead of foster-parented <div>
-    assert '<td class="infobox-image"><div aria-hidden="true" class="redacted-image">' in opp
-    # Bolded lead link kept its data-link-id for click flashes
-    comp_link_id = next(k for k, v in article.link_map.items() if v == "Computer program")
-    assert f'data-link-id="{comp_link_id}"' in opp
-    # Body bold text AFTER modern mw-heading2 is NOT redacted
-    assert "<b>bold emphasis</b>" in opp
+
+def test_section_extraction_handles_edge_cases_deduplication_selflinks_and_inline_tags() -> None:
+    from bs4 import BeautifulSoup
+
+    html = """
+    <div class="mw-parser-output">
+      <div class="sidebar">
+        <h2>Sidebar Heading</h2>
+        <a href="/wiki/Sidebar_Leak">Sidebar Leak</a>
+      </div>
+      <table class="infobox">
+        <tr><th>No links in first infobox</th><td>Plain text</td></tr>
+      </table>
+      <table class="infobox">
+        <tr><th>Formula</th><td><a href="/wiki/Water">H<sub>2</sub>O</a></td></tr>
+        <tr><th>Duplicate</th><td><a href="/wiki/water">water again</a></td></tr>
+      </table>
+      <table class="infobox">
+        <tr><th>Second Box</th><td><a href="/wiki/Atom">Atom</a></td></tr>
+      </table>
+      <p>
+        <a class="mw-selflink" href="/wiki/Chemistry">Chemistry</a>
+        <a class="selflink" href="/wiki/Other_Self">Other Self</a>
+        <a class="extiw" href="/wiki/wikt:chem">chem</a>
+        <a href="/wiki/chemistry">lowercase self</a>
+        <a href="/wiki/Chemistry#History">Self fragment</a>
+        <a href="/wiki/Zero_Width">\u200b\ufeff\u00ad </a>
+        <a href="/wiki/1990s"><i>1990</i>s</a>
+        <a href="/wiki/Two_Lines">Line 1<br/>Line 2</a>
+        <a href="/wiki/Water">water in lead</a>
+      </p>
+      <blockquote>
+        <h2>Quoted Heading</h2>
+        <p><a href="/wiki/Quote_Link">Quote Link</a></p>
+      </blockquote>
+      <table>
+        <tr><td><h2>Table Heading</h2><a href="/wiki/Table_Link">Table Link</a></td></tr>
+      </table>
+      <h2><math><mi>x</mi></math></h2>
+      <section>
+        <h2>Empty Section Before History</h2>
+        <p>No links in this preceding section.</p>
+      </section>
+      <section>
+        <div class="mw-heading mw-heading2">
+          <h2 id="History" data-section-id="spoof">History</h2>
+        </div>
+        <h3 id="Notes">Field Notes Subheading</h3>
+        <p><a href="/wiki/Alchemy">the ancient art</a> and <a href="/wiki/Alchemy">Alchemy</a>.</p>
+        <table class="infobox">
+          <tr><td><a href="/wiki/Mid_Article_Box">Mid-article infobox link</a></td></tr>
+        </table>
+      </section>
+      <section>
+        <h2 id="Notes">Notes</h2>
+        <p><a href="/wiki/Section_Notes_Leak">Notes leak</a></p>
+      </section>
+      <section>
+        <h2>See also</h2>
+        <p><a href="/wiki/Physics">Physics</a></p>
+      </section>
+      <h2 id="References">References</h2>
+      <p><a href="/wiki/Section_Ref_Leak">Ref leak</a></p>
+      <h2 id="Further_reading">Further reading</h2>
+      <p><a href="/wiki/Section_Ext_Leak">Ext leak</a></p>
+    </div>
+    """
+    article = sanitize_wikipedia_html("Chemistry", "Chemistry", html)
+
+    # Excluded leaks, self-links, extiw, and zero-width-only anchors are completely absent
+    targets = set(article.link_map.values())
+    for forbidden in (
+        "Sidebar Leak",
+        "Chemistry",
+        "chemistry",
+        "Other Self",
+        "wikt:chem",
+        "Zero Width",
+        "Section Notes Leak",
+        "Section Ref Leak",
+        "Section Ext Leak",
+    ):
+        assert forbidden not in targets
+    assert 'data-section-id="spoof"' not in article.own_html
+
+    # Duplicate links remain in link_map (raw anchor count) while normalized_targets deduplicates
+    assert article.outgoing_link_count == 12
+    assert len(article.normalized_targets) == 9
+
+    # Valid sections: Overview -> Quick Facts -> History (sec-1) -> See also (sec-2)
+    assert [(s.section_id, s.title) for s in article.link_sections] == [
+        ("sec-overview", "Overview"),
+        ("sec-infobox", "Quick Facts"),
+        ("sec-1", "History"),
+        ("sec-2", "See also"),
+    ]
+
+    # Blockquote and table <h2> links remain in Overview without creating sections
+    overview_items = [(i.label, i.target_title) for i in article.link_sections[0].links]
+    assert overview_items == [
+        ("1990s", "1990s"),
+        ("Line 1 Line 2", "Two Lines"),
+        ("water in lead", "Water"),
+        ("Quote Link", "Quote Link"),
+        ("Table Link", "Table Link"),
+    ]
+
+    # Quick Facts keeps first link_id ("L1"), merges 3rd box, and stamps 2nd (first non-empty) box
+    qf_items = article.link_sections[1].links
+    assert [(i.link_id, i.label, i.target_title) for i in qf_items] == [
+        ("L1", "H2O", "Water"),
+        ("L3", "Atom", "Atom"),
+    ]
+    parsed_own = BeautifulSoup(article.own_html, "lxml")
+    infoboxes = parsed_own.select("table.infobox")
+    assert infoboxes[0].get("data-section-id") is None
+    assert infoboxes[1].get("data-section-id") == "sec-infobox"
+    assert infoboxes[2].get("data-section-id") is None
+    assert len(parsed_own.select("h2[data-section-id]")) == 2
+
+    # Mid-article infobox stays inside History section; first Alchemy link_id retained
+    history_items = [(i.label, i.target_title) for i in article.link_sections[2].links]
+    assert history_items == [
+        ("the ancient art", "Alchemy"),
+        ("Mid-article infobox link", "Mid Article Box"),
+    ]
+    assert [(i.label, i.target_title) for i in article.link_sections[3].links] == [
+        ("Physics", "Physics")
+    ]
+
+
+def test_section_extraction_when_overview_empty_or_no_eligible_links() -> None:
+    no_links = sanitize_wikipedia_html(
+        "Stub", "Stub", "<div class='mw-parser-output'><p>Hi</p></div>"
+    )
+    assert no_links.link_sections == []
+    assert no_links.outgoing_link_count == 0
+
+    only_body = sanitize_wikipedia_html(
+        "Topic",
+        "Topic",
+        "<div class='mw-parser-output'><p>No lead links.</p><h2>Details</h2>"
+        "<p><a href='/wiki/Alpha'>Alpha</a></p></div>",
+    )
+    assert [(s.section_id, s.title) for s in only_body.link_sections] == [("sec-1", "Details")]

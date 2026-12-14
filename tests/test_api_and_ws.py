@@ -19,6 +19,8 @@ def _drain_until(ws: Any, predicate: Any, max_messages: int = 30) -> list[dict[s
         collected.append(msg)
         if predicate(msg):
             return collected
+        if msg.get("type") == "error":
+            raise AssertionError(f"Unexpected WebSocket error frame: {msg}. Collected: {collected}")
     raise AssertionError(f"Expected WebSocket message not received. Got: {collected}")
 
 
@@ -58,8 +60,87 @@ def test_http_health_create_room_search_and_random() -> None:
         assert "title" in rand.json()
 
 
-def test_two_team_websocket_race_obfuscation_and_reveal() -> None:
+def test_html_templates_dom_contract_aria_and_js_element_id_parity() -> None:
+    import re
+    from pathlib import Path
+
+    from bs4 import BeautifulSoup
+
     with _make_client() as client:
+        landing_soup = BeautifulSoup(client.get("/").text, "lxml")
+        room_soup = BeautifulSoup(client.get("/room/WIKI42").text, "lxml")
+
+    # V2 removals: no split-screen #opp-pane, no .breadcrumb-bar, no .pane-toolbar
+    for soup in (landing_soup, room_soup):
+        assert soup.select_one("#opp-pane") is None
+        assert soup.select_one(".breadcrumb-bar") is None
+        assert soup.select_one(".pane-toolbar") is None
+        assert soup.select_one("main") is not None
+        assert soup.select_one("a.skip-link") is not None
+
+    # Left Link Navigator must intentionally omit any keyword search/filter <input>
+    link_nav = room_soup.select_one("#link-nav-panel")
+    assert link_nav is not None
+    assert link_nav.find_all("input") == []
+
+    # WAI-ARIA 1.2 combobox + listbox contract on all 3 picker inputs
+    for input_id, list_id in (
+        ("pick-search-input", "pick-suggestions"),
+        ("solo-start-input", "solo-start-suggestions"),
+        ("solo-target-input", "solo-target-suggestions"),
+    ):
+        inp = room_soup.find(id=input_id)
+        lst = room_soup.find(id=list_id)
+        assert inp is not None and lst is not None
+        assert inp.get("role") == "combobox"
+        assert inp.get("aria-autocomplete") == "list"
+        assert inp.get("aria-expanded") == "false"
+        assert inp.get("aria-controls") == list_id
+        assert lst.get("role") == "listbox"
+        assert lst.has_attr("hidden")
+
+    # Every static getElementById("...") in static/js/*.js must match a real template ID
+    all_template_ids = {
+        tag["id"] for soup in (landing_soup, room_soup) for tag in soup.find_all(id=True)
+    }
+    js_dir = Path(__file__).resolve().parent.parent / "src" / "wiki_chase" / "static" / "js"
+    id_pattern = re.compile(r'getElementById\(\s*["\']([A-Za-z0-9_-]+)["\']\s*\)')
+    referenced_ids: set[str] = set()
+    for js_file in js_dir.glob("*.js"):
+        referenced_ids.update(id_pattern.findall(js_file.read_text(encoding="utf-8")))
+    assert len(referenced_ids) >= 35
+    missing_ids = referenced_ids - all_template_ids
+    assert missing_ids == set(), f"JS references missing template IDs: {sorted(missing_ids)}"
+
+
+def test_two_team_websocket_race_obfuscation_and_reveal() -> None:
+    custom_wiki = FakeWikiClient(
+        custom_html={
+            "Roger Federer": (
+                "<div class='mw-parser-output'>"
+                "<table class='infobox'><tr><td>"
+                "<a href='/wiki/Switzerland'>Swiss</a></td></tr></table>"
+                "<p><b>Roger Federer</b> plays <a href='/wiki/Tennis'>Tennis</a> in "
+                "<a href='/wiki/Switzerland'>Switzerland</a>.</p>"
+                "<h2>Career</h2>"
+                "<p>Born in <a href='/wiki/Basel'>Basel</a>, near "
+                "<a href='/wiki/Banana'>Banana</a>.</p>"
+                "</div>"
+            ),
+            "Banana": (
+                "<div class='mw-parser-output'>"
+                "<p><b>Banana</b> is a <a href='/wiki/Fruit'>Fruit</a> and "
+                "<a href='/wiki/Fruit'>crop</a>.</p>"
+                "<h2>History</h2>"
+                "<p>Read about <a href='/wiki/Plant'>Plant</a> and "
+                "<a href='/wiki/Roger_Federer'>Federer</a>.</p>"
+                "</div>"
+            ),
+        }
+    )
+    settings = Settings(countdown_seconds=0, min_outgoing_links=1, min_incoming_links=1)
+    app = create_app(settings=settings, wiki_client=custom_wiki)
+    with TestClient(app) as client:
         code = client.post("/api/rooms", json={"mode": "two_team"}).json()["room_code"]
 
         with (
@@ -90,39 +171,54 @@ def test_two_team_websocket_race_obfuscation_and_reveal() -> None:
             state2 = _drain_until(
                 ws2, lambda m: m["type"] == "room_state" and m["phase"] == "PAGE_PICK"
             )[-1]
-            assert state1["self"]["team_id"] != state2["self"]["team_id"]
+            team1_id = state1["self"]["team_id"]
+            team2_id = state2["self"]["team_id"]
+            assert team1_id != team2_id
 
             # Secret picks: neither sees the other's pick title
             ws1.send_json({"type": "pick_page", "title": "Roger Federer"})
             p2_msgs = _drain_until(
                 ws2,
-                lambda m: (
-                    m["type"] == "room_state"
-                    and m["teams"][state1["self"]["team_id"]]["has_picked"] is True
-                ),
+                lambda m: m["type"] == "room_state" and m["teams"][team1_id]["has_picked"] is True,
             )
             serialized_for_p2 = json.dumps(p2_msgs[-1])
             assert "Roger Federer" not in serialized_for_p2
 
             ws2.send_json({"type": "pick_page", "title": "Banana"})
 
-            # Countdown is 0s so race starts automatically and delivers own + opponent articles
-            race_msgs_1 = _drain_until(ws1, lambda m: m["type"] == "opponent_article")
-            race_msgs_2 = _drain_until(ws2, lambda m: m["type"] == "opponent_article")
+            # Countdown is 0s so race starts automatically and delivers own_article only
+            race_msgs_1 = _drain_until(ws1, lambda m: m["type"] == "own_article")
+            race_msgs_2 = _drain_until(ws2, lambda m: m["type"] == "own_article")
 
             own1 = next(m for m in race_msgs_1 if m["type"] == "own_article")
             own2 = next(m for m in race_msgs_2 if m["type"] == "own_article")
             assert own1["canonical_title"] == own2["canonical_title"]
+            # Multi-section article verifies outgoing_link_count (raw) > unique_link_count (deduped)
+            assert isinstance(own1["link_sections"], list)
+            assert len(own1["link_sections"]) >= 2
+            assert own1["link_sections"][0]["section_id"] == "sec-overview"
+            assert own1["outgoing_link_count"] > own1["unique_link_count"]
 
-            # Player 1 navigates via first link (L1) on their current article
+            start_title = own1["canonical_title"]
+            target_title = "Banana" if start_title == "Roger Federer" else "Roger Federer"
+
+            # Find a non-winning link on Start so Player 1 can hop and roll back first
+            non_target_link = next(
+                item["link_id"]
+                for sec in own1["link_sections"]
+                for item in sec["links"]
+                if item["target_title"] != target_title
+            )
             ws1.send_json(
                 {
                     "type": "navigate",
                     "expected_node_id": own1["node_id"],
-                    "link_id": "L1",
+                    "link_id": non_target_link,
                 }
             )
-            p1_after = _drain_until(ws1, lambda m: m["type"] == "own_article")
+            p1_after = _drain_until(
+                ws1, lambda m: m["type"] == "own_article" and m["node_id"] != own1["node_id"]
+            )
             p2_after = _drain_until(
                 ws2, lambda m: m["type"] == "drama_alert" and m["kind"] == "move"
             )
@@ -130,14 +226,88 @@ def test_two_team_websocket_race_obfuscation_and_reveal() -> None:
             new_own1 = p1_after[-1]
             moved_title = new_own1["canonical_title"]
 
-            # Verify zero leakage of opponent's new article title over the wire to Player 2
+            # Verify zero leakage of opponent's new article title AND zero opponent_* frames
             opp_wire = json.dumps(p2_after)
             assert moved_title.lower() not in opp_wire.lower()
-            assert any(m["type"] == "opponent_article" for m in p2_after)
-            assert any(
-                m["type"] == "opponent_click_flash" and m["link_id"] == "L1" for m in p2_after
+            forbidden_types = {"opponent_article", "opponent_click_flash", "opponent_scroll"}
+            for frame in [*race_msgs_1, *race_msgs_2, *p1_after, *p2_after]:
+                assert frame["type"] not in forbidden_types
+
+            # Explicit ancestor rollback by Player 1 back to Start node
+            ws1.send_json(
+                {
+                    "type": "rollback",
+                    "expected_node_id": new_own1["node_id"],
+                    "target_ancestor_id": own1["node_id"],
+                }
             )
-            assert any(m["type"] == "drama_alert" and m["kind"] == "move" for m in p2_after)
+            p1_rb = _drain_until(
+                ws1, lambda m: m["type"] == "own_article" and m["node_id"] == own1["node_id"]
+            )
+            p2_rb = _drain_until(
+                ws2, lambda m: m["type"] == "drama_alert" and m["kind"] == "rollback"
+            )
+            p2_rb_state = next(m for m in reversed(p2_rb) if m["type"] == "room_state")
+            opp_dead_nodes = [
+                n for n in p2_rb_state["teams"][team1_id]["nodes"] if n["status"] == "dead_end"
+            ]
+            assert len(opp_dead_nodes) == 1
+            assert opp_dead_nodes[0]["canonical_title"] is None
+            assert opp_dead_nodes[0]["display_title"] is None
+            assert opp_dead_nodes[0]["source_url"] is None
+            assert moved_title.lower() not in json.dumps(p2_rb).lower()
+
+            # Player 1 hops directly to Target to win -> WINNER_DECLARED
+            win_link = next(
+                item["link_id"]
+                for sec in p1_rb[-1]["link_sections"]
+                for item in sec["links"]
+                if item["target_title"] == target_title
+            )
+            ws1.send_json(
+                {
+                    "type": "navigate",
+                    "expected_node_id": own1["node_id"],
+                    "link_id": win_link,
+                }
+            )
+            _drain_until(
+                ws1, lambda m: m["type"] == "room_state" and m["phase"] == "WINNER_DECLARED"
+            )
+            p2_win_msgs = _drain_until(
+                ws2, lambda m: m["type"] == "room_state" and m["phase"] == "WINNER_DECLARED"
+            )
+            p2_win_state = p2_win_msgs[-1]
+            # Winner's dead-end detour title MUST remain hidden during WINNER_DECLARED
+            assert moved_title.lower() not in json.dumps(p2_win_state).lower()
+
+            # Invalid runner_up_action rejected cleanly
+            ws2.send_json({"type": "runner_up_action", "action": "forfeit"})
+            invalid_act = _drain_until(ws2, lambda m: m["type"] == "error")[-1]
+            assert invalid_act["code"] == "INVALID_ACTION"
+
+            # Runner-up chooses "continue" -> FINISHED_CONTINUE (winner path still hidden)
+            ws2.send_json({"type": "runner_up_action", "action": "continue"})
+            _drain_until(
+                ws1, lambda m: m["type"] == "room_state" and m["phase"] == "FINISHED_CONTINUE"
+            )
+            p2_cont = _drain_until(
+                ws2, lambda m: m["type"] == "room_state" and m["phase"] == "FINISHED_CONTINUE"
+            )[-1]
+            assert moved_title.lower() not in json.dumps(p2_cont).lower()
+
+            # Runner-up chooses "reveal" -> REVEAL unblurs all titles & source_url for both teams
+            ws2.send_json({"type": "runner_up_action", "action": "reveal"})
+            rev1 = _drain_until(
+                ws1, lambda m: m["type"] == "room_state" and m["phase"] == "REVEAL"
+            )[-1]
+            rev2 = _drain_until(
+                ws2, lambda m: m["type"] == "room_state" and m["phase"] == "REVEAL"
+            )[-1]
+            rev_dead = [n for n in rev2["teams"][team1_id]["nodes"] if n["status"] == "dead_end"]
+            assert rev_dead[0]["canonical_title"] == moved_title
+            assert rev_dead[0]["source_url"].startswith("https://en.wikipedia.org/wiki/")
+            assert len(rev1["awards"]) >= 1
 
 
 def test_host_disconnect_ends_room_for_remaining_players() -> None:
@@ -216,10 +386,13 @@ def test_ws_solo_rollback_reveal_play_again_and_reconnect() -> None:
             assert reset["teams"]["A"]["nodes"] == []
 
 
-def test_ws_non_host_reconnect_scroll_sync_and_malformed_json() -> None:
+def test_ws_non_host_reconnect_teammate_scroll_sync_and_malformed_json() -> None:
     with _make_client() as client:
         code = client.post("/api/rooms", json={"mode": "two_team"}).json()["room_code"]
-        with client.websocket_connect(f"/ws/{code}") as ws1:
+        with (
+            client.websocket_connect(f"/ws/{code}") as ws1,
+            client.websocket_connect(f"/ws/{code}") as ws3,
+        ):
             ws1.send_json({"type": "join", "nickname": "Alice", "client_token": "tok-a"})
             _drain_until(ws1, lambda m: m["type"] == "room_state")
 
@@ -227,6 +400,11 @@ def test_ws_non_host_reconnect_scroll_sync_and_malformed_json() -> None:
                 ws2.send_json({"type": "join", "nickname": "Bob", "client_token": "tok-b"})
                 _drain_until(ws1, lambda m: m["type"] == "room_state" and len(m["players"]) == 2)
                 _drain_until(ws2, lambda m: m["type"] == "room_state" and len(m["players"]) == 2)
+
+                ws3.send_json({"type": "join", "nickname": "Charlie", "client_token": "tok-c"})
+                _drain_until(ws1, lambda m: m["type"] == "room_state" and len(m["players"]) == 3)
+                _drain_until(ws2, lambda m: m["type"] == "room_state" and len(m["players"]) == 3)
+                _drain_until(ws3, lambda m: m["type"] == "room_state" and len(m["players"]) == 3)
 
                 # Malformed JSON returns structured error without dropping socket
                 ws2.send_text("{not-valid-json")
@@ -236,28 +414,162 @@ def test_ws_non_host_reconnect_scroll_sync_and_malformed_json() -> None:
                 ws1.send_json({"type": "host_assign_teams"})
                 _drain_until(ws1, lambda m: m["phase"] == "TEAM_ASSIGNMENT")
                 _drain_until(ws2, lambda m: m["phase"] == "TEAM_ASSIGNMENT")
+                _drain_until(ws3, lambda m: m["phase"] == "TEAM_ASSIGNMENT")
 
                 ws1.send_json({"type": "host_confirm_teams"})
-                _drain_until(ws1, lambda m: m["phase"] == "PAGE_PICK")
-                _drain_until(ws2, lambda m: m["phase"] == "PAGE_PICK")
+                st1 = _drain_until(ws1, lambda m: m["phase"] == "PAGE_PICK")[-1]
+                st2 = _drain_until(ws2, lambda m: m["phase"] == "PAGE_PICK")[-1]
+                st3 = _drain_until(ws3, lambda m: m["phase"] == "PAGE_PICK")[-1]
 
-                ws1.send_json({"type": "pick_page", "title": "Roger Federer"})
+                sockets_by_pid = {
+                    st1["self"]["player_id"]: (ws1, st1["self"]),
+                    st2["self"]["player_id"]: (ws2, st2["self"]),
+                    st3["self"]["player_id"]: (ws3, st3["self"]),
+                }
+                # Identify the 2-person team (Driver + Viewer) and 1-person opposing team
+                team_a_members = [
+                    (ws, info) for ws, info in sockets_by_pid.values() if info["team_id"] == "A"
+                ]
+                team_b_members = [
+                    (ws, info) for ws, info in sockets_by_pid.values() if info["team_id"] == "B"
+                ]
+                duo_team, solo_opp_team = (
+                    (team_a_members, team_b_members)
+                    if len(team_a_members) == 2
+                    else (team_b_members, team_a_members)
+                )
+                duo_driver_ws = next(ws for ws, info in duo_team if info["is_driver"])
+                duo_viewer_ws = next(ws for ws, info in duo_team if not info["is_driver"])
+                opp_driver_ws = solo_opp_team[0][0]
+
+                duo_driver_ws.send_json({"type": "pick_page", "title": "Roger Federer"})
                 _drain_until(ws1, lambda m: m["type"] == "room_state")
                 _drain_until(ws2, lambda m: m["type"] == "room_state")
-                ws2.send_json({"type": "pick_page", "title": "Banana"})
-                _drain_until(ws1, lambda m: m["type"] == "opponent_article")
-                _drain_until(ws2, lambda m: m["type"] == "opponent_article")
+                _drain_until(ws3, lambda m: m["type"] == "room_state")
 
-                # Scroll sync clamps out-of-range values
-                ws1.send_json({"type": "scroll_sync", "scroll_ratio": 2.5})
-                scroll = _drain_until(ws2, lambda m: m["type"] == "opponent_scroll")[-1]
-                assert scroll["scroll_ratio"] == 1.0
+                opp_driver_ws.send_json({"type": "pick_page", "title": "Banana"})
+                duo_own = _drain_until(duo_driver_ws, lambda m: m["type"] == "own_article")[-1]
+                _drain_until(duo_viewer_ws, lambda m: m["type"] == "own_article")
+                _drain_until(opp_driver_ws, lambda m: m["type"] == "own_article")
 
-            # Bob disconnected; reconnects mid-race and gets restored as Driver + resynced articles
-            _drain_until(ws1, lambda m: m["type"] == "room_state")
+                # Viewer scroll_sync is ignored; Driver scroll_sync clamps & reaches Viewer ONLY
+                duo_viewer_ws.send_json({"type": "scroll_sync", "scroll_ratio": 0.42})
+                duo_driver_ws.send_json({"type": "scroll_sync", "scroll_ratio": 2.5})
+                viewer_scroll = _drain_until(
+                    duo_viewer_ws, lambda m: m["type"] == "teammate_scroll"
+                )[-1]
+                assert viewer_scroll["scroll_ratio"] == 1.0
+
+                # Sentinel move confirms neither Driver nor Opponent queued scroll frames
+                duo_driver_ws.send_json(
+                    {
+                        "type": "navigate",
+                        "expected_node_id": duo_own["node_id"],
+                        "link_id": "L1",
+                    }
+                )
+                driver_batch = _drain_until(
+                    duo_driver_ws,
+                    lambda m: m["type"] == "own_article" and m["node_id"] != duo_own["node_id"],
+                )
+                viewer_batch = _drain_until(
+                    duo_viewer_ws,
+                    lambda m: m["type"] == "own_article" and m["node_id"] != duo_own["node_id"],
+                )
+                opp_batch = _drain_until(
+                    opp_driver_ws, lambda m: m["type"] == "drama_alert" and m["kind"] == "move"
+                )
+                assert not any(m["type"] == "teammate_scroll" for m in driver_batch)
+                assert not any(
+                    m["type"]
+                    in {
+                        "opponent_scroll",
+                        "teammate_scroll",
+                        "opponent_article",
+                        "opponent_click_flash",
+                    }
+                    for m in opp_batch
+                )
+
+                # Explicit team_handoff_driver over WebSocket promotes Viewer to Driver
+                duo_viewer_info = next(info for _ws, info in duo_team if not info["is_driver"])
+                duo_driver_ws.send_json(
+                    {
+                        "type": "team_handoff_driver",
+                        "target_player_id": duo_viewer_info["player_id"],
+                    }
+                )
+                _drain_until(
+                    duo_viewer_ws,
+                    lambda m: m["type"] == "room_state" and m["self"]["is_driver"] is True,
+                )
+                _drain_until(
+                    duo_driver_ws,
+                    lambda m: m["type"] == "room_state" and m["self"]["is_driver"] is False,
+                )
+                _drain_until(opp_driver_ws, lambda m: m["type"] == "room_state")
+
+                # New Driver (former Viewer) can now roll back to Start and hop again to depth 1
+                depth1_own = viewer_batch[-1]
+                duo_viewer_ws.send_json(
+                    {
+                        "type": "rollback",
+                        "expected_node_id": depth1_own["node_id"],
+                        "target_ancestor_id": None,
+                    }
+                )
+                rb_own = _drain_until(
+                    duo_viewer_ws,
+                    lambda m: m["type"] == "own_article" and m["node_id"] == duo_own["node_id"],
+                )[-1]
+                _drain_until(
+                    duo_driver_ws,
+                    lambda m: m["type"] == "own_article" and m["node_id"] == duo_own["node_id"],
+                )
+                _drain_until(
+                    opp_driver_ws, lambda m: m["type"] == "drama_alert" and m["kind"] == "rollback"
+                )
+                duo_viewer_ws.send_json(
+                    {
+                        "type": "navigate",
+                        "expected_node_id": rb_own["node_id"],
+                        "link_id": "L1",
+                    }
+                )
+                hopped_again = _drain_until(
+                    duo_viewer_ws,
+                    lambda m: m["type"] == "own_article" and m["node_id"] != rb_own["node_id"],
+                )[-1]
+                _drain_until(
+                    duo_driver_ws,
+                    lambda m: (
+                        m["type"] == "own_article" and m["node_id"] == hopped_again["node_id"]
+                    ),
+                )
+                _drain_until(
+                    opp_driver_ws, lambda m: m["type"] == "drama_alert" and m["kind"] == "move"
+                )
+                bob_on_duo = any(info["nickname"] == "Bob" for _ws, info in duo_team)
+
+            # Bob disconnected; reconnects mid-race and gets resynced room_state + own_article only
             with client.websocket_connect(f"/ws/{code}") as ws2_rejoin:
                 ws2_rejoin.send_json({"type": "join", "nickname": "Bob", "client_token": "tok-b"})
-                msgs = _drain_until(ws2_rejoin, lambda m: m["type"] == "opponent_article")
-                rejoined_state = next(m for m in msgs if m["type"] == "room_state")
-                assert rejoined_state["self"]["is_driver"] is True
-                assert any(m["type"] == "own_article" for m in msgs)
+                msgs = _drain_until(ws2_rejoin, lambda m: m["type"] == "own_article")
+                assert any(m["type"] == "room_state" for m in msgs)
+                assert not any(m["type"] == "opponent_article" for m in msgs)
+                rejoined_own = msgs[-1]
+                if bob_on_duo:
+                    assert len(rejoined_own["active_path"]) == 2
+                    assert rejoined_own["node_id"] == hopped_again["node_id"]
+                _drain_until(
+                    ws1,
+                    lambda m: (
+                        m["type"] == "room_state" and all(p["connected"] for p in m["players"])
+                    ),
+                )
+                _drain_until(
+                    ws3,
+                    lambda m: (
+                        m["type"] == "room_state" and all(p["connected"] for p in m["players"])
+                    ),
+                )

@@ -102,6 +102,9 @@ async def test_secret_pick_coin_flip_navigation_rollback_alerts_and_win_continue
     # Switzerland links directly to Banana -> triggers Match Point! to Team B ONLY
     res_a1 = await mgr.navigate(room.room_code, driver_a, start_a, "L1")
     assert res_a1.article.canonical_title == "Switzerland"
+    assert not hasattr(res_a1, "clicked_link_id")
+    assert res_a1.node.clicked_link_id == "L1"
+    assert room.events[-1].clicked_link_id == "L1"
     assert any(a.kind == "move" for a in res_a1.opponent_alerts)
     assert any(a.kind == "match_point" for a in res_a1.opponent_alerts)
     assert not any(a.kind == "match_point" for a in res_a1.own_alerts)
