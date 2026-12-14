@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Wiki Chase — {% if mode == "room_not_found" %}Room Not Found{% else %}Access Required{% endif %}</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="{{ asset_base }}/css/styles.css" />
+</head>
+<body class="landing-body">
+  <a class="skip-link" href="#gate-main">Skip to main content</a>
+  <header class="site-header">
+    <div class="brand">
+      <div class="brand-identity">
+        <span class="brand-mark" aria-hidden="true">W</span>
+        <div>
+          <h1>Wiki Chase</h1>
+          <p class="brand-subtitle">Head-to-Head Wikipedia Link Racing</p>
+        </div>
+      </div>
+      <span class="brand-pill">Invite Only</span>
+    </div>
+  </header>
+
+  <main id="gate-main" class="room-main">
+    <section class="centered-stage">
+      <div class="card card-narrow stack-md">
+        {% if mode == "room_not_found" %}
+        <div>
+          <div class="stage-kicker">Invite Link{% if room_code %} <code class="room-code-pill">{{ room_code }}</code>{% endif %}</div>
+          <h2>Room Not Found</h2>
+          <p class="helper-text">
+            This game room does not exist or has already ended. Ask your host for an active invite link,
+            or enter the host access code below to start a new game.
+          </p>
+        </div>
+        {% else %}
+        <div>
+          <div class="stage-kicker">Private Access</div>
+          <h2>Enter Access Code</h2>
+          <p class="helper-text">
+            Wiki Chase is invite-only. Enter the host access code to create a game, or open a live
+            <code>/room/&lt;CODE&gt;</code> invite link from your host to join directly.
+          </p>
+        </div>
+        {% endif %}
+
+        <form method="post" action="/access/unlock" class="stack-md">
+          <div class="field">
+            <label for="access-code-input">Access Code</label>
+            <input
+              id="access-code-input"
+              name="code"
+              type="password"
+              maxlength="256"
+              required
+              autocomplete="current-password"
+              aria-describedby="access-gate-error"
+              placeholder="Enter access code"
+            />
+          </div>
+          <button type="submit" class="btn btn-primary">Unlock Wiki Chase</button>
+          {% if error_message %}
+          <p class="form-error" id="access-gate-error" role="alert">{{ error_message }}</p>
+          {% else %}
+          <p class="form-error" id="access-gate-error" role="alert" hidden></p>
+          {% endif %}
+        </form>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

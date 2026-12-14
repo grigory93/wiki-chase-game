@@ -36,6 +36,10 @@ def test_http_health_create_room_search_and_random() -> None:
         assert health.status_code == 200
         assert health.json() == {"status": "ok"}
 
+        gfe_health = client.get("/health")
+        assert gfe_health.status_code == 200
+        assert gfe_health.json() == {"status": "ok"}
+
         home = client.get("/")
         assert home.status_code == 200
         assert "CC BY-SA 4.0" in home.text

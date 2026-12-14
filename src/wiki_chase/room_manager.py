@@ -167,6 +167,11 @@ class RoomManager:
             raise RoomError("ROOM_NOT_FOUND", "Room does not exist or has expired.")
         return room
 
+    def has_active_room(self, room_code: str) -> bool:
+        """Return True iff room_code refers to an active (non-ENDED) room."""
+        room = self._rooms.get(room_code.upper())
+        return room is not None and room.phase != RoomPhase.ENDED
+
     def evict_idle_rooms(self) -> list[str]:
         """Evict idle, ended, or abandoned empty rooms and return evicted room codes."""
         now = time.monotonic()

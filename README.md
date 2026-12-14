@@ -9,12 +9,13 @@ A real-time, head-to-head Wikipedia link-racing game for two teams (plus Solo Ti
 - **Strict Single-Path & Post-Game Reveal:** Server-authoritative navigation (`link_id` only), full dead-end branch history, unblurred side-by-side post-game trace trees, and 3 deterministic awards (`Winner`, `Biggest Rabbit Hole`, `Most Detours`).
 - **Zero Login, Zero Database:** Join with a nickname, auto-split into Team A & Team B, all state held cleanly in memory.
 
-## Specification & Planning Docs
+## Specification, Architecture & Operations Docs
 - [docs/spec/README.md](docs/spec/README.md)
 - [docs/spec/001-v1-core-game/SPEC.md](docs/spec/001-v1-core-game/SPEC.md)
 - [docs/spec/002-v2-focused-ui-ux/SPEC.md](docs/spec/002-v2-focused-ui-ux/SPEC.md)
-- [docs/spec/002-v2-focused-ui-ux/plan.md](docs/spec/002-v2-focused-ui-ux/plan.md)
-- [docs/spec/002-v2-focused-ui-ux/tasks.md](docs/spec/002-v2-focused-ui-ux/tasks.md)
+- [docs/spec/003-gcp-cicd-deploy/SPEC.md](docs/spec/003-gcp-cicd-deploy/SPEC.md)
+- [docs/adr/001-gcp-cicd-cloud-run-architecture.md](docs/adr/001-gcp-cicd-cloud-run-architecture.md)
+- [docs/runbooks/gcp-deployment-and-operations.md](docs/runbooks/gcp-deployment-and-operations.md)
 - [docs/BACKLOG.md](docs/BACKLOG.md) — known edge cases, follow-up decisions, and future improvements
 
 ## Local Development
@@ -41,20 +42,36 @@ uv run pytest -v
 uv run pip-audit
 ```
 
-## Deploy to Google Cloud Run
+## CI/CD & Deploy to Google Cloud Run
 
-Because active room state lives in memory, deploy as a single container instance (`--max-instances=1`) with scale-to-zero (`--min-instances=0`) and 60-minute WebSocket timeout (`--timeout=3600`):
-
-```bash
-chmod +x deploy.sh
-GCP_PROJECT_ID=your-gcp-project-id GCP_REGION=us-central1 ./deploy.sh
-```
-
-To roll back to a previous Cloud Run revision:
+Wiki Chase ships to **Google Cloud Run** via a verified supply-chain pipeline:
+- **Cloud Build (`cloudbuild.yaml`)**: Secret scan, `ruff`, `pytest`, `pip-audit`, multi-stage container build, Artifact Registry push with SLSA provenance (`requestedVerifyOption: VERIFIED`), and SPDX 2.3 SBOM export.
+- **Staged Immutable Promotion**: Deploys the immutable `@sha256` digest to **Staging** (`wiki-chase-game-staging`) for automated HTTP + WebSocket smoke testing, then promotes the exact verified digest to **Production** (`wiki-chase-game`) with **Binary Authorization** (`ENFORCED_BLOCK_AND_AUDIT_LOG`).
+- **Keyless GitHub Actions CD (`.github/workflows/cd.yml`)**: Authenticates via OIDC Workload Identity Federation (zero JSON keys) and dedicated least-privilege service accounts.
+- **Single-Instance WebSocket Runtime**: Because active room state lives in memory, both environments deploy with `--max-instances=1`, `--min-instances=0`, `--concurrency=100`, `--timeout=3600`, and `/health` probes.
 
 ```bash
-GCP_PROJECT_ID=your-gcp-project-id GCP_REGION=us-central1 ./deploy.sh --rollback <REVISION_NAME>
+# 1. One-time idempotent GCP bootstrap (APIs, Artifact Registry, SAs, IAM, WIF, Cloud Monitoring alerts)
+GCP_PROJECT_ID=wiki-2-teams-game GCP_REGION=us-central1 ./scripts/gcp/bootstrap.sh
+
+# 2. Verified Cloud Build + deploy to Staging (with automated HTTP + WebSocket smoke test)
+GCP_PROJECT_ID=wiki-2-teams-game GCP_REGION=us-central1 ./deploy.sh --env staging
+
+# 3. Enable Production Binary Authorization (after first verified Cloud Build)
+GCP_PROJECT_ID=wiki-2-teams-game ./scripts/gcp/setup-binauthz.sh
+
+# 4. Promote / deploy to Production (with Binary Authorization & smoke test)
+GCP_PROJECT_ID=wiki-2-teams-game GCP_REGION=us-central1 ./deploy.sh --env prod
+
+# Instant zero-downtime rollback (auto-selects previous ready revision or accepts an explicit revision)
+GCP_PROJECT_ID=wiki-2-teams-game GCP_REGION=us-central1 ./deploy.sh --rollback
+
+# View or rotate the invite-only access passcode stored in GCP Secret Manager
+GCP_PROJECT_ID=wiki-2-teams-game ./scripts/gcp/access-code.sh show
+GCP_PROJECT_ID=wiki-2-teams-game ./scripts/gcp/access-code.sh rotate
 ```
+
+See [docs/runbooks/gcp-deployment-and-operations.md](docs/runbooks/gcp-deployment-and-operations.md) for the full Shipping & Launch checklist, SLO thresholds, monitoring queries, and troubleshooting guide, and [infra/terraform/README.md](infra/terraform/README.md) for Terraform IaC.
 
 ## Attribution
 Wikipedia article content is retrieved live from [English Wikipedia](https://en.wikipedia.org/) and licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) by Wikipedia contributors.

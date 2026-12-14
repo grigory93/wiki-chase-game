@@ -22,6 +22,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from wiki_chase.access_gate import AccessGateConfig, install_access_gate
 from wiki_chase.config import Settings
 from wiki_chase.models import CreateRoomRequest, CreateRoomResponse, GameMode, RoomPhase
 from wiki_chase.room_manager import RoomError, RoomManager
@@ -335,6 +336,21 @@ def create_app(
     app.mount(asset_base, StaticFiles(directory=str(_STATIC_DIR)), name="assets")
     app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
 
+    # Isolated passcode access gate (registered BEFORE security_headers_middleware so
+    # Starlette's LIFO ordering ensures strict security headers wrap all gate responses).
+    install_access_gate(
+        app,
+        config=AccessGateConfig(
+            access_code=cfg.access_code,
+            access_code_file=cfg.access_code_file,
+            access_cookie_ttl_seconds=cfg.access_cookie_ttl_seconds,
+            room_access_cookie_ttl_seconds=cfg.room_access_cookie_ttl_seconds,
+        ),
+        templates=templates,
+        asset_base=asset_base,
+        room_exists=room_manager.has_active_room,
+    )
+
     @app.middleware("http")
     async def security_headers_middleware(request: Request, call_next: Any) -> Any:
         response = await call_next(request)
@@ -343,14 +359,20 @@ def create_app(
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
-        if request.url.path.startswith("/assets/"):
-            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
-        else:
-            response.headers["Cache-Control"] = "no-cache"
         if (
-            request.url.scheme == "https"
-            or request.headers.get("x-forwarded-proto", "").lower() == "https"
+            request.url.path.startswith("/assets/")
+            and response.status_code == 200
+            and request.method in {"GET", "HEAD"}
         ):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        elif "cache-control" not in response.headers:
+            response.headers["Cache-Control"] = "no-cache"
+        forwarded_proto = [
+            p.strip().lower()
+            for p in request.headers.get("x-forwarded-proto", "").split(",")
+            if p.strip()
+        ]
+        if request.url.scheme == "https" or (forwarded_proto and forwarded_proto[-1] == "https"):
             response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         return response
 
@@ -375,8 +397,10 @@ def create_app(
         logger.exception("Unhandled HTTP exception", exc_info=exc)
         return _error_json(500, "INTERNAL_ERROR", "An unexpected error occurred.")
 
+    @app.get("/health")
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
+        # /health is safe through Google Cloud Run GFE (which reserves /healthz externally).
         return {"status": "ok"}
 
     @app.get("/favicon.ico", include_in_schema=False)

@@ -1,0 +1,31 @@
+# Cloud Build source upload exclusions.
+# Note: tests/ is intentionally kept so cloudbuild.yaml can execute pytest;
+# .dockerignore excludes tests/ from the final production container image.
+.git/
+.gitignore
+.github/
+.venv/
+.agents/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*credentials*.json
+*service-account*.json
+.terraform/
+*.tfstate
+*.tfstate.*
+tfplan
+tfdestroy
+.DS_Store
+docs/
+infra/
+scripts/
+skills-lock.json
+deploy.sh

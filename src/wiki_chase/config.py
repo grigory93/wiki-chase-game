@@ -47,3 +47,9 @@ class Settings(BaseSettings):
     max_wiki_response_bytes: int = Field(default=10 * 1024 * 1024, ge=65536)
     max_ws_message_bytes: int = Field(default=16384, ge=1024)
     enable_openapi_docs: bool = Field(default=False)
+
+    # Optional isolated access gate (disabled when both are empty)
+    access_code: str = Field(default="")
+    access_code_file: str = Field(default="")
+    access_cookie_ttl_seconds: int = Field(default=2592000, ge=60)
+    room_access_cookie_ttl_seconds: int = Field(default=14400, ge=60)

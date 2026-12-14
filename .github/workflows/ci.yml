@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main]
+    branches: [main, "feat/**"]
 
 permissions:
   contents: read
@@ -14,6 +14,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Secret scan and shell syntax check
+        run: |
+          bash -n deploy.sh scripts/gcp/*.sh
+          bash -c 'source scripts/gcp/common.sh && scan_for_secrets'
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
@@ -43,6 +48,10 @@ jobs:
     needs: lint-and-test
     steps:
       - uses: actions/checkout@v4
+
+      - name: Validate Cloud Build and GCP policy configs
+        run: |
+          python3 -c "import json, yaml; yaml.safe_load(open('cloudbuild.yaml')); yaml.safe_load(open('infra/gcp/binauthz-policy.yaml')); json.load(open('infra/gcp/ar-cleanup-policy.json')); json.load(open('infra/gcp/monitoring/alert-policies.json')); print('GCP configs valid')"
 
       - name: Build production Cloud Run container
         run: docker build --tag wiki-chase-game:ci .
