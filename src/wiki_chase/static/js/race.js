@@ -288,6 +288,10 @@ export class RaceViewController {
 
     clearTraceCache(document.getElementById("minimap-own"));
     clearTraceCache(document.getElementById("minimap-opp"));
+    const ownInspector = document.getElementById("inspector-own");
+    const oppInspector = document.getElementById("inspector-opp");
+    if (ownInspector) ownInspector.textContent = "";
+    if (oppInspector) oppInspector.textContent = "";
     this._syncInteractiveControls();
   }
 
@@ -521,6 +525,17 @@ export class RaceViewController {
     window.setTimeout(() => {
       toast.remove();
     }, 4200);
+  }
+
+  showJoinToast(message) {
+    if (!this.toastStackEl || !message) return;
+    const toast = document.createElement("div");
+    toast.className = "drama-toast kind-player_joined";
+    toast.textContent = message;
+    this.toastStackEl.appendChild(toast);
+    window.setTimeout(() => {
+      toast.remove();
+    }, 3500);
   }
 
   showPaneError(message) {

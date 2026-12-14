@@ -7,9 +7,16 @@
  * - WAI-ARIA 1.2 compliant combobox autocomplete across all 3 picker inputs
  */
 
+import { clearRevealCelebration, triggerRevealCelebration } from "./celebration.js";
 import { RaceViewController } from "./race.js";
 import { getOrCreateTabToken } from "./session.js";
-import { clampAndScrollTrace, formatMs, renderRevealView, renderTraceSvg } from "./trace.js";
+import {
+  clampAndScrollTrace,
+  formatMs,
+  renderRevealView,
+  renderTraceSvg,
+  updateTraceScrollFades,
+} from "./trace.js";
 
 const roomCode = document.body.dataset.roomCode || "";
 const SUPERSEDED_CLOSE_CODE = 4001;
@@ -25,6 +32,7 @@ let serverOffsetMs = 0;
 let countdownDeadlineLocalMs = 0;
 let minimapUserToggled = false;
 let activeViewName = null;
+let statusHideTimer = null;
 
 const views = {
   join: document.getElementById("view-join"),
@@ -43,6 +51,21 @@ const raceView = new RaceViewController({ sendMessage });
 
 function getStoredNickname() {
   return sessionStorage.getItem(`wiki_chase_nick_${roomCode}`) || "";
+}
+
+function safeHttpUrl(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.href;
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 function setStoredNickname(nick) {
@@ -80,12 +103,22 @@ function showView(name) {
   }
 }
 
-function showStatus(text) {
+function showStatus(text, { autoHideMs = 0 } = {}) {
+  window.clearTimeout(statusHideTimer);
+  statusHideTimer = null;
   statusBar.textContent = text;
   statusBar.hidden = false;
+  if (autoHideMs > 0) {
+    statusHideTimer = window.setTimeout(() => {
+      statusHideTimer = null;
+      hideStatus();
+    }, autoHideMs);
+  }
 }
 
 function hideStatus() {
+  window.clearTimeout(statusHideTimer);
+  statusHideTimer = null;
   statusBar.textContent = "";
   statusBar.hidden = true;
 }
@@ -213,9 +246,17 @@ function handleServerMessage(msg) {
       if (phaseChanged && msg.phase !== "PAGE_PICK") {
         closeAllComboboxes();
       }
+      if (phaseChanged && msg.phase !== "REVEAL") {
+        clearRevealCelebration({
+          headerEl: document.getElementById("reveal-header"),
+          confettiEl: document.getElementById("reveal-confetti"),
+          trophyEl: document.getElementById("reveal-trophy"),
+        });
+      }
 
+      const justEnteredReveal = phaseChanged && msg.phase === "REVEAL";
       lastPhase = msg.phase;
-      renderRoomState(msg);
+      renderRoomState(msg, { justEnteredReveal });
       break;
     }
     case "own_article":
@@ -227,6 +268,19 @@ function handleServerMessage(msg) {
     case "drama_alert":
       raceView.showDramaAlert(msg);
       break;
+    case "player_joined": {
+      const joinedText = `${msg.nickname || "A player"} joined ${msg.team_name || "the match"}`;
+      const announcer = document.getElementById("sr-live-announcer");
+      if (announcer) {
+        announcer.textContent = joinedText;
+      }
+      if (activeViewName === "race") {
+        raceView.showJoinToast(joinedText);
+      } else {
+        showStatus(joinedText, { autoHideMs: 3500 });
+      }
+      break;
+    }
     case "room_ended":
       hasEnded = true;
       raceView.clearPendingAction();
@@ -253,6 +307,12 @@ function handleError(msg) {
     showView("join");
     return;
   }
+  if (phase === "TEAM_ASSIGNMENT") {
+    const teamErr = document.getElementById("lobby-team-error");
+    teamErr.textContent = msg.message;
+    teamErr.hidden = false;
+    return;
+  }
   if (phase === "PAGE_PICK") {
     const pickErr = document.getElementById("pick-error");
     pickErr.textContent = msg.message;
@@ -263,11 +323,10 @@ function handleError(msg) {
     raceView.showPaneError(msg.message);
     return;
   }
-  showStatus(msg.message);
-  window.setTimeout(hideStatus, 4000);
+  showStatus(msg.message, { autoHideMs: 4000 });
 }
 
-function renderRoomState(state) {
+function renderRoomState(state, { justEnteredReveal = false } = {}) {
   if (state.phase === "ENDED") {
     hasEnded = true;
     document.getElementById("ended-reason").textContent = state.end_reason || "Game over.";
@@ -307,7 +366,7 @@ function renderRoomState(state) {
 
   if (state.phase === "REVEAL") {
     showView("reveal");
-    renderReveal(state);
+    renderReveal(state, { animateCelebration: justEnteredReveal });
   }
 }
 
@@ -365,27 +424,72 @@ function renderLobby(state) {
   assignSection.hidden = !isAssign;
   rosterSection.hidden = isAssign;
 
+  const lobbyTeamErr = document.getElementById("lobby-team-error");
+  if (!isAssign) {
+    lobbyTeamErr.hidden = true;
+    lobbyTeamErr.textContent = "";
+  }
+
   if (isAssign) {
     const isHost = Boolean(state.self.is_host);
-    for (const [tid, listId, headingId, editWrapId, inputId] of [
-      ["A", "assign-team-a", "assign-team-a-heading", "team-a-name-edit", "team-a-name-input"],
-      ["B", "assign-team-b", "assign-team-b-heading", "team-b-name-edit", "team-b-name-input"],
-    ]) {
-      const ul = document.getElementById(listId);
-      ul.textContent = "";
-      const team = state.teams[tid];
-      const heading = document.getElementById(headingId);
-      const editWrap = document.getElementById(editWrapId);
-      const nameInput = document.getElementById(inputId);
-      heading.textContent = team.name;
-      heading.hidden = isHost;
-      editWrap.hidden = !isHost;
-      if (isHost && document.activeElement !== nameInput) {
-        nameInput.value = team.name;
+    const teamCardSlots = [
+      {
+        tid: "A",
+        list: document.getElementById("assign-team-a"),
+        heading: document.getElementById("assign-team-a-heading"),
+        editWrap: document.getElementById("team-a-name-edit"),
+        nameInput: document.getElementById("team-a-name-input"),
+        details: document.getElementById("team-a-details"),
+        badge: document.getElementById("team-a-details-badge"),
+        linkInput: document.getElementById("team-a-link-input"),
+        notesInput: document.getElementById("team-a-notes-input"),
+        preview: document.getElementById("team-a-info-preview"),
+      },
+      {
+        tid: "B",
+        list: document.getElementById("assign-team-b"),
+        heading: document.getElementById("assign-team-b-heading"),
+        editWrap: document.getElementById("team-b-name-edit"),
+        nameInput: document.getElementById("team-b-name-input"),
+        details: document.getElementById("team-b-details"),
+        badge: document.getElementById("team-b-details-badge"),
+        linkInput: document.getElementById("team-b-link-input"),
+        notesInput: document.getElementById("team-b-notes-input"),
+        preview: document.getElementById("team-b-info-preview"),
+      },
+    ];
+
+    for (const slot of teamCardSlots) {
+      slot.list.textContent = "";
+      const team = state.teams[slot.tid];
+
+      slot.heading.textContent = team.name;
+      slot.heading.hidden = isHost;
+      slot.editWrap.hidden = !isHost;
+      slot.details.hidden = !isHost;
+
+      if (isHost) {
+        if (document.activeElement !== slot.nameInput) {
+          slot.nameInput.value = team.name;
+        }
+        if (document.activeElement !== slot.linkInput) {
+          slot.linkInput.value = team.meeting_url || "";
+        }
+        if (document.activeElement !== slot.notesInput) {
+          slot.notesInput.value = team.notes || "";
+        }
+        const hasExtras = Boolean(team.meeting_url || team.notes);
+        slot.badge.textContent = hasExtras ? "saved" : "optional";
+        slot.badge.classList.toggle("is-saved", hasExtras);
+        slot.preview.hidden = true;
+        slot.preview.textContent = "";
+      } else {
+        renderTeamInfoPreview(slot.preview, team);
       }
-      const members = state.players.filter((p) => p.team_id === tid);
+
+      const members = state.players.filter((p) => p.team_id === slot.tid);
       for (const m of members) {
-        ul.appendChild(
+        slot.list.appendChild(
           createPlayerChip(m, { isDriver: team.driver_player_id === m.player_id })
         );
       }
@@ -410,6 +514,32 @@ function renderLobby(state) {
   btnAssign.disabled = connectedCount < 2;
   btnReshuffle.hidden = !isAssign;
   btnConfirm.hidden = !isAssign;
+}
+
+function renderTeamInfoPreview(container, team) {
+  container.textContent = "";
+  const safeUrl = safeHttpUrl(team?.meeting_url);
+  const notes = team?.notes || "";
+  if (!safeUrl && !notes) {
+    container.hidden = true;
+    return;
+  }
+  if (safeUrl) {
+    const link = document.createElement("a");
+    link.className = "team-call-link";
+    link.href = safeUrl;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = "Join Team Call ↗";
+    container.appendChild(link);
+  }
+  if (notes) {
+    const noteEl = document.createElement("p");
+    noteEl.className = "team-notes-text";
+    noteEl.textContent = notes;
+    container.appendChild(noteEl);
+  }
+  container.hidden = false;
 }
 
 function renderPagePick(state) {
@@ -444,6 +574,26 @@ function renderPagePick(state) {
   }
 
   const ownTeam = state.teams[state.self.team_id];
+  const pickTeamInfo = document.getElementById("pick-team-info");
+  const pickTeamLink = document.getElementById("pick-team-link");
+  const pickTeamNotes = document.getElementById("pick-team-notes");
+  const ownSafeUrl = safeHttpUrl(ownTeam?.meeting_url);
+  const ownNotes = ownTeam?.notes || "";
+  if (ownSafeUrl) {
+    pickTeamLink.href = ownSafeUrl;
+    pickTeamLink.hidden = false;
+  } else {
+    pickTeamLink.hidden = true;
+  }
+  if (ownNotes) {
+    pickTeamNotes.textContent = ownNotes;
+    pickTeamNotes.hidden = false;
+  } else {
+    pickTeamNotes.textContent = "";
+    pickTeamNotes.hidden = true;
+  }
+  pickTeamInfo.hidden = !ownSafeUrl && !ownNotes;
+
   const canPick = state.self.is_driver;
   if (!canPick) {
     twoTeamCombo.closeAndAbort();
@@ -531,7 +681,8 @@ function renderRaceHud(state) {
     state.phase === "RACING" ||
     (state.phase === "FINISHED_CONTINUE" && state.winner_team_id !== ownTeamId);
 
-  raceView.setPermissions({ isDriver: state.self.is_driver, canNavigate });  raceView.syncTeamContext({
+  raceView.setPermissions({ isDriver: state.self.is_driver, canNavigate });
+  raceView.syncTeamContext({
     ownTeamId,
     oppTeamId,
     oppFinished: Boolean(oppTeam && oppTeam.finished_at_ms != null),
@@ -560,6 +711,29 @@ function renderRaceHud(state) {
   } else {
     handoffWrap.hidden = true;
   }
+
+  // Read-only Team Call Link & Note chips in Race HUD (hidden completely when unset)
+  const hudTeamInfo = document.getElementById("hud-team-info");
+  const hudTeamLink = document.getElementById("hud-team-link");
+  const hudNotesWrap = document.getElementById("hud-team-notes-wrap");
+  const hudNotesText = document.getElementById("hud-team-notes-text");
+  const raceSafeUrl = !isSolo ? safeHttpUrl(ownTeam?.meeting_url) : null;
+  const raceNotes = !isSolo ? ownTeam?.notes || "" : "";
+  if (raceSafeUrl) {
+    hudTeamLink.href = raceSafeUrl;
+    hudTeamLink.hidden = false;
+  } else {
+    hudTeamLink.hidden = true;
+  }
+  if (raceNotes) {
+    hudNotesText.textContent = raceNotes;
+    hudNotesWrap.hidden = false;
+  } else {
+    hudNotesText.textContent = "";
+    hudNotesWrap.open = false;
+    hudNotesWrap.hidden = true;
+  }
+  hudTeamInfo.hidden = !raceSafeUrl && !raceNotes;
 
   // Winner / Runner-up continue banner
   const winnerBanner = document.getElementById("winner-banner");
@@ -608,6 +782,7 @@ function renderLiveTraces(state) {
     teamColor: ownTeamId === "A" ? "#1d4ed8" : "#c2410c",
     onRollbackToNode: canRollback ? (ancestorId) => raceView.requestRollback(ancestorId) : null,
     targetTitle: state.target_title,
+    inspectorEl: document.getElementById("inspector-own"),
   });
 
   if (!isSolo && oppTeam) {
@@ -619,6 +794,7 @@ function renderLiveTraces(state) {
       compact: true,
       teamColor: oppTeamId === "A" ? "#1d4ed8" : "#c2410c",
       targetTitle: state.target_title,
+      inspectorEl: document.getElementById("inspector-opp"),
     });
   }
 }
@@ -634,6 +810,10 @@ window.addEventListener("resize", () => {
     traceResizeRaf = 0;
     if (roomState && isRacePhase(roomState.phase)) {
       renderLiveTraces(roomState);
+    } else if (roomState && roomState.phase === "REVEAL") {
+      for (const host of document.querySelectorAll("#reveal-trees-grid .reveal-svg-host")) {
+        updateTraceScrollFades(host);
+      }
     }
   });
 });
@@ -672,9 +852,10 @@ function updateTimers() {
   }
 }
 
-function renderReveal(state) {
+function renderReveal(state, { animateCelebration = false } = {}) {
   const headline = document.getElementById("reveal-headline");
   const routeSummary = document.getElementById("reveal-route-summary");
+  const crossingsSummary = document.getElementById("reveal-crossings-summary");
   const playAgainBtn = document.getElementById("btn-play-again");
 
   if (state.winner_team_id && state.teams[state.winner_team_id]) {
@@ -685,10 +866,19 @@ function renderReveal(state) {
   routeSummary.textContent = `Route: ${state.start_title || "?"} → ${state.target_title || "?"}`;
   playAgainBtn.hidden = !state.self.is_host;
 
+  triggerRevealCelebration({
+    headerEl: document.getElementById("reveal-header"),
+    confettiEl: document.getElementById("reveal-confetti"),
+    trophyEl: document.getElementById("reveal-trophy"),
+    winnerTeamId: state.winner_team_id || null,
+    animate: animateCelebration,
+  });
+
   renderRevealView(
     state,
     document.getElementById("reveal-awards"),
-    document.getElementById("reveal-trees-grid")
+    document.getElementById("reveal-trees-grid"),
+    crossingsSummary
   );
 }
 
@@ -890,16 +1080,40 @@ document.getElementById("btn-reshuffle-teams").addEventListener("click", () => {
 
 let teamNameDebounce = null;
 
-function sendTeamNames() {
+function collectTeamSettingsPayload() {
+  return {
+    team_a_name: document.getElementById("team-a-name-input").value,
+    team_b_name: document.getElementById("team-b-name-input").value,
+    team_a_meeting_url: document.getElementById("team-a-link-input").value,
+    team_b_meeting_url: document.getElementById("team-b-link-input").value,
+    team_a_notes: document.getElementById("team-a-notes-input").value,
+    team_b_notes: document.getElementById("team-b-notes-input").value,
+  };
+}
+
+function clearLobbyTeamError() {
+  const errEl = document.getElementById("lobby-team-error");
+  errEl.textContent = "";
+  errEl.hidden = true;
+}
+
+function sendTeamSettings({ includeLinks = false } = {}) {
   window.clearTimeout(teamNameDebounce);
   teamNameDebounce = null;
-  const teamAName = document.getElementById("team-a-name-input").value;
-  const teamBName = document.getElementById("team-b-name-input").value;
-  sendMessage({
+  clearLobbyTeamError();
+  const full = collectTeamSettingsPayload();
+  const payload = {
     type: "host_rename_teams",
-    team_a_name: teamAName,
-    team_b_name: teamBName,
-  });
+    team_a_name: full.team_a_name,
+    team_b_name: full.team_b_name,
+    team_a_notes: full.team_a_notes,
+    team_b_notes: full.team_b_notes,
+  };
+  if (includeLinks) {
+    payload.team_a_meeting_url = full.team_a_meeting_url;
+    payload.team_b_meeting_url = full.team_b_meeting_url;
+  }
+  sendMessage(payload);
 }
 
 for (const inputId of ["team-a-name-input", "team-b-name-input"]) {
@@ -907,28 +1121,63 @@ for (const inputId of ["team-a-name-input", "team-b-name-input"]) {
   // Live-sync names to all players as the host types (debounced), and on blur / Enter
   inputEl.addEventListener("input", () => {
     window.clearTimeout(teamNameDebounce);
-    teamNameDebounce = window.setTimeout(sendTeamNames, 400);
+    teamNameDebounce = window.setTimeout(() => sendTeamSettings(), 400);
   });
-  inputEl.addEventListener("change", sendTeamNames);
+  inputEl.addEventListener("change", () => sendTeamSettings());
   inputEl.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
       event.preventDefault();
-      sendTeamNames();
+      sendTeamSettings();
       inputEl.blur();
     }
   });
 }
 
+for (const linkId of ["team-a-link-input", "team-b-link-input"]) {
+  const linkEl = document.getElementById(linkId);
+  linkEl.addEventListener("input", clearLobbyTeamError);
+  linkEl.addEventListener("change", () => sendTeamSettings({ includeLinks: true }));
+  linkEl.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      sendTeamSettings({ includeLinks: true });
+      linkEl.blur();
+    }
+  });
+}
+
+for (const notesId of ["team-a-notes-input", "team-b-notes-input"]) {
+  const notesEl = document.getElementById(notesId);
+  notesEl.addEventListener("input", () => {
+    clearLobbyTeamError();
+    window.clearTimeout(teamNameDebounce);
+    teamNameDebounce = window.setTimeout(() => sendTeamSettings(), 450);
+  });
+  notesEl.addEventListener("change", () => sendTeamSettings());
+}
+
 document.getElementById("btn-confirm-teams").addEventListener("click", () => {
   window.clearTimeout(teamNameDebounce);
   teamNameDebounce = null;
-  const teamAName = document.getElementById("team-a-name-input").value;
-  const teamBName = document.getElementById("team-b-name-input").value;
+  clearLobbyTeamError();
   sendMessage({
     type: "host_confirm_teams",
-    team_a_name: teamAName,
-    team_b_name: teamBName,
+    ...collectTeamSettingsPayload(),
   });
+});
+
+// Close Race HUD team-notes popover on Escape or outside click
+const hudNotesPopoverEl = document.getElementById("hud-team-notes-wrap");
+document.addEventListener("click", (event) => {
+  if (hudNotesPopoverEl.open && !hudNotesPopoverEl.contains(event.target)) {
+    hudNotesPopoverEl.open = false;
+  }
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && hudNotesPopoverEl.open) {
+    hudNotesPopoverEl.open = false;
+    hudNotesPopoverEl.querySelector("summary")?.focus();
+  }
 });
 
 document.getElementById("btn-random-pick").addEventListener("click", (e) => {
@@ -979,6 +1228,10 @@ document.getElementById("btn-toggle-minimap").addEventListener("click", (e) => {
   if (!isNowHidden) {
     if (roomState && isRacePhase(roomState.phase)) {
       renderLiveTraces(roomState);
+    } else if (roomState && roomState.phase === "REVEAL") {
+      for (const host of document.querySelectorAll("#reveal-trees-grid .reveal-svg-host")) {
+        updateTraceScrollFades(host);
+      }
     }
     clampAndScrollTrace(document.getElementById("minimap-own"), { scrollToActive: true });
     clampAndScrollTrace(document.getElementById("minimap-opp"), { scrollToActive: true });

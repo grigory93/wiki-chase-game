@@ -44,7 +44,7 @@
             placeholder="Enter nickname"
           />
         </div>
-        <button type="submit" class="btn btn-primary">Enter Lobby</button>
+        <button type="submit" class="btn btn-primary">Join Game</button>
         <p class="form-error" id="room-join-error" role="alert" hidden></p>
       </form>
     </div>
@@ -86,6 +86,34 @@
             </div>
           </div>
           <ul id="assign-team-a" class="player-list"></ul>
+          <details class="team-details-disclosure" id="team-a-details" hidden>
+            <summary class="team-details-summary">
+              <span>Call link &amp; notes</span>
+              <span class="team-details-badge" id="team-a-details-badge">optional</span>
+            </summary>
+            <div class="team-details-fields">
+              <div class="field">
+                <label for="team-a-link-input">Team Call Link</label>
+                <input
+                  id="team-a-link-input"
+                  type="url"
+                  maxlength="500"
+                  autocomplete="off"
+                  placeholder="https://meet.google.com/…"
+                />
+              </div>
+              <div class="field">
+                <label for="team-a-notes-input">Team Notes</label>
+                <textarea
+                  id="team-a-notes-input"
+                  rows="2"
+                  maxlength="200"
+                  placeholder="Optional breakout room or team note…"
+                ></textarea>
+              </div>
+            </div>
+          </details>
+          <div class="team-info-preview" id="team-a-info-preview" hidden></div>
         </div>
         <div class="team-card team-b-accent">
           <div class="team-card-header">
@@ -102,8 +130,38 @@
             </div>
           </div>
           <ul id="assign-team-b" class="player-list"></ul>
+          <details class="team-details-disclosure" id="team-b-details" hidden>
+            <summary class="team-details-summary">
+              <span>Call link &amp; notes</span>
+              <span class="team-details-badge" id="team-b-details-badge">optional</span>
+            </summary>
+            <div class="team-details-fields">
+              <div class="field">
+                <label for="team-b-link-input">Team Call Link</label>
+                <input
+                  id="team-b-link-input"
+                  type="url"
+                  maxlength="500"
+                  autocomplete="off"
+                  placeholder="https://meet.google.com/…"
+                />
+              </div>
+              <div class="field">
+                <label for="team-b-notes-input">Team Notes</label>
+                <textarea
+                  id="team-b-notes-input"
+                  rows="2"
+                  maxlength="200"
+                  placeholder="Optional breakout room or team note…"
+                ></textarea>
+              </div>
+            </div>
+          </details>
+          <div class="team-info-preview" id="team-b-info-preview" hidden></div>
         </div>
       </div>
+
+      <p class="form-error" id="lobby-team-error" role="alert" hidden></p>
 
       <div class="action-row" id="lobby-host-controls" hidden>
         <button type="button" class="btn btn-primary" id="btn-assign-teams">Assign Teams Randomly</button>
@@ -133,6 +191,19 @@
 
       <!-- Two-team picker -->
       <div id="two-team-picker" class="stack-md">
+        <div class="team-info-strip" id="pick-team-info" hidden>
+          <a
+            id="pick-team-link"
+            class="team-call-link"
+            href="https://meet.google.com/"
+            target="_blank"
+            rel="noopener noreferrer"
+            hidden
+          >
+            Join Team Call ↗
+          </a>
+          <span id="pick-team-notes" class="team-notes-text" hidden></span>
+        </div>
         <div class="field">
           <label for="pick-search-input">Wikipedia Article</label>
           <div class="search-row">
@@ -256,6 +327,22 @@
           <select id="handoff-select"></select>
           <button type="button" class="btn btn-sm btn-chrome" id="btn-handoff">Pass Driver</button>
         </div>
+        <div id="hud-team-info" class="hud-team-info" hidden>
+          <a
+            id="hud-team-link"
+            class="btn btn-xs btn-chrome hud-call-link"
+            href="https://meet.google.com/"
+            target="_blank"
+            rel="noopener noreferrer"
+            hidden
+          >
+            Join Call ↗
+          </a>
+          <details id="hud-team-notes-wrap" class="hud-notes-popover" hidden>
+            <summary class="btn btn-xs btn-chrome">Team Note</summary>
+            <div class="hud-notes-card" id="hud-team-notes-text"></div>
+          </details>
+        </div>
       </div>
 
       <div class="hud-route" role="group" aria-label="Match route">
@@ -310,7 +397,10 @@
               <button type="button" class="btn btn-xs btn-secondary" id="btn-back" disabled>← Back</button>
             </div>
           </div>
-          <div class="minimap-svg-host" id="minimap-own"></div>
+          <div class="trace-scroll-wrap">
+            <div class="minimap-svg-host" id="minimap-own"></div>
+          </div>
+          <div class="trace-inspector" id="inspector-own" aria-live="off"></div>
         </div>
         <div class="minimap-box" id="minimap-opp-box">
           <div class="minimap-box-header">
@@ -327,7 +417,10 @@
               <span class="opp-status-pill" id="opp-trace-status">Watching</span>
             </div>
           </div>
-          <div class="minimap-svg-host" id="minimap-opp"></div>
+          <div class="trace-scroll-wrap">
+            <div class="minimap-svg-host" id="minimap-opp"></div>
+          </div>
+          <div class="trace-inspector" id="inspector-opp" aria-live="off"></div>
         </div>
       </div>
     </section>
@@ -446,11 +539,16 @@
   <!-- Post-Game Unblurred Reveal & Awards -->
   <section id="view-reveal" class="reveal-stage" hidden>
     <div class="reveal-container stack-lg">
-      <header class="reveal-header card">
-        <div>
+      <header class="reveal-header card" id="reveal-header">
+        <div class="reveal-confetti" id="reveal-confetti" aria-hidden="true" hidden></div>
+        <div class="reveal-header-copy">
           <div class="stage-kicker">Match Complete — Full Unblurred Reveal</div>
-          <h1 id="reveal-headline" tabindex="-1">Results</h1>
+          <div class="reveal-headline-row">
+            <span class="reveal-trophy" id="reveal-trophy" aria-hidden="true" hidden>🏆</span>
+            <h1 id="reveal-headline" tabindex="-1">Results</h1>
+          </div>
           <p class="helper-text" id="reveal-route-summary"></p>
+          <p class="reveal-crossings-summary" id="reveal-crossings-summary" hidden></p>
         </div>
         <div class="action-row">
           <button type="button" class="btn btn-primary" id="btn-play-again" hidden>Play Again</button>
