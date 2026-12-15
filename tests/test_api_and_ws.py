@@ -787,7 +787,16 @@ def test_team_meeting_link_and_notes_recipient_privacy_over_websocket() -> None:
 
 def test_opponent_trace_reveal_timing_and_node_dwell_timestamps() -> None:
     """Opponent trace titles stay hidden during play, reveal on finish, and to all on REVEAL."""
-    with _make_client() as client:
+    symmetric_wiki = FakeWikiClient(
+        pages={
+            "Alpha": ["Bridge", "Detour"],
+            "Beta": ["Bridge", "Detour"],
+            "Bridge": ["Alpha", "Beta"],
+            "Detour": ["Alpha", "Beta"],
+        }
+    )
+    settings = Settings(countdown_seconds=0, min_outgoing_links=1, min_incoming_links=1)
+    with TestClient(create_app(settings=settings, wiki_client=symmetric_wiki)) as client:
         code = client.post("/api/rooms", json={"mode": "two_team"}).json()["room_code"]
         with (
             client.websocket_connect(f"/ws/{code}") as ws1,
@@ -806,104 +815,59 @@ def test_opponent_trace_reveal_timing_and_node_dwell_timestamps() -> None:
             st1 = _drain_until(ws1, lambda m: m["phase"] == "PAGE_PICK")[-1]
             _drain_until(ws2, lambda m: m["phase"] == "PAGE_PICK")
 
-            ws1.send_json({"type": "pick_page", "title": "Roger Federer"})
-            ws2.send_json({"type": "pick_page", "title": "Banana"})
+            ws1.send_json({"type": "pick_page", "title": "Alpha"})
+            ws2.send_json({"type": "pick_page", "title": "Beta"})
             st_race_1 = _drain_until(ws1, lambda m: m.get("phase") == "RACING")[-1]
             _drain_until(ws1, lambda m: m["type"] == "own_article")
             _drain_until(ws2, lambda m: m["type"] == "own_article")
 
-            start_title = st_race_1["start_title"]
             target_title = st_race_1["target_title"]
 
-            # Identify ws for Team A and Team B
             ws_a = ws1 if st1["self"]["team_id"] == "A" else ws2
             ws_b = ws2 if ws_a is ws1 else ws1
 
-            # Both teams make 1 intermediate hop so both have non-start/non-target nodes
-            if start_title == "Roger Federer":
-                # A: Roger Federer -> Switzerland (L1) -> Banana
-                # B: Roger Federer -> Tennis (L2)
-                ws_a.send_json({"type": "navigate", "expected_node_id": "A_n0", "link_id": "L1"})
-                art_a1 = _drain_until(
-                    ws_a, lambda m: m["type"] == "own_article" and m["node_id"] == "A_n1"
-                )[-1]
-                st_b_mid = _drain_until(
-                    ws_b,
-                    lambda m: m["type"] == "room_state" and len(m["teams"]["A"]["nodes"]) == 2,
-                )[-1]
-                # While racing, Team B must NOT see Team A's intermediate node title
-                a_mid = next(n for n in st_b_mid["teams"]["A"]["nodes"] if n["depth"] == 1)
-                assert a_mid["display_title"] is None
+            # Team A moves Start -> Bridge (L1); Team B moves Start -> Detour (L2)
+            ws_a.send_json({"type": "navigate", "expected_node_id": "A_n0", "link_id": "L1"})
+            art_a1 = _drain_until(
+                ws_a, lambda m: m["type"] == "own_article" and m["node_id"] == "A_n1"
+            )[-1]
+            st_b_mid = _drain_until(
+                ws_b,
+                lambda m: m["type"] == "room_state" and len(m["teams"]["A"]["nodes"]) == 2,
+            )[-1]
+            # While racing, Team B must NOT see Team A's intermediate node title
+            a_mid = next(n for n in st_b_mid["teams"]["A"]["nodes"] if n["depth"] == 1)
+            assert a_mid["display_title"] is None
 
-                ws_b.send_json({"type": "navigate", "expected_node_id": "B_n0", "link_id": "L2"})
-                _drain_until(ws_b, lambda m: m["type"] == "own_article" and m["node_id"] == "B_n1")
-                _drain_until(
-                    ws_a,
-                    lambda m: m["type"] == "room_state" and len(m["teams"]["B"]["nodes"]) == 2,
-                )
+            ws_b.send_json({"type": "navigate", "expected_node_id": "B_n0", "link_id": "L2"})
+            _drain_until(ws_b, lambda m: m["type"] == "own_article" and m["node_id"] == "B_n1")
+            _drain_until(
+                ws_a,
+                lambda m: m["type"] == "room_state" and len(m["teams"]["B"]["nodes"]) == 2,
+            )
 
-                # Team A reaches Banana -> WINNER_DECLARED
-                win_link = next(
-                    item["link_id"]
-                    for sec in art_a1["link_sections"]
-                    for item in sec["links"]
-                    if item["target_title"] == target_title
-                )
-                ws_a.send_json(
-                    {"type": "navigate", "expected_node_id": "A_n1", "link_id": win_link}
-                )
-                st_a_win = _drain_until(ws_a, lambda m: m.get("phase") == "WINNER_DECLARED")[-1]
-                st_b_win = _drain_until(ws_b, lambda m: m.get("phase") == "WINNER_DECLARED")[-1]
+            # Team A reaches Target from Bridge -> WINNER_DECLARED
+            win_link = next(
+                item["link_id"]
+                for sec in art_a1["link_sections"]
+                for item in sec["links"]
+                if item["target_title"] == target_title
+            )
+            ws_a.send_json({"type": "navigate", "expected_node_id": "A_n1", "link_id": win_link})
+            st_a_win = _drain_until(ws_a, lambda m: m.get("phase") == "WINNER_DECLARED")[-1]
+            st_b_win = _drain_until(ws_b, lambda m: m.get("phase") == "WINNER_DECLARED")[-1]
 
-                # Winner (Team A) immediately sees Team B's intermediate node title
-                b_mid_for_a = next(n for n in st_a_win["teams"]["B"]["nodes"] if n["depth"] == 1)
-                assert b_mid_for_a["display_title"] == "Tennis"
-                # Runner-up (Team B) still sees None for Team A's intermediate node until REVEAL
-                a_mid_for_b = next(n for n in st_b_win["teams"]["A"]["nodes"] if n["depth"] == 1)
-                assert a_mid_for_b["display_title"] is None
+            # Winner (Team A) immediately sees Team B's intermediate node title
+            b_mid_for_a = next(n for n in st_a_win["teams"]["B"]["nodes"] if n["depth"] == 1)
+            assert b_mid_for_a["display_title"] == "Detour"
+            # Runner-up (Team B) still sees None for Team A's intermediate node until REVEAL
+            a_mid_for_b = next(n for n in st_b_win["teams"]["A"]["nodes"] if n["depth"] == 1)
+            assert a_mid_for_b["display_title"] is None
 
-                # Runner-up chooses Reveal -> BOTH teams see all titles & dwell timestamps
-                ws_b.send_json({"type": "runner_up_action", "action": "reveal"})
-                st_b_rev = _drain_until(ws_b, lambda m: m.get("phase") == "REVEAL")[-1]
-                a_mid_rev = next(n for n in st_b_rev["teams"]["A"]["nodes"] if n["depth"] == 1)
-                assert a_mid_rev["display_title"] == "Switzerland"
-                assert a_mid_rev["left_at_ms"] is not None
-                assert a_mid_rev["source_url"].startswith("https://en.wikipedia.org/wiki/")
-            else:
-                # Coin flip picked Start=Banana, Target=Roger Federer
-                # A: Banana -> Yellow (L1) -> Switzerland -> Roger Federer
-                ws_a.send_json({"type": "navigate", "expected_node_id": "A_n0", "link_id": "L1"})
-                art_a1 = _drain_until(
-                    ws_a, lambda m: m["type"] == "own_article" and m["node_id"] == "A_n1"
-                )[-1]
-                switz_link = next(
-                    item["link_id"]
-                    for sec in art_a1["link_sections"]
-                    for item in sec["links"]
-                    if item["target_title"] == "Switzerland"
-                )
-                ws_a.send_json(
-                    {"type": "navigate", "expected_node_id": "A_n1", "link_id": switz_link}
-                )
-                art_a2 = _drain_until(
-                    ws_a, lambda m: m["type"] == "own_article" and m["node_id"] == "A_n2"
-                )[-1]
-                fed_link = next(
-                    item["link_id"]
-                    for sec in art_a2["link_sections"]
-                    for item in sec["links"]
-                    if item["target_title"] == target_title
-                )
-                ws_a.send_json(
-                    {"type": "navigate", "expected_node_id": "A_n2", "link_id": fed_link}
-                )
-                _drain_until(ws_a, lambda m: m.get("phase") == "WINNER_DECLARED")
-                st_b_win = _drain_until(ws_b, lambda m: m.get("phase") == "WINNER_DECLARED")[-1]
-                a_mid_for_b = next(n for n in st_b_win["teams"]["A"]["nodes"] if n["depth"] == 1)
-                assert a_mid_for_b["display_title"] is None
-
-                ws_b.send_json({"type": "runner_up_action", "action": "reveal"})
-                st_b_rev = _drain_until(ws_b, lambda m: m.get("phase") == "REVEAL")[-1]
-                a_mid_rev = next(n for n in st_b_rev["teams"]["A"]["nodes"] if n["depth"] == 1)
-                assert a_mid_rev["display_title"] == "Yellow"
-                assert a_mid_rev["left_at_ms"] is not None
+            # Runner-up chooses Reveal -> BOTH teams see all titles & dwell timestamps
+            ws_b.send_json({"type": "runner_up_action", "action": "reveal"})
+            st_b_rev = _drain_until(ws_b, lambda m: m.get("phase") == "REVEAL")[-1]
+            a_mid_rev = next(n for n in st_b_rev["teams"]["A"]["nodes"] if n["depth"] == 1)
+            assert a_mid_rev["display_title"] == "Bridge"
+            assert a_mid_rev["left_at_ms"] is not None
+            assert a_mid_rev["source_url"].startswith("https://en.wikipedia.org/wiki/")
