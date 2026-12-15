@@ -54,7 +54,14 @@ def test_versioned_assets_are_immutable_and_pages_revalidate() -> None:
         assert "immutable" in app_js.headers.get("cache-control", "")
         # Relative ES module imports resolve inside the same versioned path
         base = match.group(1).rsplit("/", 1)[0]
-        for module in ("race.js", "trace.js", "link_nav.js", "session.js", "celebration.js"):
+        for module in (
+            "race.js",
+            "trace.js",
+            "link_nav.js",
+            "previews.js",
+            "session.js",
+            "celebration.js",
+        ):
             assert client.get(f"{base}/{module}").status_code == 200
         legacy = client.get("/static/js/app.js")
         assert legacy.status_code == 200

@@ -67,7 +67,7 @@
       <div id="lobby-roster-section">
         <h2>Joined Players (<span id="lobby-player-count">0</span>)</h2>
         <ul id="lobby-player-list" class="player-chips"></ul>
-        <p class="helper-text" id="lobby-hint">Waiting for at least 2 players before the host assigns teams.</p>
+        <p class="helper-text" id="lobby-hint">Waiting for at least 2 players.</p>
       </div>
 
       <div id="team-assignment-section" class="team-columns" hidden>
@@ -168,8 +168,7 @@
         <button type="button" class="btn btn-secondary" id="btn-reshuffle-teams" hidden>Reshuffle Teams</button>
         <button type="button" class="btn btn-primary" id="btn-confirm-teams" hidden>Confirm Teams &amp; Pick Pages</button>
       </div>
-      <p class="helper-text" id="lobby-waiting-host" hidden>Waiting for the host to start team assignment…</p>
-      <p class="helper-text" id="team-name-hint" hidden>Tip: click a team name to rename it (defaults to Team A / Team B).</p>
+      <p class="helper-text" id="lobby-waiting-host" hidden>Waiting for the host…</p>
     </div>
   </section>
 
@@ -179,15 +178,10 @@
       <div class="lobby-header">
         <div>
           <div class="stage-kicker" id="pick-kicker">Secret Page Selection</div>
-          <h1 id="pick-heading" tabindex="-1">Choose Your Wikipedia Article</h1>
+          <h1 id="pick-heading" tabindex="-1">Secretly Pick 1 Wikipedia Article</h1>
         </div>
         <div class="pick-status-pills" id="pick-status-pills"></div>
       </div>
-
-      <p class="helper-text" id="pick-explanation">
-        Each team secretly picks one English Wikipedia article. Once both lock in, a 50/50 coin flip decides
-        which becomes the Starting Page and which becomes the Target Page.
-      </p>
 
       <!-- Two-team picker -->
       <div id="two-team-picker" class="stack-md">
@@ -230,8 +224,9 @@
             <button type="button" class="btn btn-primary" id="btn-lock-pick">Lock In Pick</button>
           </div>
         </div>
+        <div id="pick-preview-card" class="wiki-preview-card" hidden></div>
         <p class="helper-text" id="pick-viewer-note" hidden>
-          Only your team's active Driver can lock in the article pick.
+          Your team's Driver locks in the pick.
         </p>
         <p class="locked-banner" id="pick-locked-banner" role="status" aria-live="polite" hidden></p>
       </div>
@@ -239,55 +234,61 @@
       <!-- Solo picker -->
       <div id="solo-picker" class="stack-md" hidden>
         <div class="solo-pick-grid">
-          <div class="field">
-            <label for="solo-start-input">Starting Article</label>
-            <div class="search-row">
-              <div class="autocomplete-wrap">
-                <input
-                  id="solo-start-input"
-                  type="text"
-                  role="combobox"
-                  aria-autocomplete="list"
-                  aria-expanded="false"
-                  aria-controls="solo-start-suggestions"
-                  autocomplete="off"
-                  placeholder="Search or paste Start title/URL…"
-                />
-                <ul
-                  id="solo-start-suggestions"
-                  class="suggestions-list"
-                  role="listbox"
-                  aria-label="Starting article suggestions"
-                  hidden
-                ></ul>
+          <div class="stack-sm">
+            <div class="field">
+              <label for="solo-start-input">Starting Article</label>
+              <div class="search-row">
+                <div class="autocomplete-wrap">
+                  <input
+                    id="solo-start-input"
+                    type="text"
+                    role="combobox"
+                    aria-autocomplete="list"
+                    aria-expanded="false"
+                    aria-controls="solo-start-suggestions"
+                    autocomplete="off"
+                    placeholder="Search or paste Start title/URL…"
+                  />
+                  <ul
+                    id="solo-start-suggestions"
+                    class="suggestions-list"
+                    role="listbox"
+                    aria-label="Starting article suggestions"
+                    hidden
+                  ></ul>
+                </div>
+                <button type="button" class="btn btn-secondary" id="btn-solo-random-start">Random</button>
               </div>
-              <button type="button" class="btn btn-secondary" id="btn-solo-random-start">Random</button>
             </div>
+            <div id="solo-start-preview" class="wiki-preview-card" hidden></div>
           </div>
-          <div class="field">
-            <label for="solo-target-input">Target Article</label>
-            <div class="search-row">
-              <div class="autocomplete-wrap">
-                <input
-                  id="solo-target-input"
-                  type="text"
-                  role="combobox"
-                  aria-autocomplete="list"
-                  aria-expanded="false"
-                  aria-controls="solo-target-suggestions"
-                  autocomplete="off"
-                  placeholder="Search or paste Target title/URL…"
-                />
-                <ul
-                  id="solo-target-suggestions"
-                  class="suggestions-list"
-                  role="listbox"
-                  aria-label="Target article suggestions"
-                  hidden
-                ></ul>
+          <div class="stack-sm">
+            <div class="field">
+              <label for="solo-target-input">Target Article</label>
+              <div class="search-row">
+                <div class="autocomplete-wrap">
+                  <input
+                    id="solo-target-input"
+                    type="text"
+                    role="combobox"
+                    aria-autocomplete="list"
+                    aria-expanded="false"
+                    aria-controls="solo-target-suggestions"
+                    autocomplete="off"
+                    placeholder="Search or paste Target title/URL…"
+                  />
+                  <ul
+                    id="solo-target-suggestions"
+                    class="suggestions-list"
+                    role="listbox"
+                    aria-label="Target article suggestions"
+                    hidden
+                  ></ul>
+                </div>
+                <button type="button" class="btn btn-secondary" id="btn-solo-random-target">Random</button>
               </div>
-              <button type="button" class="btn btn-secondary" id="btn-solo-random-target">Random</button>
             </div>
+            <div id="solo-target-preview" class="wiki-preview-card" hidden></div>
           </div>
         </div>
         <button type="button" class="btn btn-primary" id="btn-solo-start">Start Solo Time-Trial</button>
@@ -299,21 +300,24 @@
 
   <!-- Countdown Stage -->
   <section id="view-countdown" class="centered-stage" hidden>
-    <div class="card card-narrow countdown-card">
+    <div class="card card-countdown countdown-card">
       <h1 class="stage-kicker" id="countdown-kicker" tabindex="-1">Coin Flip Result</h1>
       <div class="route-reveal">
         <div class="route-stop">
           <span class="route-label">Start</span>
-          <strong id="countdown-start">—</strong>
+          <div id="countdown-start-preview" class="countdown-preview-host">
+            <strong id="countdown-start">—</strong>
+          </div>
         </div>
         <span class="route-arrow" aria-hidden="true">→</span>
         <div class="route-stop route-stop-target">
           <span class="route-label">◎ Target</span>
-          <strong id="countdown-target">—</strong>
+          <div id="countdown-target-preview" class="countdown-preview-host">
+            <strong id="countdown-target">—</strong>
+          </div>
         </div>
       </div>
       <div class="countdown-number" id="countdown-number" aria-live="polite" aria-atomic="true">3</div>
-      <p class="helper-text">Get ready — only internal blue Wikipedia links count.</p>
     </div>
   </section>
 
@@ -322,11 +326,42 @@
     <header class="race-hud">
       <div class="hud-cluster hud-left">
         <span class="role-badge" id="own-role-badge">Driver</span>
-        <div id="driver-handoff-wrap" class="handoff-wrap" hidden>
-          <label for="handoff-select" class="sr-only">Hand off Driver control</label>
-          <select id="handoff-select"></select>
-          <button type="button" class="btn btn-sm btn-chrome" id="btn-handoff">Pass Driver</button>
+        <div class="hud-popover-anchor" id="driver-menu-wrap" hidden>
+          <button
+            type="button"
+            class="role-badge role-badge-btn"
+            id="btn-driver-menu"
+            aria-expanded="false"
+            aria-controls="driver-handoff-menu"
+            title="Pass Driver control to a teammate"
+          >
+            <span>Driver</span>
+            <svg class="icon-svg icon-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 6l4 4 4-4" />
+            </svg>
+          </button>
+          <div
+            id="driver-handoff-menu"
+            class="hud-dropdown-card"
+            role="group"
+            aria-label="Pass Driver control"
+            hidden
+          ></div>
         </div>
+        <button
+          type="button"
+          class="btn btn-xs btn-chrome follow-driver-btn"
+          id="btn-follow-driver"
+          aria-pressed="false"
+          title="Sync your scroll position with your Driver"
+          hidden
+        >
+          <svg class="icon-svg icon-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8z" />
+            <circle cx="8" cy="8" r="2" />
+          </svg>
+          <span>Follow</span>
+        </button>
         <div id="hud-team-info" class="hud-team-info" hidden>
           <a
             id="hud-team-link"
@@ -336,22 +371,61 @@
             rel="noopener noreferrer"
             hidden
           >
-            Join Call ↗
+            Call ↗
           </a>
           <details id="hud-team-notes-wrap" class="hud-notes-popover" hidden>
-            <summary class="btn btn-xs btn-chrome">Team Note</summary>
+            <summary class="btn btn-xs btn-chrome">Note</summary>
             <div class="hud-notes-card" id="hud-team-notes-text"></div>
           </details>
         </div>
       </div>
 
-      <div class="hud-route" role="group" aria-label="Match route">
-        <span class="hud-pill hud-start"><small>Start</small> <strong id="hud-start-title">—</strong></span>
+      <div class="hud-route" id="hud-route-group" role="group" aria-label="Match route">
+        <button
+          type="button"
+          class="hud-pill hud-pill-btn hud-start"
+          id="btn-hud-start"
+          aria-expanded="false"
+          aria-controls="hud-route-preview"
+        >
+          <small>Start</small>
+          <strong id="hud-start-title">—</strong>
+        </button>
         <span class="hud-arrow" aria-hidden="true">→</span>
-        <span class="hud-pill hud-target"><small>◎ Target</small> <strong id="hud-target-title">—</strong></span>
+        <button
+          type="button"
+          class="hud-pill hud-pill-btn hud-target"
+          id="btn-hud-target"
+          aria-expanded="false"
+          aria-controls="hud-route-preview"
+        >
+          <small>◎ Target</small>
+          <strong id="hud-target-title">—</strong>
+        </button>
+        <div
+          id="hud-route-preview"
+          class="hud-preview-popover"
+          role="region"
+          aria-label="Route article preview"
+          hidden
+        ></div>
       </div>
 
       <div class="hud-cluster hud-right">
+        <div
+          id="rival-telemetry"
+          class="rival-telemetry"
+          role="region"
+          aria-label="Opposing team progress"
+          hidden
+        >
+          <span class="team-badge team-b-bg" id="rival-badge">Team B</span>
+          <span class="rival-metric rival-hops" id="rival-hops">0 hops</span>
+          <span class="rival-metric rival-moves" id="rival-moves">0 moves · 0 back</span>
+          <span class="rival-metric rival-pace" id="rival-pace" title="Average time per move">—</span>
+          <span class="rival-current-page" id="rival-current-page" hidden></span>
+          <span class="opp-status-pill" id="rival-status">Active</span>
+        </div>
         <span class="race-clock" id="race-clock" role="timer" aria-label="Race clock">00:00</span>
         <span class="time-cap-badge" id="hud-time-cap" hidden></span>
         <button
@@ -361,7 +435,13 @@
           aria-expanded="true"
           aria-controls="minimap-panel"
         >
-          Trace
+          <svg class="icon-svg icon-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="3" cy="8" r="1.8" />
+            <circle cx="8" cy="4.5" r="1.8" />
+            <circle cx="13" cy="8" r="1.8" />
+            <path d="M4.6 7l2-1.5M9.6 5.5l2 1.5" />
+          </svg>
+          <span>Trace</span>
         </button>
       </div>
     </header>
@@ -378,50 +458,36 @@
       </div>
     </div>
 
-    <!-- Collapsible Live Dual-Trace Progress Strip (with embedded team stats & Back) -->
-    <section id="minimap-panel" class="minimap-panel" aria-label="Live branching trace progress">
-      <div class="minimap-grid" id="minimap-grid">
-        <div class="minimap-box" id="minimap-own-box">
-          <div class="minimap-box-header">
-            <div class="trace-header-identity">
-              <span class="team-badge team-a-bg" id="minimap-own-badge">Team A</span>
-              <span class="minimap-title" id="minimap-own-label">Your Team</span>
-              <div class="trace-stats" aria-label="Your team stats">
-                <span class="trace-finish" id="finish-own" hidden></span>
-                <span class="trace-hops" id="hops-own">0 hops</span>
-                <span class="trace-detail" id="stats-own">0 moves · 0 back</span>
-              </div>
-            </div>
-            <div class="trace-header-actions">
-              <span class="minimap-hint" id="minimap-own-hint">Click node to roll back</span>
-              <button type="button" class="btn btn-xs btn-secondary" id="btn-back" disabled>← Back</button>
+    <!-- Collapsible Full-Width Your Team Trace Strip -->
+    <section id="minimap-panel" class="minimap-panel" aria-label="Your team branching trace">
+      <div class="minimap-box" id="minimap-own-box">
+        <div class="minimap-box-header">
+          <div class="trace-header-identity">
+            <span class="team-badge team-a-bg" id="minimap-own-badge">Team A</span>
+            <div class="trace-stats" aria-label="Your team stats">
+              <span class="trace-finish" id="finish-own" hidden></span>
+              <span class="trace-hops" id="hops-own">0 hops</span>
+              <span class="trace-detail" id="stats-own">0 moves · 0 back</span>
             </div>
           </div>
-          <div class="trace-scroll-wrap">
-            <div class="minimap-svg-host" id="minimap-own"></div>
+          <div class="trace-header-actions">
+            <button type="button" class="btn btn-xs btn-secondary" id="btn-back" disabled>
+              <svg class="icon-svg icon-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M10 3.5L5.5 8 10 12.5M6 8h7" />
+              </svg>
+              <span>Back</span>
+            </button>
           </div>
-          <div class="trace-inspector" id="inspector-own" aria-live="off"></div>
         </div>
-        <div class="minimap-box" id="minimap-opp-box">
-          <div class="minimap-box-header">
-            <div class="trace-header-identity">
-              <span class="team-badge team-b-bg" id="minimap-opp-badge">Team B</span>
-              <span class="minimap-title" id="minimap-opp-label"></span>
-              <div class="trace-stats" aria-label="Opponent team stats">
-                <span class="trace-finish" id="finish-opp" hidden></span>
-                <span class="trace-hops" id="hops-opp">0 hops</span>
-                <span class="trace-detail" id="stats-opp">0 moves · 0 back</span>
-              </div>
-            </div>
-            <div class="trace-header-actions">
-              <span class="opp-status-pill" id="opp-trace-status">Watching</span>
-            </div>
-          </div>
-          <div class="trace-scroll-wrap">
-            <div class="minimap-svg-host" id="minimap-opp"></div>
-          </div>
-          <div class="trace-inspector" id="inspector-opp" aria-live="off"></div>
+        <div class="trace-scroll-wrap">
+          <div class="minimap-svg-host" id="minimap-own"></div>
         </div>
+        <div
+          class="trace-inspector trace-inspector-floating"
+          id="inspector-own"
+          aria-live="off"
+          hidden
+        ></div>
       </div>
     </section>
 
@@ -430,6 +496,13 @@
 
     <!-- Main Gameplay Workspace: [Left Link Navigator | Full-Width Article Reader] -->
     <div class="race-workspace" id="race-workspace">
+      <progress
+        id="hop-progress"
+        class="hop-progress"
+        aria-label="Loading Wikipedia article"
+        hidden
+      ></progress>
+
       <div id="link-nav-backdrop" class="link-nav-backdrop" hidden></div>
 
       <button
@@ -442,48 +515,55 @@
         title="Show page links"
         hidden
       >
-        <span class="rail-icon" aria-hidden="true">»</span>
+        <svg class="icon-svg icon-sm rail-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M6 3.5L10.5 8 6 12.5" />
+        </svg>
         <span class="rail-label">Links</span>
       </button>
 
       <aside id="link-nav-panel" class="link-nav-panel" aria-label="Article section link navigator">
         <div class="link-nav-header">
           <div class="link-nav-heading-group">
-            <div class="link-nav-title">Page Links</div>
-            <p class="link-nav-summary" id="link-nav-summary">Loading…</p>
+            <span class="link-nav-title">Page Links</span>
+            <span class="link-nav-count-pill" id="link-nav-summary" title="Outgoing destinations">0</span>
           </div>
-          <button
-            type="button"
-            class="btn-icon-subtle link-nav-collapse-btn"
-            id="btn-collapse-links"
-            aria-label="Hide page links panel"
-            aria-expanded="true"
-            aria-controls="link-nav-panel"
-            title="Hide page links"
-          >
-            «
-          </button>
-        </div>
-        <div class="link-nav-toolbar">
-          <span class="link-nav-mode-note" id="link-nav-mode-note">Click to hop · ⌖ locate</span>
-          <div class="link-nav-bulk-actions">
+          <div class="link-nav-header-actions">
             <button
               type="button"
-              class="btn-link-micro"
-              id="btn-collapse-all-links"
-              title="Collapse all sections"
-              disabled
-            >
-              Collapse all
-            </button>
-            <button
-              type="button"
-              class="btn-link-micro"
+              class="btn-icon-subtle"
               id="btn-expand-all-links"
+              aria-label="Expand all sections"
               title="Expand all sections"
               disabled
             >
-              Expand all
+              <svg class="icon-svg icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4.5 6L8 2.8 11.5 6M4.5 10L8 13.2 11.5 10" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="btn-icon-subtle"
+              id="btn-collapse-all-links"
+              aria-label="Collapse all sections"
+              title="Collapse all sections"
+              disabled
+            >
+              <svg class="icon-svg icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4.5 3.2L8 6.5 11.5 3.2M4.5 12.8L8 9.5 11.5 12.8" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="btn-icon-subtle link-nav-collapse-btn"
+              id="btn-collapse-links"
+              aria-label="Hide page links panel"
+              aria-expanded="true"
+              aria-controls="link-nav-panel"
+              title="Hide page links"
+            >
+              <svg class="icon-svg icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M10 3.5L5.5 8 10 12.5" />
+              </svg>
             </button>
           </div>
         </div>
@@ -517,7 +597,6 @@
             <header class="article-header">
               <h1 class="article-title" id="own-article-title" tabindex="-1">Loading…</h1>
               <div class="article-meta">
-                <span id="own-link-summary"></span>
                 <a
                   id="own-source-link"
                   class="source-link"

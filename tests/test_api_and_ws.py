@@ -97,6 +97,14 @@ def test_html_templates_dom_contract_aria_and_js_element_id_parity() -> None:
         assert soup.select_one("main") is not None
         assert soup.select_one("a.skip-link") is not None
 
+    # V4 declutter: no tutorial strip or 2-window tip box on Landing; no mid-race opponent SVG box
+    assert landing_soup.select_one(".game-loop-strip") is None
+    assert landing_soup.select_one(".tip-box") is None
+    assert room_soup.select_one("#minimap-opp-box") is None
+    assert room_soup.select_one("#minimap-opp") is None
+    assert room_soup.select_one("#inspector-opp") is None
+    assert room_soup.select_one("#link-nav-mode-note") is None
+
     # Left Link Navigator must intentionally omit any keyword search/filter <input>
     link_nav = room_soup.select_one("#link-nav-panel")
     assert link_nav is not None
@@ -107,19 +115,30 @@ def test_html_templates_dom_contract_aria_and_js_element_id_parity() -> None:
     assert room_soup.select_one("#btn-expand-links") is not None
     assert room_soup.select_one("#btn-collapse-all-links") is not None
     assert room_soup.select_one("#btn-expand-all-links") is not None
-    # Back button & team stats live inside trace boxes, not the top race HUD
+    # Back button & team stats live inside own trace box, not the top race HUD
     assert room_soup.select_one("#minimap-own-box #btn-back") is not None
     assert room_soup.select_one(".race-hud #btn-back") is None
-    # One race clock in the HUD; per-team trace cards only show a finish badge
+    # One race clock + Rival Telemetry + Driver menu + Follow Driver + Route Preview + Hop progress
     assert room_soup.select_one(".race-hud #race-clock") is not None
     assert room_soup.select_one("#timer-own") is None
+    assert room_soup.select_one(".race-hud #rival-telemetry") is not None
+    assert room_soup.select_one("#rival-telemetry #rival-status") is not None
+    assert room_soup.select_one("#rival-telemetry #rival-pace") is not None
+    assert room_soup.select_one(".race-hud #btn-driver-menu") is not None
+    assert room_soup.select_one(".race-hud #driver-handoff-menu") is not None
+    assert room_soup.select_one(".race-hud #btn-follow-driver") is not None
+    assert room_soup.select_one(".race-hud #btn-hud-start") is not None
+    assert room_soup.select_one(".race-hud #btn-hud-target") is not None
+    assert room_soup.select_one(".race-hud #hud-route-preview") is not None
+    assert room_soup.select_one("#race-workspace progress#hop-progress") is not None
+    assert room_soup.select_one("#pick-preview-card") is not None
+    assert room_soup.select_one("#solo-start-preview") is not None
+    assert room_soup.select_one("#solo-target-preview") is not None
     assert room_soup.select_one("#minimap-own-box #finish-own") is not None
-    assert room_soup.select_one("#minimap-opp-box #finish-opp") is not None
-    # V3 Trace node inspectors, scroll fade wrappers, optional team disclosures & Reveal celebration
+    # Floating own-trace node inspector (hidden when idle), scroll fades & Reveal celebration
     assert room_soup.select_one("#minimap-own-box .trace-scroll-wrap #minimap-own") is not None
-    assert room_soup.select_one("#minimap-opp-box .trace-scroll-wrap #minimap-opp") is not None
-    assert room_soup.select_one("#minimap-own-box #inspector-own") is not None
-    assert room_soup.select_one("#minimap-opp-box #inspector-opp") is not None
+    inspector_own = room_soup.select_one("#minimap-own-box #inspector-own")
+    assert inspector_own is not None and inspector_own.has_attr("hidden")
     assert room_soup.select_one("#team-a-details") is not None
     assert room_soup.select_one("#team-b-details") is not None
     assert room_soup.select_one("#hud-team-info") is not None

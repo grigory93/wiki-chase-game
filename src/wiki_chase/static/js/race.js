@@ -1,15 +1,16 @@
 /**
- * Focused V2 Race Workspace Controller:
- * - Renders server-sanitized own article + delegates section links to LinkNavigator
- * - Coordinates shared deadlock-free pendingActionNodeId guard across prose links,
- *   Left Link Navigator hops, ← Back button, and Your Team Trace ancestor clicks
+ * Focused V4 Race Workspace Controller:
+ * - Renders server-sanitized own article + delegates section links to scout-first LinkNavigator
+ * - Coordinates shared deadlock-free pendingActionNodeId guard + indeterminate <progress id="hop-progress">
  * - Performs container-scoped Locate-in-Article scrolling + .is-located highlight pulse
- * - Syncs Teammate Viewer scroll with a 4000ms user-gesture-only local grace pause
- * - Renders drama alert toasts & priority/sticky Opponent Trace status pill
+ * - Opt-in Teammate Viewer Follow Driver scroll sync (false default, instant catch-up on toggle)
+ * - Active Teammate Viewer link suggestions (prose click/Enter/Space & sidebar Suggest -> teammate_link_ping)
+ * - Redirect-aware Visited (↺), Dead-End (✕), and Suggested (★) badges in prose and Page Links
+ * - Owns Rival Telemetry status pill (#rival-status) with sticky finish time & drama pulses
  */
 
 import { LinkNavigator } from "./link_nav.js";
-import { clearTraceCache } from "./trace.js";
+import { clearTraceCache, formatMs } from "./trace.js";
 
 const ALERT_PRIORITY = {
   move: 1,
@@ -28,6 +29,8 @@ const SCROLL_KEYS = new Set([
   " ",
 ]);
 
+const FOLLOW_DRIVER_KEY = "wiki_chase_follow_driver";
+
 export class RaceViewController {
   constructor({ sendMessage }) {
     this.sendMessage = sendMessage;
@@ -35,15 +38,22 @@ export class RaceViewController {
     this.activeDepth = 0;
     this.isDriver = false;
     this.canNavigate = false;
+    this.isSolo = false;
     this.ownTeamId = "A";
     this.oppTeamId = "B";
     this.oppFinished = false;
+    this.oppFinishedAtMs = null;
 
     this.pendingActionNodeId = null;
     this._pendingUnlockTimer = null;
 
+    this.followDriverScroll = sessionStorage.getItem(FOLLOW_DRIVER_KEY) === "1";
+    this._lastDriverScrollRatio = null;
     this.lastScrollSentAt = 0;
     this._viewerScrollPausedUntil = 0;
+
+    this.currentLinkStates = {};
+    this.currentSuggestions = [];
 
     this._locatedEl = null;
     this._locateTimer = null;
@@ -52,25 +62,26 @@ export class RaceViewController {
     this._oppPulseTimer = null;
     this._oppPulseUntil = 0;
     this._oppPulsePriority = 0;
-    this._lastSyncedDriverActive = null;
+    this._lastSyncedLinkMode = null;
 
     this.ownTitleEl = document.getElementById("own-article-title");
-    this.ownLinkSummaryEl = document.getElementById("own-link-summary");
     this.ownBodyEl = document.getElementById("own-article-body");
     this.ownScrollEl = document.getElementById("own-scroll");
     this.ownSourceLinkEl = document.getElementById("own-source-link");
     this.ownErrorEl = document.getElementById("own-pane-error");
     this.ownRoleBadgeEl = document.getElementById("own-role-badge");
-    this.ownTraceHintEl = document.getElementById("minimap-own-hint");
     this.backBtn = document.getElementById("btn-back");
+    this.hopProgressEl = document.getElementById("hop-progress");
     this.liveAnnouncerEl = document.getElementById("sr-live-announcer");
 
-    this.oppStatusPillEl = document.getElementById("opp-trace-status");
+    this.oppStatusPillEl = document.getElementById("rival-status");
     this.toastStackEl = document.getElementById("drama-toast-stack");
 
     this.linkNav = new LinkNavigator({
       canHop: () => this.isDriver && this.canNavigate,
+      canSuggest: () => this.canViewerSuggest(),
       onHop: (linkId) => this.requestNavigate(linkId),
+      onSuggest: (linkId) => this.requestSuggestLink(linkId),
       onLocate: (linkId, opts) => this.locateLinkInArticle(linkId, opts),
       onJumpSection: (sectionId) => this.jumpToSection(sectionId),
       scrollContainer: this.ownScrollEl,
@@ -80,26 +91,29 @@ export class RaceViewController {
     this._bindEvents();
   }
 
+  canViewerSuggest() {
+    return Boolean(!this.isDriver && this.canNavigate && !this.isSolo && this.currentNodeId);
+  }
+
   _bindEvents() {
-    this.ownBodyEl.addEventListener("click", (event) => {
+    const handleProseLinkActivation = (event) => {
       const link = event.target.closest("a.wiki-link");
       if (!link) return;
       event.preventDefault();
       const linkId = link.getAttribute("data-link-id");
-      if (linkId) {
+      if (!linkId) return;
+      if (this.isDriver && this.canNavigate) {
         this.requestNavigate(linkId);
+      } else if (this.canViewerSuggest()) {
+        this.requestSuggestLink(linkId);
       }
-    });
+    };
+
+    this.ownBodyEl.addEventListener("click", handleProseLinkActivation);
 
     this.ownBodyEl.addEventListener("keydown", (event) => {
       if (event.key !== "Enter" && event.key !== " ") return;
-      const link = event.target.closest("a.wiki-link");
-      if (!link) return;
-      event.preventDefault();
-      const linkId = link.getAttribute("data-link-id");
-      if (linkId) {
-        this.requestNavigate(linkId);
-      }
+      handleProseLinkActivation(event);
     });
 
     this.backBtn.addEventListener("click", () => {
@@ -122,9 +136,9 @@ export class RaceViewController {
       { passive: true }
     );
 
-    // Teammate Viewer local user-gesture scroll grace pause (never triggered by programmatic scrollTop)
+    // Teammate Viewer local user-gesture scroll grace pause (when Follow Driver is opted in)
     const markViewerGesture = () => {
-      if (!this.isDriver) {
+      if (!this.isDriver && this.followDriverScroll) {
         this._pauseViewerScrollSync();
       }
     };
@@ -132,7 +146,12 @@ export class RaceViewController {
     this.ownScrollEl.addEventListener("touchmove", markViewerGesture, { passive: true });
     this.ownScrollEl.addEventListener("pointerdown", markViewerGesture, { passive: true });
     this.ownScrollEl.addEventListener("keydown", (event) => {
-      if (!this.isDriver && SCROLL_KEYS.has(event.key)) {
+      if (
+        !this.isDriver &&
+        this.followDriverScroll &&
+        SCROLL_KEYS.has(event.key) &&
+        !event.target.closest?.("a.wiki-link")
+      ) {
         this._pauseViewerScrollSync();
       }
     });
@@ -140,6 +159,24 @@ export class RaceViewController {
 
   _pauseViewerScrollSync(durationMs = 4000) {
     this._viewerScrollPausedUntil = Date.now() + durationMs;
+  }
+
+  setFollowDriverScroll(enabled) {
+    this.followDriverScroll = Boolean(enabled);
+    sessionStorage.setItem(FOLLOW_DRIVER_KEY, this.followDriverScroll ? "1" : "0");
+    if (this.followDriverScroll) {
+      this._viewerScrollPausedUntil = 0;
+      if (typeof this._lastDriverScrollRatio === "number") {
+        this._applyScrollRatio(this._lastDriverScrollRatio);
+      }
+    }
+  }
+
+  _applyScrollRatio(ratio) {
+    const maxScroll = this.ownScrollEl.scrollHeight - this.ownScrollEl.clientHeight;
+    if (maxScroll > 0) {
+      this.ownScrollEl.scrollTop = Math.round(maxScroll * ratio);
+    }
   }
 
   _lockPendingAction(nodeId) {
@@ -194,18 +231,43 @@ export class RaceViewController {
     return sent;
   }
 
-  setPermissions({ isDriver, canNavigate }) {
+  requestSuggestLink(linkId) {
+    if (!this.canViewerSuggest() || !linkId) return false;
+    return this.sendMessage({
+      type: "suggest_link",
+      expected_node_id: this.currentNodeId,
+      link_id: linkId,
+    });
+  }
+
+  setPermissions({ isDriver, canNavigate, isSolo = false }) {
     this.isDriver = Boolean(isDriver);
     this.canNavigate = Boolean(canNavigate);
+    this.isSolo = Boolean(isSolo);
     if (!this.isDriver || !this.canNavigate) {
       this.clearPendingAction();
     }
     this._syncInteractiveControls();
   }
 
-  syncTeamContext({ ownTeamId, oppTeamId, oppFinished, activeHops, currentNodeId }) {
+  _finishedPillText() {
+    return this.oppFinishedAtMs !== null ? `✓ ${formatMs(this.oppFinishedAtMs)}` : "Finished ✓";
+  }
+
+  syncTeamContext({
+    ownTeamId,
+    oppTeamId,
+    isSolo = false,
+    oppFinished = false,
+    oppFinishedAtMs = null,
+    activeHops,
+    currentNodeId,
+  }) {
     this.ownTeamId = ownTeamId || "A";
     this.oppTeamId = oppTeamId || "B";
+    this.isSolo = Boolean(isSolo);
+    this.oppFinishedAtMs = typeof oppFinishedAtMs === "number" ? oppFinishedAtMs : null;
+
     if (currentNodeId && currentNodeId === this.currentNodeId && typeof activeHops === "number") {
       this.activeDepth = activeHops;
     }
@@ -217,43 +279,47 @@ export class RaceViewController {
       this._oppPulseTimer = null;
       this._oppPulseUntil = 0;
       this._oppPulsePriority = 0;
-      this._setOppPill("Finished ✓", "is-finished");
-    } else if (!this._oppPulseTimer && this.oppStatusPillEl?.classList.contains("is-finished")) {
-      this._setOppPill("Watching", "");
+      this._setOppPill(this._finishedPillText(), "is-finished");
+    } else if (!this._oppPulseTimer) {
+      this._setOppPill("Active", "");
     }
     this._syncInteractiveControls();
   }
 
   _syncInteractiveControls() {
     const driverActive = this.isDriver && this.canNavigate;
+    const viewerSuggestActive = !this.isDriver && this.canNavigate && !this.isSolo;
     const isBusy = this.pendingActionNodeId !== null;
 
-    this.ownRoleBadgeEl.textContent = this.isDriver ? "Driver" : "Viewer";
-    this.ownRoleBadgeEl.classList.toggle("viewer", !this.isDriver);
-    this.ownBodyEl.classList.toggle("viewer-readonly", !driverActive);
-    this.backBtn.disabled = !(driverActive && this.activeDepth > 0 && !isBusy);
-    this._syncArticleLinkInteractivity(driverActive);
-
-    if (this.ownTraceHintEl) {
-      this.ownTraceHintEl.textContent = driverActive
-        ? "Click an earlier node to roll back"
-        : "Active branching path";
+    if (this.hopProgressEl) {
+      this.hopProgressEl.hidden = !isBusy;
     }
+
+    if (this.ownRoleBadgeEl) {
+      this.ownRoleBadgeEl.textContent = this.isDriver ? "Driver" : "Viewer";
+      this.ownRoleBadgeEl.classList.toggle("viewer", !this.isDriver);
+    }
+
+    this.ownBodyEl.classList.toggle("viewer-suggestable", viewerSuggestActive);
+    this.ownBodyEl.classList.toggle("viewer-readonly", !driverActive && !viewerSuggestActive);
+    this.backBtn.disabled = !(driverActive && this.activeDepth > 0 && !isBusy);
+    this._syncArticleLinkInteractivity(driverActive || viewerSuggestActive);
 
     this.linkNav.setPermissions({
       isDriver: this.isDriver,
       canNavigate: this.canNavigate,
+      isSolo: this.isSolo,
       isBusy,
     });
   }
 
-  _syncArticleLinkInteractivity(driverActive) {
-    if (this._lastSyncedDriverActive === driverActive) {
+  _syncArticleLinkInteractivity(linksInteractive) {
+    if (this._lastSyncedLinkMode === linksInteractive) {
       return;
     }
-    this._lastSyncedDriverActive = driverActive;
+    this._lastSyncedLinkMode = linksInteractive;
     for (const link of this.ownBodyEl.querySelectorAll("a.wiki-link")) {
-      if (driverActive) {
+      if (linksInteractive) {
         link.setAttribute("tabindex", "0");
         link.removeAttribute("aria-disabled");
       } else {
@@ -271,36 +337,93 @@ export class RaceViewController {
     this._oppPulseUntil = 0;
     this._oppPulsePriority = 0;
     this.oppFinished = false;
+    this.oppFinishedAtMs = null;
     this._viewerScrollPausedUntil = 0;
+    this._lastDriverScrollRatio = null;
+    this.currentLinkStates = {};
+    this.currentSuggestions = [];
 
     this.currentNodeId = null;
     this.activeDepth = 0;
-    this._lastSyncedDriverActive = null;
+    this._lastSyncedLinkMode = null;
     this.ownTitleEl.textContent = "Loading…";
-    if (this.ownLinkSummaryEl) {
-      this.ownLinkSummaryEl.textContent = "";
-    }
     this.ownBodyEl.textContent = "";
     this.toastStackEl.textContent = "";
-    this._setOppPill("Watching", "");
+    this._setOppPill("Active", "");
     this.clearPaneError();
     this.linkNav.reset();
 
     clearTraceCache(document.getElementById("minimap-own"));
-    clearTraceCache(document.getElementById("minimap-opp"));
-    const ownInspector = document.getElementById("inspector-own");
-    const oppInspector = document.getElementById("inspector-opp");
-    if (ownInspector) ownInspector.textContent = "";
-    if (oppInspector) oppInspector.textContent = "";
     this._syncInteractiveControls();
+  }
+
+  _purgePingToasts() {
+    if (!this.toastStackEl) return;
+    for (const toast of this.toastStackEl.querySelectorAll("[data-ping-node-id]")) {
+      toast.remove();
+    }
+  }
+
+  applyProseBadges() {
+    const suggestedByProseId = new Map();
+    for (const s of this.currentSuggestions) {
+      const ids =
+        Array.isArray(s.prose_link_ids) && s.prose_link_ids.length > 0
+          ? s.prose_link_ids
+          : [s.clicked_link_id || s.nav_link_id];
+      for (const pid of ids) {
+        if (pid) {
+          suggestedByProseId.set(pid, s);
+        }
+      }
+    }
+
+    for (const link of this.ownBodyEl.querySelectorAll("a.wiki-link[data-link-id]")) {
+      const lid = link.getAttribute("data-link-id");
+      if (!link.hasAttribute("data-base-title")) {
+        link.setAttribute("data-base-title", link.getAttribute("title") || "");
+      }
+      const baseTitle = link.getAttribute("data-base-title") || "";
+      const state = this.currentLinkStates[lid] || "";
+      const suggestion = suggestedByProseId.get(lid) || null;
+      const isVisited = state === "visited";
+      const isDead = !isVisited && state === "dead_end";
+      const isSuggested = Boolean(suggestion);
+
+      link.classList.toggle("is-visited", isVisited);
+      link.classList.toggle("is-dead-end", isDead);
+      link.classList.toggle("is-suggested", isSuggested);
+
+      const notes = [];
+      if (isVisited) notes.push("Visited on active path");
+      else if (isDead) notes.push("Rolled-back dead end");
+      if (isSuggested) notes.push(`Suggested by ${suggestion.suggested_by}`);
+
+      if (notes.length > 0) {
+        link.setAttribute(
+          "title",
+          baseTitle ? `${baseTitle} — ${notes.join(" · ")}` : notes.join(" · ")
+        );
+      } else if (baseTitle) {
+        link.setAttribute("title", baseTitle);
+      } else {
+        link.removeAttribute("title");
+      }
+    }
   }
 
   renderOwnArticle(msg) {
     const activeEl = document.activeElement;
     const minimapOwnEl = document.getElementById("minimap-own");
+    const focusInPingToast = Boolean(
+      activeEl &&
+        this.toastStackEl?.contains(activeEl) &&
+        activeEl.closest?.("[data-ping-node-id]")
+    );
     const shouldMoveFocusToTitle = Boolean(
       activeEl &&
         (activeEl === document.body ||
+          focusInPingToast ||
           this.ownBodyEl.contains(activeEl) ||
           this.linkNav.panelEl?.contains(activeEl) ||
           minimapOwnEl?.contains(activeEl) ||
@@ -309,7 +432,9 @@ export class RaceViewController {
 
     this.clearPendingAction();
     this._clearLocatedHighlight();
+    this._purgePingToasts();
     this._viewerScrollPausedUntil = 0;
+    this._lastDriverScrollRatio = null;
 
     this.currentNodeId = msg.node_id;
     const pathLen = Array.isArray(msg.active_path) ? msg.active_path.length : 1;
@@ -324,9 +449,6 @@ export class RaceViewController {
         ? msg.unique_link_count
         : (msg.link_sections || []).reduce((acc, s) => acc + (s.links?.length || 0), 0);
     const destWord = uniqueCount === 1 ? "destination" : "destinations";
-    if (this.ownLinkSummaryEl) {
-      this.ownLinkSummaryEl.textContent = `${uniqueCount} ${destWord}`;
-    }
 
     // Server-sanitized HTML allowlisted by BeautifulSoup on the backend
     this.ownBodyEl.innerHTML = msg.html || "";
@@ -336,8 +458,15 @@ export class RaceViewController {
     this.ownScrollEl.scrollTop = 0;
     this.clearPaneError();
 
-    this._lastSyncedDriverActive = null;
-    this.linkNav.renderSections(msg.link_sections || [], uniqueCount);
+    this.currentLinkStates = msg.link_states || {};
+    this.currentSuggestions = Array.isArray(msg.suggestions) ? msg.suggestions : [];
+    this.applyProseBadges();
+
+    this._lastSyncedLinkMode = null;
+    this.linkNav.renderSections(msg.link_sections || [], uniqueCount, {
+      linkStates: this.currentLinkStates,
+      suggestions: this.currentSuggestions,
+    });
     this._syncInteractiveControls();
 
     if (this.liveAnnouncerEl) {
@@ -346,6 +475,54 @@ export class RaceViewController {
     if (shouldMoveFocusToTitle && document.body.dataset.view === "race") {
       this.ownTitleEl?.focus({ preventScroll: true });
     }
+  }
+
+  handleTeammateLinkPing(msg) {
+    if (!msg || !this.currentNodeId || msg.node_id !== this.currentNodeId) {
+      return;
+    }
+    this.currentSuggestions = Array.isArray(msg.suggestions) ? msg.suggestions : [];
+    this.applyProseBadges();
+    this.linkNav.updateLinkBadges({
+      linkStates: this.currentLinkStates,
+      suggestions: this.currentSuggestions,
+    });
+
+    const ping = msg.ping;
+    if (!ping || !this.toastStackEl) return;
+
+    const toast = document.createElement("div");
+    toast.className = "drama-toast kind-link_ping";
+    toast.dataset.pingNodeId = msg.node_id;
+
+    const copySpan = document.createElement("span");
+    copySpan.className = "drama-toast-copy";
+    const sameTitle =
+      !ping.target_title ||
+      ping.target_title.trim().toLowerCase() === String(ping.label || "").trim().toLowerCase();
+    const targetSuffix = sameTitle ? "" : ` (${ping.target_title})`;
+    copySpan.textContent = `★ ${ping.suggested_by} suggested “${ping.label}”${targetSuffix}`;
+
+    const locateBtn = document.createElement("button");
+    locateBtn.type = "button";
+    locateBtn.className = "btn btn-xs drama-toast-action";
+    locateBtn.textContent = "Locate";
+    locateBtn.setAttribute("aria-label", `Locate suggested link ${ping.label} in article`);
+    locateBtn.addEventListener("click", () => {
+      this.locateLinkInArticle(ping.clicked_link_id || ping.nav_link_id, { moveFocus: true });
+    });
+
+    toast.append(copySpan, locateBtn);
+    this.toastStackEl.appendChild(toast);
+
+    window.setTimeout(() => {
+      if (toast.isConnected) {
+        if (toast.contains(document.activeElement)) {
+          this.ownTitleEl?.focus({ preventScroll: true });
+        }
+        toast.remove();
+      }
+    }, 6500);
   }
 
   _clearLocatedHighlight() {
@@ -400,8 +577,6 @@ export class RaceViewController {
       target.focus({ preventScroll: true });
     }
 
-    // Restart the pulse once scrolling settles so it is visible on arrival in every engine
-    // (Firefox's smooth scroll can outlast a highlight started at click time).
     const scroller = this.ownScrollEl;
     let settled = false;
     let fallbackTimer = null;
@@ -419,7 +594,7 @@ export class RaceViewController {
       }
       if (this._locatedEl !== target) return;
       target.classList.remove("is-located");
-      void target.getBoundingClientRect(); // force reflow so the animation replays
+      void target.getBoundingClientRect();
       target.classList.add("is-located");
       window.clearTimeout(this._locateTimer);
       this._locateTimer = window.setTimeout(() => {
@@ -449,7 +624,6 @@ export class RaceViewController {
     }
     const target = this.ownBodyEl.querySelector(`[data-section-id="${CSS.escape(sectionId)}"]`);
     if (target) {
-      // Fixed 28px top offset ensures h2 always crosses the 96px scroll-spy threshold on tall screens
       this._scrollContainerToOffset(target, 28);
       if (!target.hasAttribute("tabindex")) {
         target.setAttribute("tabindex", "-1");
@@ -459,12 +633,11 @@ export class RaceViewController {
   }
 
   applyTeammateScroll(ratio) {
-    if (this.isDriver) return;
+    if (typeof ratio !== "number" || !Number.isFinite(ratio)) return;
+    this._lastDriverScrollRatio = Math.max(0, Math.min(1, ratio));
+    if (this.isDriver || !this.followDriverScroll) return;
     if (Date.now() < this._viewerScrollPausedUntil) return;
-    const maxScroll = this.ownScrollEl.scrollHeight - this.ownScrollEl.clientHeight;
-    if (maxScroll > 0) {
-      this.ownScrollEl.scrollTop = Math.round(maxScroll * ratio);
-    }
+    this._applyScrollRatio(this._lastDriverScrollRatio);
   }
 
   _setOppPill(text, modifierClass) {
@@ -499,9 +672,9 @@ export class RaceViewController {
       this._oppPulseUntil = 0;
       this._oppPulsePriority = 0;
       if (this.oppFinished) {
-        this._setOppPill("Finished ✓", "is-finished");
+        this._setOppPill(this._finishedPillText(), "is-finished");
       } else {
-        this._setOppPill("Watching", "");
+        this._setOppPill("Active", "");
       }
     }, 2400);
   }

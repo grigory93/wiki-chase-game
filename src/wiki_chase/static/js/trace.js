@@ -24,6 +24,7 @@ const GOAL_TEXT_COLOR = "#92400e"; // >= 7:1 on #ffffff
 
 const traceCache = new WeakMap();
 const scrollFadeBound = new WeakSet();
+const floatingInspectorControllers = new WeakMap();
 
 export function formatMs(ms) {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -176,8 +177,77 @@ function renderInspectorBar(inspectorEl, info) {
   inspectorEl.appendChild(metaEl);
 }
 
+function getFloatingInspectorController(inspectorEl) {
+  if (!inspectorEl) return null;
+  let ctl = floatingInspectorControllers.get(inspectorEl);
+  if (ctl) return ctl;
+
+  let hideTimer = null;
+  let pointerInside = false;
+  let currentInspectCb = null;
+
+  const hideImmediate = () => {
+    window.clearTimeout(hideTimer);
+    hideTimer = null;
+    pointerInside = false;
+    inspectorEl.hidden = true;
+    inspectorEl.textContent = "";
+    if (typeof currentInspectCb === "function") {
+      currentInspectCb(null);
+    }
+  };
+
+  const scheduleHide = () => {
+    window.clearTimeout(hideTimer);
+    hideTimer = window.setTimeout(() => {
+      hideTimer = null;
+      if (!pointerInside) {
+        hideImmediate();
+      }
+    }, 140);
+  };
+
+  const show = (info, onInspectCb, nodeId = null) => {
+    window.clearTimeout(hideTimer);
+    hideTimer = null;
+    currentInspectCb = onInspectCb;
+    if (!info) {
+      hideImmediate();
+      return;
+    }
+    renderInspectorBar(inspectorEl, info);
+    inspectorEl.hidden = false;
+    if (typeof onInspectCb === "function") {
+      onInspectCb(nodeId);
+    }
+  };
+
+  inspectorEl.addEventListener("pointerenter", () => {
+    pointerInside = true;
+    window.clearTimeout(hideTimer);
+    hideTimer = null;
+  });
+
+  inspectorEl.addEventListener("pointerleave", () => {
+    pointerInside = false;
+    scheduleHide();
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !inspectorEl.hidden) {
+      hideImmediate();
+    }
+  });
+
+  ctl = { show, scheduleHide, hideImmediate };
+  floatingInspectorControllers.set(inspectorEl, ctl);
+  return ctl;
+}
+
 export function clearTraceCache(container) {
   if (container) {
+    const cached = traceCache.get(container);
+    cached?.floatingCtl?.hideImmediate();
     traceCache.delete(container);
   }
 }
@@ -405,6 +475,7 @@ export function renderTraceSvg(
     onRollbackToNode = null,
     targetTitle = null,
     inspectorEl = null,
+    floatingInspector = false,
     crossedTitles = null,
     onNodeInspect = null,
     onOpenNode = null,
@@ -412,6 +483,8 @@ export function renderTraceSvg(
 ) {
   if (!container) return;
   ensureScrollFadeListener(container);
+  const floatingCtl =
+    floatingInspector && inspectorEl ? getFloatingInspectorController(inspectorEl) : null;
 
   if (!nodes || nodes.length === 0) {
     traceCache.delete(container);
@@ -420,7 +493,11 @@ export function renderTraceSvg(
     empty.className = "helper-text trace-empty";
     empty.textContent = "Waiting for race start…";
     container.appendChild(empty);
-    renderInspectorBar(inspectorEl, null);
+    if (floatingCtl) {
+      floatingCtl.hideImmediate();
+    } else {
+      renderInspectorBar(inspectorEl, null);
+    }
     updateTraceScrollFades(container);
     return;
   }
@@ -461,19 +538,25 @@ export function renderTraceSvg(
         crossedTitles.has(normalizeTitleKey(node.canonical_title))
     );
 
-  const defaultInspectInfo = activeEntry
-    ? buildNodeInspectInfo(activeEntry, {
-        isCrossed: isNodeCrossed(activeEntry),
-        canClickRollback: isInteractive && activeEntry.status === "ancestor",
-        canOpenWiki: canOpenNodes && Boolean(safeWikiUrl(activeEntry.source_url)),
-      })
-    : null;
+  const defaultInspectInfo =
+    !floatingInspector && activeEntry
+      ? buildNodeInspectInfo(activeEntry, {
+          isCrossed: isNodeCrossed(activeEntry),
+          canClickRollback: isInteractive && activeEntry.status === "ancestor",
+          canOpenWiki: canOpenNodes && Boolean(safeWikiUrl(activeEntry.source_url)),
+        })
+      : null;
 
   const prev = traceCache.get(container);
   if (prev && prev.signature === signature && container.querySelector("svg")) {
-    clampAndScrollTrace(container, { scrollToActive: prev.activeNodeId !== activeNodeId });
+    const activeChangedCached = prev.activeNodeId !== activeNodeId;
+    clampAndScrollTrace(container, { scrollToActive: activeChangedCached });
     prev.activeNodeId = activeNodeId;
-    if (inspectorEl && !inspectorEl.hasChildNodes()) {
+    if (floatingCtl) {
+      if (activeChangedCached) {
+        floatingCtl.hideImmediate();
+      }
+    } else if (inspectorEl && !inspectorEl.hasChildNodes()) {
       renderInspectorBar(inspectorEl, defaultInspectInfo);
     }
     return;
@@ -527,6 +610,10 @@ export function renderTraceSvg(
   const svg = createSvgEl("svg", svgAttrs);
 
   const resetInspector = () => {
+    if (floatingCtl) {
+      floatingCtl.scheduleHide();
+      return;
+    }
     renderInspectorBar(inspectorEl, defaultInspectInfo);
     if (typeof onNodeInspect === "function") {
       onNodeInspect(null);
@@ -535,8 +622,12 @@ export function renderTraceSvg(
   if (inspectorEl || typeof onNodeInspect === "function") {
     svg.addEventListener("pointerleave", resetInspector);
     svg.addEventListener("focusout", (event) => {
-      if (!svg.contains(event.relatedTarget)) {
-        resetInspector();
+      if (!svg.contains(event.relatedTarget) && !inspectorEl?.contains(event.relatedTarget)) {
+        if (floatingCtl) {
+          floatingCtl.hideImmediate();
+        } else {
+          resetInspector();
+        }
       }
     });
   }
@@ -671,6 +762,10 @@ export function renderTraceSvg(
     });
     if (inspectorEl || typeof onNodeInspect === "function") {
       const handleInspect = () => {
+        if (floatingCtl) {
+          floatingCtl.show(inspectInfo, onNodeInspect, node.node_id);
+          return;
+        }
         renderInspectorBar(inspectorEl, inspectInfo);
         if (typeof onNodeInspect === "function") {
           onNodeInspect(node.node_id);
@@ -678,6 +773,9 @@ export function renderTraceSvg(
       };
       nodeGroup.addEventListener("pointerenter", handleInspect);
       nodeGroup.addEventListener("focus", handleInspect);
+      if (floatingCtl) {
+        nodeGroup.addEventListener("pointerleave", () => floatingCtl.scheduleHide());
+      }
     }
 
     if (canClickRollback) {
@@ -826,23 +924,31 @@ export function renderTraceSvg(
     goalGroup.appendChild(tooltip);
 
     if (inspectorEl) {
+      const goalInfo = {
+        title: targetTitle,
+        isHidden: false,
+        hopLabel: "Target",
+        timing: "not reached yet",
+        statusTag: "Goal",
+        statusKind: "target",
+        isCrossed: false,
+        hint: "",
+      };
       const showGoalInfo = () => {
-        renderInspectorBar(inspectorEl, {
-          title: targetTitle,
-          isHidden: false,
-          hopLabel: "Target",
-          timing: "not reached yet",
-          statusTag: "Goal",
-          statusKind: "target",
-          isCrossed: false,
-          hint: "",
-        });
+        if (floatingCtl) {
+          floatingCtl.show(goalInfo, onNodeInspect, null);
+          return;
+        }
+        renderInspectorBar(inspectorEl, goalInfo);
         if (typeof onNodeInspect === "function") {
           onNodeInspect(null);
         }
       };
       goalGroup.addEventListener("pointerenter", showGoalInfo);
       goalGroup.addEventListener("focus", showGoalInfo);
+      if (floatingCtl) {
+        goalGroup.addEventListener("pointerleave", () => floatingCtl.scheduleHide());
+      }
     }
 
     goalGroup.appendChild(
@@ -909,8 +1015,12 @@ export function renderTraceSvg(
 
   container.appendChild(svg);
   const clamped = clampVisibleLabels(svg);
-  traceCache.set(container, { signature, activeNodeId, clamped });
-  renderInspectorBar(inspectorEl, defaultInspectInfo);
+  traceCache.set(container, { signature, activeNodeId, clamped, floatingCtl });
+  if (floatingCtl) {
+    floatingCtl.hideImmediate();
+  } else {
+    renderInspectorBar(inspectorEl, defaultInspectInfo);
+  }
 
   if (activeChanged) {
     clampAndScrollTrace(container, { scrollToActive: true });
