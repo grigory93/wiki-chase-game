@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
-from wiki_chase.models import ArticleData
-from wiki_chase.wiki_client import WikiClientError, WikiEligibilityError
+from wiki_chase.models import ArticleData, ArticlePreview
+from wiki_chase.wiki_client import (
+    WikiClientError,
+    WikiEligibilityError,
+    WikiNotFoundError,
+    _clean_and_validate_title_input,
+)
 from wiki_chase.wiki_sanitizer import normalize_wiki_title, sanitize_wikipedia_html
 
 
@@ -70,15 +75,18 @@ class FakeWikiClient:
                 return html
         return None
 
-    def _resolve_canonical(self, title: str) -> str:
-        norm = normalize_wiki_title(title)
+    def _resolve_canonical(
+        self, title: str, error_cls: type[WikiClientError] = WikiClientError
+    ) -> str:
+        cleaned = _clean_and_validate_title_input(title, error_cls)
+        norm = normalize_wiki_title(cleaned)
         for alias, target in self.redirects.items():
             if normalize_wiki_title(alias) == norm:
                 return target
         for page_title in self._all_titles():
             if normalize_wiki_title(page_title) == norm:
                 return page_title
-        raise WikiClientError(f"Article not found: {title}")
+        raise error_cls(f"Article not found: {cleaned}")
 
     async def fetch_article(self, title: str) -> ArticleData:
         if title in self.fail_on_titles or normalize_wiki_title(title) in self.fail_on_titles:
@@ -101,6 +109,30 @@ class FakeWikiClient:
             raw_html=raw_html,
         )
 
+    async def fetch_preview(self, title: str) -> ArticlePreview:
+        cleaned = _clean_and_validate_title_input(title, WikiNotFoundError)
+        if cleaned in self.fail_on_titles or normalize_wiki_title(cleaned) in self.fail_on_titles:
+            raise WikiClientError(f"Simulated upstream failure for {cleaned}")
+        try:
+            canonical = self._resolve_canonical(cleaned)
+        except WikiClientError as exc:
+            raise WikiNotFoundError(str(exc)) from exc
+        links = self.pages.get(canonical, [])
+        sample = ", ".join(links[:3]) if links else "related topics"
+        thumb = (
+            "https://upload.wikimedia.org/wikipedia/commons/thumb/4/4c/Bananas.jpg/250px-Bananas.jpg"
+            if canonical == "Banana"
+            else None
+        )
+        return ArticlePreview(
+            title=canonical,
+            display_title=canonical,
+            description=f"Encyclopedia article covering {canonical} ({sample}).",
+            thumbnail_url=thumb,
+            thumbnail_width=320 if thumb else None,
+            thumbnail_height=213 if thumb else None,
+        )
+
     async def search_titles(self, query: str, limit: int = 10) -> list[dict[str, str]]:
         q = query.strip().lower()
         if not q:
@@ -116,7 +148,7 @@ class FakeWikiClient:
         return matches[:limit]
 
     async def validate_article(self, title: str) -> ArticleData:
-        canonical = self._resolve_canonical(title)
+        canonical = self._resolve_canonical(title, WikiEligibilityError)
         if canonical in self.disambiguations:
             raise WikiEligibilityError("Disambiguation pages are not eligible.")
         incoming = self.incoming_counts.get(canonical, self.min_incoming_links)

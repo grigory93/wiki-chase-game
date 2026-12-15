@@ -10,9 +10,18 @@ from typing import Any
 
 from fastapi import WebSocket
 
-from wiki_chase.models import ArticleData, DramaAlert, NodeStatus, Player, RoomPhase, TeamId
+from wiki_chase.models import (
+    ArticleData,
+    DramaAlert,
+    LinkSuggestion,
+    NodeStatus,
+    Player,
+    RoomPhase,
+    TeamId,
+    TeamState,
+)
 from wiki_chase.room_manager import Room, RoomError, RoomManager
-from wiki_chase.wiki_sanitizer import build_source_url
+from wiki_chase.wiki_sanitizer import build_source_url, normalize_wiki_title
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +107,8 @@ def project_room_state(room: Room, viewer: Player, manager: RoomManager) -> dict
             "total_moves": team.total_moves,
             "rollback_count": team.rollback_count,
             "dead_end_count": team.dead_end_count,
+            "last_move_at_ms": team.last_move_at_ms,
+            "avg_move_ms": team.avg_move_ms,
             "finished_at_ms": team.finished_at_ms,
             "nodes": _serialize_nodes(room, team_id, include_titles=include_titles),
         }
@@ -135,6 +146,40 @@ def project_room_state(room: Room, viewer: Player, manager: RoomManager) -> dict
     }
 
 
+_ACTIVE_PATH_STATUSES = frozenset({NodeStatus.ACTIVE, NodeStatus.ANCESTOR, NodeStatus.TARGET})
+
+
+def _compute_link_states(team: TeamState, article: ArticleData) -> dict[str, str]:
+    """Classify outgoing links on the current article as 'visited' (active path) or 'dead_end'."""
+    active_norms: set[str] = set()
+    dead_norms: set[str] = set()
+    active_direct_ids: set[str] = set()
+    dead_direct_ids: set[str] = set()
+
+    for node in team.nodes.values():
+        norm = normalize_wiki_title(node.canonical_title)
+        if node.status in _ACTIVE_PATH_STATUSES:
+            active_norms.add(norm)
+            if node.parent_id == team.current_node_id and node.clicked_link_id:
+                active_direct_ids.add(node.clicked_link_id)
+        elif node.status == NodeStatus.DEAD_END:
+            dead_norms.add(norm)
+            if node.parent_id == team.current_node_id and node.clicked_link_id:
+                dead_direct_ids.add(node.clicked_link_id)
+
+    dead_norms -= active_norms
+
+    link_states: dict[str, str] = {}
+    for link_id, target_title in article.link_map.items():
+        raw_norm = normalize_wiki_title(target_title)
+        resolved = team.resolved_redirects.get(raw_norm, raw_norm)
+        if link_id in active_direct_ids or resolved in active_norms:
+            link_states[link_id] = "visited"
+        elif link_id in dead_direct_ids or resolved in dead_norms:
+            link_states[link_id] = "dead_end"
+    return link_states
+
+
 def _own_article_payload(room: Room, team_id: TeamId, article: ArticleData) -> dict[str, Any]:
     team = room.teams[team_id]
     active_path = [
@@ -153,6 +198,8 @@ def _own_article_payload(room: Room, team_id: TeamId, article: ArticleData) -> d
         "source_url": article.source_url,
         "html": article.own_html,
         "link_sections": [section.model_dump(mode="json") for section in article.link_sections],
+        "link_states": _compute_link_states(team, article),
+        "suggestions": [s.model_dump(mode="json") for s in team.suggestions],
         "outgoing_link_count": article.outgoing_link_count,
         "unique_link_count": len(article.normalized_targets),
         "active_path": active_path,
@@ -325,6 +372,28 @@ class RoomConnectionManager:
                 continue
             if peer.team_id == sender.team_id:
                 await self._safe_send(ws, {"type": "teammate_scroll", "scroll_ratio": clamped})
+
+    async def broadcast_team_link_ping(
+        self,
+        room: Room,
+        team_id: TeamId,
+        suggestion: LinkSuggestion,
+    ) -> None:
+        """Broadcast a teammate link suggestion strictly to connected members of the same team."""
+        team = room.teams.get(team_id)
+        if team is None or team.current_node_id is None:
+            return
+        payload = {
+            "type": "teammate_link_ping",
+            "node_id": team.current_node_id,
+            "ping": suggestion.model_dump(mode="json"),
+            "suggestions": [s.model_dump(mode="json") for s in team.suggestions],
+        }
+        room_conns = dict(self._connections.get(room.room_code, {}))
+        for player_id, ws in room_conns.items():
+            peer = room.players.get(player_id)
+            if peer is not None and peer.team_id == team_id:
+                await self._safe_send(ws, payload)
 
     async def broadcast_player_joined(self, room: Room, player: Player) -> None:
         """Notify connected peers when a latecomer joins an active 2-Team match."""

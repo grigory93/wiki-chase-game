@@ -15,6 +15,7 @@ from wiki_chase.models import (
     Award,
     DramaAlert,
     GameMode,
+    LinkSuggestion,
     NodeStatus,
     Player,
     RoomPhase,
@@ -23,7 +24,12 @@ from wiki_chase.models import (
     TraceEvent,
     TraceNode,
 )
-from wiki_chase.wiki_client import WikiClientError, WikiClientProtocol, WikiEligibilityError
+from wiki_chase.wiki_client import (
+    WikiClientError,
+    WikiClientProtocol,
+    WikiEligibilityError,
+    extract_clean_wiki_title,
+)
 from wiki_chase.wiki_sanitizer import has_match_point, normalize_wiki_title
 
 _ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -87,6 +93,7 @@ class Room:
     players: dict[str, Player] = field(default_factory=dict)
     teams: dict[TeamId, TeamState] = field(default_factory=dict)
     start_title: str | None = None
+    start_alias_norm: str | None = None
     target_title: str | None = None
     target_aliases: set[str] = field(default_factory=set)
     winner_team_id: TeamId | None = None
@@ -531,6 +538,7 @@ class RoomManager:
 
         team.picked_title = article.canonical_title
         team.picked_display_title = article.display_title
+        team.picked_raw_norm = normalize_wiki_title(extract_clean_wiki_title(title))
         room.touch()
 
         pick_a = room.teams[TeamId.A].picked_title
@@ -538,9 +546,13 @@ class RoomManager:
         if pick_a and pick_b:
             if secrets.randbelow(2) == 0:
                 start_title, target_title = pick_a, pick_b
+                start_alias = room.teams[TeamId.A].picked_raw_norm
             else:
                 start_title, target_title = pick_b, pick_a
-            await self._prepare_countdown(room, start_title, target_title)
+                start_alias = room.teams[TeamId.B].picked_raw_norm
+            await self._prepare_countdown(
+                room, start_title, target_title, start_alias_norm=start_alias
+            )
         return room
 
     async def pick_solo_pages(
@@ -571,12 +583,26 @@ class RoomManager:
         ):
             raise RoomError("SAME_ARTICLE", "Starting and Target articles must be different.")
 
-        await self._prepare_countdown(room, start_art.canonical_title, target_art.canonical_title)
+        start_alias = normalize_wiki_title(extract_clean_wiki_title(start_title))
+        await self._prepare_countdown(
+            room,
+            start_art.canonical_title,
+            target_art.canonical_title,
+            start_alias_norm=start_alias,
+        )
         return room
 
-    async def _prepare_countdown(self, room: Room, start_title: str, target_title: str) -> None:
+    async def _prepare_countdown(
+        self,
+        room: Room,
+        start_title: str,
+        target_title: str,
+        *,
+        start_alias_norm: str | None = None,
+    ) -> None:
         """Transition atomically to COUNTDOWN before awaiting target redirect aliases."""
         room.start_title = start_title
+        room.start_alias_norm = start_alias_norm
         room.target_title = target_title
         room.phase = RoomPhase.COUNTDOWN
         room.countdown_ends_monotonic = time.monotonic() + self._settings.countdown_seconds
@@ -592,12 +618,14 @@ class RoomManager:
         if room.phase == RoomPhase.COUNTDOWN:
             room.phase = RoomPhase.PAGE_PICK
             room.start_title = None
+            room.start_alias_norm = None
             room.target_title = None
             room.target_aliases.clear()
             room.countdown_ends_monotonic = None
             for team in room.teams.values():
                 team.picked_title = None
                 team.picked_display_title = None
+                team.picked_raw_norm = None
             room.touch()
         return room
 
@@ -635,6 +663,7 @@ class RoomManager:
 
         articles_by_team: dict[TeamId, ArticleData] = {}
         start_norm = normalize_wiki_title(start_article.canonical_title)
+        raw_start_norm = normalize_wiki_title(extract_clean_wiki_title(start_title))
         for team_id, team in room.teams.items():
             node_id = f"{team_id.value}_n0"
             root = TraceNode(
@@ -650,8 +679,15 @@ class RoomManager:
             team.current_node_id = node_id
             team.node_counter = 0
             team.visited_canonical_titles = {start_norm}
+            team.resolved_redirects = {}
+            team.suggestions = []
+            if room.start_alias_norm and room.start_alias_norm != start_norm:
+                team.resolved_redirects[room.start_alias_norm] = start_norm
+            if raw_start_norm and raw_start_norm != start_norm:
+                team.resolved_redirects[raw_start_norm] = start_norm
             team.total_moves = 0
             team.rollback_count = 0
+            team.last_move_at_ms = None
             team.finished_at_ms = None
             room.node_articles[node_id] = start_article
             articles_by_team[team_id] = start_article
@@ -731,8 +767,13 @@ class RoomManager:
         )
         team.nodes[new_node_id] = new_node
         team.current_node_id = new_node_id
+        team.suggestions.clear()
         team.visited_canonical_titles.add(next_norm)
+        raw_target_norm = normalize_wiki_title(raw_target)
+        if raw_target_norm and raw_target_norm != next_norm:
+            team.resolved_redirects[raw_target_norm] = next_norm
         team.total_moves += 1
+        team.last_move_at_ms = now_ms
         room.node_articles[new_node_id] = next_article
 
         room.events.append(
@@ -875,8 +916,10 @@ class RoomManager:
         found_ancestor.status = NodeStatus.ACTIVE
         found_ancestor.left_at_ms = None
         team.current_node_id = found_ancestor.node_id
+        team.suggestions.clear()
         team.total_moves += 1
         team.rollback_count += 1
+        team.last_move_at_ms = now_ms
         steps = len(abandoned)
 
         room.events.append(
@@ -920,6 +963,63 @@ class RoomManager:
             opponent_alerts=opponent_alerts,
             both_alerts=[],
         )
+
+    def suggest_link(
+        self,
+        room_code: str,
+        player_id: str,
+        expected_node_id: str,
+        link_id: str,
+    ) -> LinkSuggestion | None:
+        """Record a teammate link suggestion on the active node (benign no-op if stale/post-win)."""
+        room = self.get_room(room_code)
+        player = room.players.get(player_id)
+        if player is None or player.team_id is None:
+            raise RoomError("NOT_IN_TEAM", "Player is not assigned to a team.")
+        team = room.teams[player.team_id]
+        if (
+            room.mode != GameMode.TWO_TEAM
+            or team.driver_player_id == player_id
+            or not self._can_team_navigate(room, team.team_id)
+            or team.current_node_id is None
+            or team.current_node_id != expected_node_id
+        ):
+            return None
+
+        current_article = room.node_articles.get(team.current_node_id)
+        if current_article is None:
+            return None
+
+        target_title = current_article.link_map.get(link_id)
+        if target_title is None:
+            raise RoomError("INVALID_LINK", "Invalid link selected for the current article.")
+
+        target_norm = normalize_wiki_title(target_title)
+        section_id = current_article.link_section_ids.get(link_id, "sec-overview")
+        sec_key = f"{section_id}:{target_norm}"
+        nav_link_id = current_article.section_primary_links.get(sec_key, link_id)
+        prose_link_ids = list(current_article.section_prose_links.get(sec_key, [link_id]))
+        label = (
+            current_article.link_labels.get(link_id)
+            or current_article.link_labels.get(nav_link_id)
+            or target_title
+        )
+
+        suggestion = LinkSuggestion(
+            nav_link_id=nav_link_id,
+            clicked_link_id=link_id,
+            prose_link_ids=prose_link_ids,
+            label=label,
+            target_title=target_title,
+            section_id=section_id,
+            suggested_by=player.nickname,
+        )
+        team.suggestions = [s for s in team.suggestions if s.nav_link_id != nav_link_id]
+        team.suggestions.append(suggestion)
+        if len(team.suggestions) > 8:
+            team.suggestions = team.suggestions[-8:]
+        room.touch()
+        return suggestion
 
     def runner_up_action(
         self,
@@ -1005,6 +1105,7 @@ class RoomManager:
         # Remove disconnected non-host players so the next lobby starts clean
         room.players = {pid: p for pid, p in room.players.items() if p.connected or p.is_host}
         room.start_title = None
+        room.start_alias_norm = None
         room.target_title = None
         room.target_aliases.clear()
         room.winner_team_id = None
@@ -1018,11 +1119,15 @@ class RoomManager:
         for team in room.teams.values():
             team.picked_title = None
             team.picked_display_title = None
+            team.picked_raw_norm = None
             team.current_node_id = None
             team.nodes.clear()
             team.visited_canonical_titles.clear()
+            team.resolved_redirects.clear()
+            team.suggestions.clear()
             team.total_moves = 0
             team.rollback_count = 0
+            team.last_move_at_ms = None
             team.finished_at_ms = None
             team.node_counter = 0
             if room.mode == GameMode.TWO_TEAM:

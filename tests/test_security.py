@@ -54,7 +54,14 @@ def test_versioned_assets_are_immutable_and_pages_revalidate() -> None:
         assert "immutable" in app_js.headers.get("cache-control", "")
         # Relative ES module imports resolve inside the same versioned path
         base = match.group(1).rsplit("/", 1)[0]
-        for module in ("race.js", "trace.js", "link_nav.js", "session.js", "celebration.js"):
+        for module in (
+            "race.js",
+            "trace.js",
+            "link_nav.js",
+            "previews.js",
+            "session.js",
+            "celebration.js",
+        ):
             assert client.get(f"{base}/{module}").status_code == 200
         legacy = client.get("/static/js/app.js")
         assert legacy.status_code == 200
@@ -298,3 +305,26 @@ def test_frontend_js_modules_have_valid_es_syntax() -> None:
             check=False,
         )
         assert proc.returncode == 0, f"Syntax error in {js_file.name}: {proc.stderr}"
+
+    # Unit-check safeWikimediaThumbUrl & safeWikiUrl URL guards directly in Node
+    previews_url = (js_dir / "previews.js").as_uri()
+    script = (
+        f"import {{ safeWikimediaThumbUrl }} from {json.dumps(previews_url)};"
+        "const ok = safeWikimediaThumbUrl('https://upload.wikimedia.org/wikipedia/a.jpg');"
+        "if (!ok) process.exit(1);"
+        "for (const bad of ["
+        "'https://user:pass@upload.wikimedia.org/a.jpg',"
+        "'https://upload.wikimedia.org/',"
+        "'https://upload.wikimedia.org/a/../b.jpg',"
+        "'https://upload.wikimedia.org:444/a.jpg',"
+        "'http://upload.wikimedia.org/a.jpg',"
+        "'https://evil.example/a.jpg'"
+        "]) { if (safeWikimediaThumbUrl(bad) !== null) process.exit(2); }"
+    )
+    unit_proc = subprocess.run(  # noqa: S603
+        [node_bin, "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert unit_proc.returncode == 0, f"safeWikimediaThumbUrl check failed: {unit_proc.stderr}"

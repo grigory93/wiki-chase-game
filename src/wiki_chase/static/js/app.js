@@ -1,13 +1,20 @@
 /**
- * Main Wiki Chase V2 room application:
+ * Main Wiki Chase V4 room application:
  * - Per-tab sessionStorage client_token for two-window local independence
  * - Auto-reconnecting WebSocket client with exponential backoff & boolean send confirmation
  * - Phase state router across Join, Lobby, Team Assignment, Page Pick, Countdown, Race, Reveal & Ended
- * - Interactive Dual-Trace wiring (ancestor rollback + visibility-aware label clamping)
+ * - Wikipedia Article Previews on Page Pick, Countdown, and Dual-Trigger HUD Route Hovercard
+ * - Full-Width Own Trace with overhanging floating inspector + compact Rival Telemetry HUD
+ * - Focus-preserving Driver handoff popover & opt-in Follow Driver scroll toggle
  * - WAI-ARIA 1.2 compliant combobox autocomplete across all 3 picker inputs
  */
 
 import { clearRevealCelebration, triggerRevealCelebration } from "./celebration.js";
+import {
+  CountdownPreviewController,
+  PagePickPreviewController,
+  RoutePreviewPopoverController,
+} from "./previews.js";
 import { RaceViewController } from "./race.js";
 import { getOrCreateTabToken } from "./session.js";
 import {
@@ -33,6 +40,7 @@ let countdownDeadlineLocalMs = 0;
 let minimapUserToggled = false;
 let activeViewName = null;
 let statusHideTimer = null;
+let lastHandoffSignature = "";
 
 const views = {
   join: document.getElementById("view-join"),
@@ -48,6 +56,14 @@ const statusBar = document.getElementById("global-status-bar");
 const skipLinkEl = document.getElementById("room-skip-link");
 const comboboxControllers = [];
 const raceView = new RaceViewController({ sendMessage });
+const pickPreviews = new PagePickPreviewController();
+const countdownPreviews = new CountdownPreviewController();
+const routePreviewPopover = new RoutePreviewPopoverController();
+
+const driverMenuWrapEl = document.getElementById("driver-menu-wrap");
+const driverMenuBtnEl = document.getElementById("btn-driver-menu");
+const driverHandoffMenuEl = document.getElementById("driver-handoff-menu");
+const followDriverBtnEl = document.getElementById("btn-follow-driver");
 
 function getStoredNickname() {
   return sessionStorage.getItem(`wiki_chase_nick_${roomCode}`) || "";
@@ -70,6 +86,32 @@ function safeHttpUrl(raw) {
 
 function setStoredNickname(nick) {
   sessionStorage.setItem(`wiki_chase_nick_${roomCode}`, nick);
+}
+
+function formatPaceMs(avgMoveMs) {
+  if (typeof avgMoveMs !== "number" || !Number.isFinite(avgMoveMs) || avgMoveMs < 0) {
+    return "—";
+  }
+  if (avgMoveMs < 1000) {
+    return "<1s/move";
+  }
+  const totalSec = Math.round(avgMoveMs / 1000);
+  if (totalSec < 60) {
+    return `${totalSec}s/move`;
+  }
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return secs > 0 ? `${mins}m ${secs}s/move` : `${mins}m/move`;
+}
+
+function closeDriverHandoffMenu({ restoreFocus = false } = {}) {
+  if (!driverHandoffMenuEl || !driverMenuBtnEl) return;
+  const wasOpen = !driverHandoffMenuEl.hidden;
+  driverHandoffMenuEl.hidden = true;
+  driverMenuBtnEl.setAttribute("aria-expanded", "false");
+  if (wasOpen && restoreFocus && !driverMenuWrapEl?.hidden) {
+    driverMenuBtnEl.focus({ preventScroll: true });
+  }
 }
 
 function showView(name) {
@@ -156,7 +198,6 @@ function syncDefaultMinimapForViewport() {
       renderLiveTraces(roomState);
     }
     clampAndScrollTrace(document.getElementById("minimap-own"), { scrollToActive: wasHidden });
-    clampAndScrollTrace(document.getElementById("minimap-opp"), { scrollToActive: wasHidden });
   }
 }
 
@@ -242,9 +283,17 @@ function handleServerMessage(msg) {
         document.getElementById("pick-search-input").value = "";
         document.getElementById("solo-start-input").value = "";
         document.getElementById("solo-target-input").value = "";
+        pickPreviews.reset();
       }
       if (phaseChanged && msg.phase !== "PAGE_PICK") {
         closeAllComboboxes();
+      }
+      if (phaseChanged && msg.phase !== "COUNTDOWN") {
+        countdownPreviews.reset();
+      }
+      if (phaseChanged && !isRacePhase(msg.phase)) {
+        routePreviewPopover.close();
+        closeDriverHandoffMenu();
       }
       if (phaseChanged && msg.phase !== "REVEAL") {
         clearRevealCelebration({
@@ -264,6 +313,9 @@ function handleServerMessage(msg) {
       break;
     case "teammate_scroll":
       raceView.applyTeammateScroll(msg.scroll_ratio);
+      break;
+    case "teammate_link_ping":
+      raceView.handleTeammateLinkPing(msg);
       break;
     case "drama_alert":
       raceView.showDramaAlert(msg);
@@ -285,6 +337,8 @@ function handleServerMessage(msg) {
       hasEnded = true;
       raceView.clearPendingAction();
       closeAllComboboxes();
+      routePreviewPopover.close();
+      closeDriverHandoffMenu();
       document.getElementById("ended-reason").textContent =
         msg.reason || "Host disconnected. Game over.";
       showView("ended");
@@ -352,12 +406,8 @@ function renderRoomState(state, { justEnteredReveal = false } = {}) {
     return;
   }
 
-  if (
-    state.phase === "RACING" ||
-    state.phase === "WINNER_DECLARED" ||
-    state.phase === "FINISHED_CONTINUE"
-  ) {
-    // Un-hide #view-race BEFORE rendering traces so SVG getComputedTextLength() measures live layout
+  if (isRacePhase(state.phase)) {
+    // Un-hide #view-race BEFORE rendering trace so SVG getComputedTextLength() measures live layout
     showView("race");
     syncDefaultMinimapForViewport();
     renderRaceHud(state);
@@ -506,9 +556,8 @@ function renderLobby(state) {
   hostControls.hidden = !state.self.is_host;
   waitingHost.hidden = state.self.is_host;
   waitingHost.textContent = isAssign
-    ? "Waiting for the host to name and confirm teams…"
-    : "Waiting for the host to start team assignment…";
-  document.getElementById("team-name-hint").hidden = !(isAssign && state.self.is_host);
+    ? "Waiting for the host to confirm teams…"
+    : "Waiting for the host to assign teams…";
 
   btnAssign.hidden = isAssign;
   btnAssign.disabled = connectedCount < 2;
@@ -554,16 +603,12 @@ function renderPagePick(state) {
   if (isSolo) {
     document.getElementById("pick-kicker").textContent = "Solo Time-Trial Setup";
     document.getElementById("pick-heading").textContent = "Choose Start & Target Articles";
-    document.getElementById("pick-explanation").textContent =
-      "Pick any two eligible English Wikipedia articles (or draw random ones) to race the clock.";
     return;
   }
 
   document.getElementById("pick-kicker").textContent =
     `Secret Page Selection · ${state.teams[state.self.team_id]?.name || ""}`;
   document.getElementById("pick-heading").textContent = "Secretly Pick 1 Wikipedia Article";
-  document.getElementById("pick-explanation").textContent =
-    "Each team secretly picks one English Wikipedia article. Once both lock in, a 50/50 coin flip decides Start and Target.";
 
   for (const tid of ["A", "B"]) {
     const team = state.teams[tid];
@@ -598,7 +643,8 @@ function renderPagePick(state) {
   if (!canPick) {
     twoTeamCombo.closeAndAbort();
   }
-  document.getElementById("pick-search-input").disabled = !canPick;
+  const pickInput = document.getElementById("pick-search-input");
+  pickInput.disabled = !canPick;
   document.getElementById("btn-random-pick").disabled = !canPick;
   document.getElementById("btn-lock-pick").disabled = !canPick;
   document.getElementById("pick-viewer-note").hidden = canPick;
@@ -606,8 +652,12 @@ function renderPagePick(state) {
   const lockedBanner = document.getElementById("pick-locked-banner");
   if (ownTeam?.picked_display_title) {
     lockedBanner.textContent =
-      `Your team locked in: "${ownTeam.picked_display_title}". Waiting for the other team…`;
+      `Locked in: "${ownTeam.picked_display_title}". Waiting for opponent…`;
     lockedBanner.hidden = false;
+    pickPreviews.syncLockedTeamPick(ownTeam.picked_display_title, {
+      canPick,
+      currentInputValue: pickInput.value,
+    });
   } else {
     lockedBanner.hidden = true;
   }
@@ -618,8 +668,7 @@ function renderCountdown(state) {
   document.getElementById("countdown-kicker").textContent = isSolo
     ? "Solo Time-Trial Route"
     : "Coin Flip Result";
-  document.getElementById("countdown-start").textContent = state.start_title || "—";
-  document.getElementById("countdown-target").textContent = state.target_title || "—";
+  countdownPreviews.render(state.start_title, state.target_title);
   updateCountdownDisplay();
 }
 
@@ -633,22 +682,136 @@ function updateCountdownDisplay() {
   }
 }
 
-function renderTraceTeamStats(prefix, teamId, team) {
-  const badge = document.getElementById(`minimap-${prefix}-badge`);
+function renderOwnTraceStats(teamId, team) {
+  const badge = document.getElementById("minimap-own-badge");
   badge.textContent = team.name;
   badge.title = team.name;
   badge.className = `team-badge ${teamId === "A" ? "team-a-bg" : "team-b-bg"}`;
   const hopWord = team.active_hops === 1 ? "hop" : "hops";
-  document.getElementById(`hops-${prefix}`).textContent = `${team.active_hops} ${hopWord}`;
-  document.getElementById(`stats-${prefix}`).textContent =
+  document.getElementById("hops-own").textContent = `${team.active_hops} ${hopWord}`;
+  document.getElementById("stats-own").textContent =
     `${team.total_moves} moves · ${team.rollback_count} back`;
-  const finishEl = document.getElementById(`finish-${prefix}`);
+  const finishEl = document.getElementById("finish-own");
   if (team.finished_at_ms != null) {
     finishEl.textContent = `✓ ${formatMs(team.finished_at_ms)}`;
     finishEl.hidden = false;
   } else {
     finishEl.hidden = true;
   }
+}
+
+function syncDriverMenuAndFollowControls({ isSolo, isDriver, canNavigate, teammates }) {
+  const staticRoleBadge = document.getElementById("own-role-badge");
+  const showDriverMenu = Boolean(!isSolo && isDriver && teammates.length > 0);
+  const showFollowBtn = Boolean(!isSolo && !isDriver && canNavigate);
+
+  if (showDriverMenu) {
+    staticRoleBadge.hidden = true;
+    driverMenuWrapEl.hidden = false;
+
+    const sig = teammates.map((m) => `${m.player_id}:${m.nickname}`).join("|");
+    if (sig !== lastHandoffSignature) {
+      const focusedPlayerId = driverHandoffMenuEl.contains(document.activeElement)
+        ? document.activeElement?.getAttribute("data-player-id")
+        : null;
+      lastHandoffSignature = sig;
+      driverHandoffMenuEl.textContent = "";
+
+      const header = document.createElement("div");
+      header.className = "hud-dropdown-label";
+      header.textContent = "Pass Driver to";
+      driverHandoffMenuEl.appendChild(header);
+
+      for (const mate of teammates) {
+        const itemBtn = document.createElement("button");
+        itemBtn.type = "button";
+        itemBtn.className = "hud-dropdown-item";
+        itemBtn.dataset.playerId = mate.player_id;
+        itemBtn.textContent = mate.nickname;
+        itemBtn.addEventListener("click", () => {
+          closeDriverHandoffMenu({ restoreFocus: true });
+          sendMessage({ type: "team_handoff_driver", target_player_id: mate.player_id });
+        });
+        driverHandoffMenuEl.appendChild(itemBtn);
+      }
+
+      if (focusedPlayerId && !driverHandoffMenuEl.hidden) {
+        const match =
+          driverHandoffMenuEl.querySelector(
+            `.hud-dropdown-item[data-player-id="${CSS.escape(focusedPlayerId)}"]`
+          ) || driverHandoffMenuEl.querySelector(".hud-dropdown-item");
+        match?.focus({ preventScroll: true });
+      }
+    }
+  } else {
+    const focusWasInsideMenu = Boolean(
+      driverMenuWrapEl && driverMenuWrapEl.contains(document.activeElement)
+    );
+    closeDriverHandoffMenu();
+    lastHandoffSignature = "";
+    driverMenuWrapEl.hidden = true;
+    staticRoleBadge.hidden = false;
+    if (focusWasInsideMenu) {
+      queueMicrotask(() => {
+        const fallback = !followDriverBtnEl.hidden
+          ? followDriverBtnEl
+          : document.getElementById("own-scroll");
+        fallback?.focus({ preventScroll: true });
+      });
+    }
+  }
+
+  followDriverBtnEl.hidden = !showFollowBtn;
+  followDriverBtnEl.setAttribute("aria-pressed", String(raceView.followDriverScroll));
+}
+
+function renderRivalTelemetry(ownTeam, oppTeamId, oppTeam, isSolo) {
+  const rivalEl = document.getElementById("rival-telemetry");
+  if (isSolo || !oppTeam) {
+    rivalEl.hidden = true;
+    return;
+  }
+  rivalEl.hidden = false;
+
+  const badgeEl = document.getElementById("rival-badge");
+  badgeEl.textContent = oppTeam.name;
+  badgeEl.title = oppTeam.name;
+  badgeEl.className = `team-badge ${oppTeamId === "A" ? "team-a-bg" : "team-b-bg"}`;
+
+  const hopWord = oppTeam.active_hops === 1 ? "hop" : "hops";
+  const moveWord = oppTeam.total_moves === 1 ? "move" : "moves";
+  const hopsText = `${oppTeam.active_hops} ${hopWord}`;
+  const movesText = `${oppTeam.total_moves} ${moveWord} · ${oppTeam.rollback_count} back`;
+  const paceText = formatPaceMs(oppTeam.avg_move_ms);
+
+  document.getElementById("rival-hops").textContent = hopsText;
+  document.getElementById("rival-moves").textContent = movesText;
+  document.getElementById("rival-pace").textContent = paceText;
+
+  const currentPageEl = document.getElementById("rival-current-page");
+  let disclosedTitle = "";
+  if (ownTeam?.finished_at_ms != null && oppTeam.finished_at_ms == null) {
+    const activeOppNode = (oppTeam.nodes || []).find(
+      (n) => n.node_id === oppTeam.current_node_id || n.status === "active"
+    );
+    disclosedTitle = activeOppNode?.display_title || activeOppNode?.canonical_title || "";
+  }
+  if (disclosedTitle) {
+    currentPageEl.textContent = `· On: ${disclosedTitle}`;
+    currentPageEl.title = `Currently on ${disclosedTitle}`;
+    currentPageEl.hidden = false;
+  } else {
+    currentPageEl.textContent = "";
+    currentPageEl.hidden = true;
+  }
+
+  const rbWord = oppTeam.rollback_count === 1 ? "rollback" : "rollbacks";
+  const paceSpoken = paceText === "—" ? "no moves yet" : `pace ${paceText}`;
+  const pageSpoken = disclosedTitle ? `, currently on ${disclosedTitle}` : "";
+  rivalEl.setAttribute(
+    "aria-label",
+    `${oppTeam.name}: ${hopsText}, ${oppTeam.total_moves} ${moveWord}, ${oppTeam.rollback_count} ${rbWord}, ${paceSpoken}${pageSpoken}`
+  );
 }
 
 function renderRaceHud(state) {
@@ -660,57 +823,44 @@ function renderRaceHud(state) {
   hudTargetEl.textContent = state.target_title || "—";
   hudTargetEl.title = state.target_title || "";
 
-  const oppMinimapBox = document.getElementById("minimap-opp-box");
-  const minimapGrid = document.getElementById("minimap-grid");
+  routePreviewPopover.setRouteTitles(state.start_title, state.target_title);
 
-  oppMinimapBox.hidden = isSolo;
-  minimapGrid.classList.toggle("solo-only", isSolo);
-
-  // Permissions, Team Context & Driver Handoff
   const ownTeamId = state.self.team_id || "A";
   const oppTeamId = ownTeamId === "A" ? "B" : "A";
   const ownTeam = state.teams[ownTeamId];
   const oppTeam = !isSolo ? state.teams[oppTeamId] : null;
 
-  renderTraceTeamStats("own", ownTeamId, ownTeam);
-  if (!isSolo && oppTeam) {
-    renderTraceTeamStats("opp", oppTeamId, oppTeam);
-  }
+  renderOwnTraceStats(ownTeamId, ownTeam);
+  renderRivalTelemetry(ownTeam, oppTeamId, oppTeam, isSolo);
 
   const canNavigate =
     state.phase === "RACING" ||
     (state.phase === "FINISHED_CONTINUE" && state.winner_team_id !== ownTeamId);
 
-  raceView.setPermissions({ isDriver: state.self.is_driver, canNavigate });
+  raceView.setPermissions({
+    isDriver: state.self.is_driver,
+    canNavigate,
+    isSolo,
+  });
   raceView.syncTeamContext({
     ownTeamId,
     oppTeamId,
+    isSolo,
     oppFinished: Boolean(oppTeam && oppTeam.finished_at_ms != null),
+    oppFinishedAtMs: oppTeam?.finished_at_ms ?? null,
     activeHops: ownTeam?.active_hops,
     currentNodeId: ownTeam?.current_node_id,
   });
 
-  const handoffWrap = document.getElementById("driver-handoff-wrap");
-  const handoffSelect = document.getElementById("handoff-select");
   const teammates = state.players.filter(
     (p) => p.team_id === ownTeamId && p.connected && p.player_id !== state.self.player_id
   );
-  if (state.self.is_driver && teammates.length > 0) {
-    const previousChoice = handoffSelect.value;
-    handoffWrap.hidden = false;
-    handoffSelect.textContent = "";
-    for (const mate of teammates) {
-      const opt = document.createElement("option");
-      opt.value = mate.player_id;
-      opt.textContent = mate.nickname;
-      handoffSelect.appendChild(opt);
-    }
-    if (teammates.some((m) => m.player_id === previousChoice)) {
-      handoffSelect.value = previousChoice;
-    }
-  } else {
-    handoffWrap.hidden = true;
-  }
+  syncDriverMenuAndFollowControls({
+    isSolo,
+    isDriver: state.self.is_driver,
+    canNavigate,
+    teammates,
+  });
 
   // Read-only Team Call Link & Note chips in Race HUD (hidden completely when unset)
   const hudTeamInfo = document.getElementById("hud-team-info");
@@ -757,19 +907,14 @@ function renderRaceHud(state) {
     winnerBanner.hidden = true;
   }
 
-  // Live Interactive Dual-Trace Strip (unreached Target pinned to the far right)
-  document.getElementById("minimap-own-label").textContent = isSolo ? "Trace" : "Your Team";
   renderLiveTraces(state);
   updateTimers();
 }
 
 function renderLiveTraces(state) {
   if (!state) return;
-  const isSolo = state.mode === "solo";
   const ownTeamId = state.self.team_id || "A";
-  const oppTeamId = ownTeamId === "A" ? "B" : "A";
   const ownTeam = state.teams[ownTeamId];
-  const oppTeam = !isSolo ? state.teams[oppTeamId] : null;
   if (!ownTeam) return;
   const canNavigate =
     state.phase === "RACING" ||
@@ -783,20 +928,8 @@ function renderLiveTraces(state) {
     onRollbackToNode: canRollback ? (ancestorId) => raceView.requestRollback(ancestorId) : null,
     targetTitle: state.target_title,
     inspectorEl: document.getElementById("inspector-own"),
+    floatingInspector: true,
   });
-
-  if (!isSolo && oppTeam) {
-    // Once your team finishes, the server discloses the opponent's full path
-    const oppRevealed = ownTeam.finished_at_ms != null;
-    document.getElementById("minimap-opp-label").textContent = oppRevealed ? "Revealed" : "";
-    renderTraceSvg(document.getElementById("minimap-opp"), oppTeam.nodes, {
-      showLabels: oppRevealed,
-      compact: true,
-      teamColor: oppTeamId === "A" ? "#1d4ed8" : "#c2410c",
-      targetTitle: state.target_title,
-      inspectorEl: document.getElementById("inspector-opp"),
-    });
-  }
 }
 
 function isRacePhase(phase) {
@@ -832,7 +965,6 @@ function updateTimers() {
     ? Math.max(0, Date.now() - roomState.race_started_epoch_ms - serverOffsetMs)
     : roomState.elapsed_ms || 0;
 
-  // Single race clock: freezes at the winning time once the game is decided
   const winner = roomState.winner_team_id ? roomState.teams?.[roomState.winner_team_id] : null;
   const clockMs = winner && winner.finished_at_ms != null ? winner.finished_at_ms : liveElapsedMs;
   const clockEl = document.getElementById("race-clock");
@@ -883,8 +1015,9 @@ function renderReveal(state, { animateCelebration = false } = {}) {
 }
 
 /* WAI-ARIA 1.2 Combobox Autocomplete Helper */
-function attachAutocomplete(inputEl, listEl) {
+function attachAutocomplete(inputEl, listEl, { previewSlot = null } = {}) {
   let debounceTimer = null;
+  let blurTimer = null;
   let activeController = null;
   let activeIndex = -1;
 
@@ -898,6 +1031,8 @@ function attachAutocomplete(inputEl, listEl) {
   function closeAndAbort() {
     window.clearTimeout(debounceTimer);
     debounceTimer = null;
+    window.clearTimeout(blurTimer);
+    blurTimer = null;
     if (activeController) {
       activeController.abort();
       activeController = null;
@@ -925,7 +1060,12 @@ function attachAutocomplete(inputEl, listEl) {
   }
 
   inputEl.addEventListener("keydown", (event) => {
-    if (listEl.hidden) return;
+    if (listEl.hidden) {
+      if (event.key === "Enter" && previewSlot && inputEl.value.trim().length >= 2) {
+        void pickPreviews.showForTitle(previewSlot, inputEl.value.trim());
+      }
+      return;
+    }
     const items = Array.from(listEl.querySelectorAll("li"));
     if (items.length === 0) return;
 
@@ -937,8 +1077,12 @@ function attachAutocomplete(inputEl, listEl) {
       highlightOption(activeIndex < 0 ? items.length - 1 : activeIndex - 1);
     } else if (event.key === "Enter" && activeIndex >= 0 && items[activeIndex]) {
       event.preventDefault();
-      inputEl.value = items[activeIndex].textContent || "";
+      const chosen = items[activeIndex].textContent || "";
+      inputEl.value = chosen;
       closeListbox();
+      if (previewSlot && chosen) {
+        void pickPreviews.showForTitle(previewSlot, chosen);
+      }
     } else if (event.key === "Escape") {
       event.preventDefault();
       closeListbox();
@@ -946,6 +1090,11 @@ function attachAutocomplete(inputEl, listEl) {
   });
 
   inputEl.addEventListener("input", () => {
+    window.clearTimeout(blurTimer);
+    blurTimer = null;
+    if (previewSlot) {
+      pickPreviews.handleInputEdit(previewSlot, inputEl.value);
+    }
     window.clearTimeout(debounceTimer);
     const query = inputEl.value.trim();
     if (query.length < 2) {
@@ -992,6 +1141,9 @@ function attachAutocomplete(inputEl, listEl) {
             e.preventDefault();
             inputEl.value = item.title;
             closeListbox();
+            if (previewSlot) {
+              void pickPreviews.showForTitle(previewSlot, item.title);
+            }
           });
           listEl.appendChild(li);
         });
@@ -1008,8 +1160,14 @@ function attachAutocomplete(inputEl, listEl) {
   });
 
   inputEl.addEventListener("blur", () => {
-    window.setTimeout(() => {
+    window.clearTimeout(blurTimer);
+    blurTimer = window.setTimeout(() => {
+      blurTimer = null;
       closeAndAbort();
+      const val = inputEl.value.trim();
+      if (previewSlot && val.length >= 2 && roomState?.phase === "PAGE_PICK" && !inputEl.disabled) {
+        void pickPreviews.showForTitle(previewSlot, val);
+      }
     }, 150);
   });
 
@@ -1018,10 +1176,11 @@ function attachAutocomplete(inputEl, listEl) {
   return controllerHandle;
 }
 
-async function fetchRandomTitle(targetInput, comboboxHandle, buttonEl) {
+async function fetchRandomTitle(targetInput, comboboxHandle, buttonEl, previewSlot = null) {
   comboboxHandle?.closeAndAbort();
   const errEl = document.getElementById("pick-error");
   errEl.hidden = true;
+  const hadFocus = document.activeElement === buttonEl;
   buttonEl.disabled = true;
   const orig = buttonEl.textContent;
   buttonEl.textContent = "Drawing…";
@@ -1034,27 +1193,40 @@ async function fetchRandomTitle(targetInput, comboboxHandle, buttonEl) {
       return;
     }
     targetInput.value = data.title;
+    if (previewSlot) {
+      void pickPreviews.showForTitle(previewSlot, data.title, data.preview || null);
+    }
+    const announcer = document.getElementById("sr-live-announcer");
+    if (announcer) {
+      announcer.textContent = `Selected random article: ${data.title}`;
+    }
   } catch {
     errEl.textContent = "Network error fetching random article.";
     errEl.hidden = false;
   } finally {
-    buttonEl.disabled = false;
+    buttonEl.disabled = !roomState || (roomState.mode !== "solo" && !roomState.self?.is_driver);
     buttonEl.textContent = orig;
+    if (hadFocus && !buttonEl.disabled) {
+      buttonEl.focus({ preventScroll: true });
+    }
   }
 }
 
 /* Wire Static Controls */
 const twoTeamCombo = attachAutocomplete(
   document.getElementById("pick-search-input"),
-  document.getElementById("pick-suggestions")
+  document.getElementById("pick-suggestions"),
+  { previewSlot: "twoTeam" }
 );
 const soloStartCombo = attachAutocomplete(
   document.getElementById("solo-start-input"),
-  document.getElementById("solo-start-suggestions")
+  document.getElementById("solo-start-suggestions"),
+  { previewSlot: "soloStart" }
 );
 const soloTargetCombo = attachAutocomplete(
   document.getElementById("solo-target-input"),
-  document.getElementById("solo-target-suggestions")
+  document.getElementById("solo-target-suggestions"),
+  { previewSlot: "soloTarget" }
 );
 
 document.getElementById("copy-link-btn").addEventListener("click", async () => {
@@ -1118,7 +1290,6 @@ function sendTeamSettings({ includeLinks = false } = {}) {
 
 for (const inputId of ["team-a-name-input", "team-b-name-input"]) {
   const inputEl = document.getElementById(inputId);
-  // Live-sync names to all players as the host types (debounced), and on blur / Enter
   inputEl.addEventListener("input", () => {
     window.clearTimeout(teamNameDebounce);
     teamNameDebounce = window.setTimeout(() => sendTeamSettings(), 400);
@@ -1166,22 +1337,91 @@ document.getElementById("btn-confirm-teams").addEventListener("click", () => {
   });
 });
 
-// Close Race HUD team-notes popover on Escape or outside click
+/* Driver Handoff Menu & Follow Driver Button */
+driverMenuBtnEl.addEventListener("click", (event) => {
+  const willOpen = driverHandoffMenuEl.hidden;
+  driverHandoffMenuEl.hidden = !willOpen;
+  driverMenuBtnEl.setAttribute("aria-expanded", String(willOpen));
+  if (willOpen && event.detail === 0) {
+    driverHandoffMenuEl.querySelector(".hud-dropdown-item")?.focus({ preventScroll: true });
+  }
+});
+
+driverMenuWrapEl.addEventListener("keydown", (event) => {
+  if (driverHandoffMenuEl.hidden) {
+    if (event.key === "ArrowDown" && event.target === driverMenuBtnEl) {
+      event.preventDefault();
+      driverHandoffMenuEl.hidden = false;
+      driverMenuBtnEl.setAttribute("aria-expanded", "true");
+      driverHandoffMenuEl.querySelector(".hud-dropdown-item")?.focus({ preventScroll: true });
+    }
+    return;
+  }
+  const items = Array.from(driverHandoffMenuEl.querySelectorAll(".hud-dropdown-item"));
+  if (items.length === 0) return;
+  const idx = items.indexOf(document.activeElement);
+  if (event.key === "ArrowDown") {
+    event.preventDefault();
+    items[(idx + 1) % items.length]?.focus({ preventScroll: true });
+  } else if (event.key === "ArrowUp") {
+    event.preventDefault();
+    items[(idx - 1 + items.length) % items.length]?.focus({ preventScroll: true });
+  }
+});
+
+followDriverBtnEl.addEventListener("click", () => {
+  const next = !raceView.followDriverScroll;
+  raceView.setFollowDriverScroll(next);
+  followDriverBtnEl.setAttribute("aria-pressed", String(next));
+});
+
+// Close Race HUD popovers (team-notes & driver handoff) on Escape, focusout, or outside click
 const hudNotesPopoverEl = document.getElementById("hud-team-notes-wrap");
+driverMenuWrapEl.addEventListener("focusout", (event) => {
+  if (
+    !driverHandoffMenuEl.hidden &&
+    event.relatedTarget &&
+    !driverMenuWrapEl.contains(event.relatedTarget)
+  ) {
+    closeDriverHandoffMenu();
+  }
+});
+hudNotesPopoverEl.addEventListener("focusout", (event) => {
+  if (
+    hudNotesPopoverEl.open &&
+    event.relatedTarget &&
+    !hudNotesPopoverEl.contains(event.relatedTarget)
+  ) {
+    hudNotesPopoverEl.open = false;
+  }
+});
 document.addEventListener("click", (event) => {
   if (hudNotesPopoverEl.open && !hudNotesPopoverEl.contains(event.target)) {
     hudNotesPopoverEl.open = false;
   }
+  if (!driverHandoffMenuEl.hidden && !driverMenuWrapEl.contains(event.target)) {
+    closeDriverHandoffMenu();
+  }
 });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && hudNotesPopoverEl.open) {
-    hudNotesPopoverEl.open = false;
-    hudNotesPopoverEl.querySelector("summary")?.focus();
+  if (event.key === "Escape") {
+    if (!driverHandoffMenuEl.hidden) {
+      closeDriverHandoffMenu({ restoreFocus: true });
+    }
+    if (hudNotesPopoverEl.open) {
+      hudNotesPopoverEl.open = false;
+      hudNotesPopoverEl.querySelector("summary")?.focus();
+    }
   }
 });
 
 document.getElementById("btn-random-pick").addEventListener("click", (e) => {
-  fetchRandomTitle(document.getElementById("pick-search-input"), twoTeamCombo, e.currentTarget);
+  fetchRandomTitle(
+    document.getElementById("pick-search-input"),
+    twoTeamCombo,
+    e.currentTarget,
+    "twoTeam"
+  );
 });
 
 document.getElementById("btn-lock-pick").addEventListener("click", () => {
@@ -1198,11 +1438,21 @@ document.getElementById("btn-lock-pick").addEventListener("click", () => {
 });
 
 document.getElementById("btn-solo-random-start").addEventListener("click", (e) => {
-  fetchRandomTitle(document.getElementById("solo-start-input"), soloStartCombo, e.currentTarget);
+  fetchRandomTitle(
+    document.getElementById("solo-start-input"),
+    soloStartCombo,
+    e.currentTarget,
+    "soloStart"
+  );
 });
 
 document.getElementById("btn-solo-random-target").addEventListener("click", (e) => {
-  fetchRandomTitle(document.getElementById("solo-target-input"), soloTargetCombo, e.currentTarget);
+  fetchRandomTitle(
+    document.getElementById("solo-target-input"),
+    soloTargetCombo,
+    e.currentTarget,
+    "soloTarget"
+  );
 });
 
 document.getElementById("btn-solo-start").addEventListener("click", () => {
@@ -1234,14 +1484,6 @@ document.getElementById("btn-toggle-minimap").addEventListener("click", (e) => {
       }
     }
     clampAndScrollTrace(document.getElementById("minimap-own"), { scrollToActive: true });
-    clampAndScrollTrace(document.getElementById("minimap-opp"), { scrollToActive: true });
-  }
-});
-
-document.getElementById("btn-handoff").addEventListener("click", () => {
-  const targetId = document.getElementById("handoff-select").value;
-  if (targetId) {
-    sendMessage({ type: "team_handoff_driver", target_player_id: targetId });
   }
 });
 

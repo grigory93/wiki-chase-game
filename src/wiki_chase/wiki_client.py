@@ -11,8 +11,13 @@ from urllib.parse import parse_qs, unquote, urlparse
 import httpx
 
 from wiki_chase.config import Settings
-from wiki_chase.models import ArticleData
-from wiki_chase.wiki_sanitizer import normalize_wiki_title, sanitize_wikipedia_html
+from wiki_chase.models import ArticleData, ArticlePreview
+from wiki_chase.wiki_sanitizer import (
+    normalize_wiki_title,
+    sanitize_img_src,
+    sanitize_wikipedia_html,
+    strip_html_text,
+)
 
 _ILLEGAL_TITLE_CHARS = frozenset("|<>[]{}")
 
@@ -21,12 +26,18 @@ class WikiClientError(Exception):
     """Raised when an upstream Wikipedia lookup fails or an article cannot be found."""
 
 
+class WikiNotFoundError(WikiClientError):
+    """Raised when a requested Wikipedia article title is missing, invalid, or non-ns0."""
+
+
 class WikiEligibilityError(WikiClientError):
     """Raised when an article exists but fails game eligibility requirements."""
 
 
 class WikiClientProtocol(Protocol):
     async def fetch_article(self, title: str) -> ArticleData: ...
+
+    async def fetch_preview(self, title: str) -> ArticlePreview: ...
 
     async def search_titles(self, query: str, limit: int = 10) -> list[dict[str, str]]: ...
 
@@ -101,9 +112,33 @@ def _clean_and_validate_title_input(title: str, error_cls: type[WikiClientError]
         cleaned = _extract_title_from_url(cleaned, error_cls)
     if len(cleaned) > 256:
         raise error_cls("Article title is too long.")
-    if any(ch in _ILLEGAL_TITLE_CHARS for ch in cleaned):
+    if any(ch in _ILLEGAL_TITLE_CHARS or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
         raise error_cls("Article title contains unsupported characters.")
+    if not normalize_wiki_title(cleaned):
+        raise error_cls("Article title cannot be empty.")
     return cleaned
+
+
+def extract_clean_wiki_title(raw: str) -> str:
+    """Extract a clean Wikipedia article title from either a raw title or pasted Wikipedia URL."""
+    try:
+        return _clean_and_validate_title_input(raw, WikiClientError)
+    except WikiClientError:
+        return raw.strip()
+
+
+def _truncate_preview_description(raw: str, max_chars: int = 180) -> str:
+    clean = strip_html_text(raw[:4096])
+    if len(clean) <= max_chars:
+        return clean
+    trimmed = clean[: max_chars - 1].rsplit(" ", 1)[0].strip()
+    return f"{trimmed or clean[: max_chars - 1]}…"
+
+
+def _valid_thumb_dim(value: Any) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 4000:
+        return value
+    return None
 
 
 class MediaWikiClient:
@@ -130,6 +165,10 @@ class MediaWikiClient:
         self._search_cache: _TTLCache[list[dict[str, str]]] = _TTLCache(
             max_entries=200,
             ttl_seconds=300,
+        )
+        self._preview_cache: _TTLCache[ArticlePreview] = _TTLCache(
+            max_entries=300,
+            ttl_seconds=900,
         )
 
     async def close(self) -> None:
@@ -196,6 +235,67 @@ class MediaWikiClient:
         if norm_key != canonical_key:
             self._cache.put(norm_key, article)
         return article
+
+    async def fetch_preview(self, title: str) -> ArticlePreview:
+        """Fetch sanitized lead thumbnail and 1-line description for a Wikipedia article."""
+        cleaned = _clean_and_validate_title_input(title, WikiNotFoundError)
+        norm_key = normalize_wiki_title(cleaned)
+        cached = self._preview_cache.get(norm_key)
+        if cached is not None:
+            return cached
+
+        data = await self._request_json(
+            {
+                "action": "query",
+                "titles": cleaned,
+                "redirects": "1",
+                "prop": "pageprops|pageimages|description|extracts",
+                "ppprop": "displaytitle",
+                "piprop": "thumbnail",
+                "pithumbsize": "320",
+                "exintro": "1",
+                "explaintext": "1",
+                "exsentences": "1",
+                "format": "json",
+                "formatversion": "2",
+            }
+        )
+        if not isinstance(data, dict) or "error" in data or "query" not in data:
+            raise WikiClientError("Failed to load article preview from Wikipedia.")
+
+        pages = data["query"].get("pages") if isinstance(data["query"], dict) else None
+        if not isinstance(pages, list) or not pages:
+            raise WikiNotFoundError(f"Article not found on English Wikipedia: {cleaned}")
+
+        page = pages[0]
+        if page.get("missing") or page.get("invalid") or page.get("ns", 0) != 0:
+            raise WikiNotFoundError(f"Article not found on English Wikipedia: {cleaned}")
+
+        canonical_title = str(page.get("title") or cleaned)
+        raw_display = str((page.get("pageprops") or {}).get("displaytitle") or canonical_title)
+        display_title = strip_html_text(raw_display) or canonical_title
+
+        raw_desc = str(page.get("description") or page.get("extract") or "")
+        description = _truncate_preview_description(raw_desc)
+
+        thumb_obj = page.get("thumbnail") if isinstance(page.get("thumbnail"), dict) else None
+        thumb_url = sanitize_img_src(thumb_obj.get("source")) if thumb_obj else None
+        thumb_w = _valid_thumb_dim(thumb_obj.get("width")) if thumb_obj and thumb_url else None
+        thumb_h = _valid_thumb_dim(thumb_obj.get("height")) if thumb_obj and thumb_url else None
+
+        preview = ArticlePreview(
+            title=canonical_title,
+            display_title=display_title,
+            description=description,
+            thumbnail_url=thumb_url,
+            thumbnail_width=thumb_w,
+            thumbnail_height=thumb_h,
+        )
+        canonical_key = normalize_wiki_title(canonical_title)
+        self._preview_cache.put(canonical_key, preview)
+        if norm_key != canonical_key:
+            self._preview_cache.put(norm_key, preview)
+        return preview
 
     async def search_titles(self, query: str, limit: int = 10) -> list[dict[str, str]]:
         """Autocomplete English Wikipedia main-namespace article titles.

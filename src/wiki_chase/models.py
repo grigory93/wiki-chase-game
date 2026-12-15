@@ -49,6 +49,19 @@ class CreateRoomResponse(BaseModel):
     join_url: str
 
 
+class ArticlePreview(BaseModel):
+    """Sanitized Wikipedia lead thumbnail and 1-line description for topic previews."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str
+    display_title: str
+    description: str = ""
+    thumbnail_url: str | None = None
+    thumbnail_width: int | None = None
+    thumbnail_height: int | None = None
+
+
 class ArticleLinkItem(BaseModel):
     """Single deduplicated outgoing Wikipedia link entry within an article section."""
 
@@ -69,6 +82,20 @@ class ArticleLinkSection(BaseModel):
     links: list[ArticleLinkItem] = Field(default_factory=list)
 
 
+class LinkSuggestion(BaseModel):
+    """Teammate-suggested link candidate on the team's current active article."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    nav_link_id: str
+    clicked_link_id: str
+    prose_link_ids: list[str] = Field(default_factory=list)
+    label: str
+    target_title: str
+    section_id: str
+    suggested_by: str
+
+
 class ArticleData(BaseModel):
     """Sanitized Wikipedia article payload and structured section-grouped link index."""
 
@@ -79,6 +106,10 @@ class ArticleData(BaseModel):
     source_url: str
     own_html: str
     link_map: dict[str, str] = Field(default_factory=dict)
+    link_labels: dict[str, str] = Field(default_factory=dict)
+    link_section_ids: dict[str, str] = Field(default_factory=dict)
+    section_primary_links: dict[str, str] = Field(default_factory=dict)
+    section_prose_links: dict[str, list[str]] = Field(default_factory=dict)
     link_sections: list[ArticleLinkSection] = Field(default_factory=list)
     normalized_targets: set[str] = Field(default_factory=set)
 
@@ -128,13 +159,23 @@ class TeamState(BaseModel):
     driver_player_id: str | None = None
     picked_title: str | None = None
     picked_display_title: str | None = None
+    picked_raw_norm: str | None = None
     current_node_id: str | None = None
     nodes: dict[str, TraceNode] = Field(default_factory=dict)
     visited_canonical_titles: set[str] = Field(default_factory=set)
+    resolved_redirects: dict[str, str] = Field(default_factory=dict)
+    suggestions: list[LinkSuggestion] = Field(default_factory=list)
     total_moves: int = 0
     rollback_count: int = 0
+    last_move_at_ms: int | None = None
     finished_at_ms: int | None = None
     node_counter: int = 0
+
+    @property
+    def avg_move_ms(self) -> int | None:
+        if self.total_moves <= 0 or self.last_move_at_ms is None:
+            return None
+        return round(self.last_move_at_ms / self.total_moves)
 
     @property
     def active_hops(self) -> int:

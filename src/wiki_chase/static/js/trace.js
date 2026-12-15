@@ -24,6 +24,7 @@ const GOAL_TEXT_COLOR = "#92400e"; // >= 7:1 on #ffffff
 
 const traceCache = new WeakMap();
 const scrollFadeBound = new WeakSet();
+const floatingInspectorControllers = new WeakMap();
 
 export function formatMs(ms) {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -49,11 +50,17 @@ function normalizeTitleKey(title) {
     .toLowerCase();
 }
 
-function safeWikiUrl(raw) {
+export function safeWikiUrl(raw) {
   if (typeof raw !== "string" || !raw.trim()) return null;
   try {
     const parsed = new URL(raw.trim());
-    if (parsed.protocol === "https:") {
+    if (
+      parsed.protocol === "https:" &&
+      parsed.hostname === "en.wikipedia.org" &&
+      !parsed.port &&
+      !parsed.username &&
+      !parsed.password
+    ) {
       return parsed.href;
     }
   } catch {
@@ -110,8 +117,7 @@ function buildNodeInspectInfo(node, { isCrossed, canClickRollback, canOpenWiki }
   }
 
   return {
-    title: knownTitle || `Hidden article (Hop ${node.depth})`,
-    isHidden: !knownTitle,
+    title: knownTitle || "Article",
     hopLabel,
     timing,
     statusTag,
@@ -133,9 +139,7 @@ function renderInspectorBar(inspectorEl, info) {
   }
 
   const titleEl = document.createElement("span");
-  titleEl.className = info.isHidden
-    ? "trace-inspector-title is-hidden-title"
-    : "trace-inspector-title";
+  titleEl.className = "trace-inspector-title";
   titleEl.textContent = info.title;
   inspectorEl.appendChild(titleEl);
 
@@ -176,8 +180,98 @@ function renderInspectorBar(inspectorEl, info) {
   inspectorEl.appendChild(metaEl);
 }
 
+function getFloatingInspectorController(inspectorEl) {
+  if (!inspectorEl) return null;
+  let ctl = floatingInspectorControllers.get(inspectorEl);
+  if (ctl) return ctl;
+
+  let hideTimer = null;
+  let pointerInside = false;
+  let currentInspectCb = null;
+  let focusedState = null;
+
+  const hideImmediate = ({ clearFocus = true } = {}) => {
+    window.clearTimeout(hideTimer);
+    hideTimer = null;
+    pointerInside = false;
+    if (clearFocus) {
+      focusedState = null;
+    }
+    inspectorEl.hidden = true;
+    inspectorEl.textContent = "";
+    if (typeof currentInspectCb === "function") {
+      currentInspectCb(null);
+    }
+  };
+
+  const scheduleHide = () => {
+    window.clearTimeout(hideTimer);
+    hideTimer = window.setTimeout(() => {
+      hideTimer = null;
+      if (pointerInside) return;
+      if (focusedState && focusedState.el?.isConnected && document.activeElement === focusedState.el) {
+        inspectorEl.dataset.align = focusedState.align || "left";
+        renderInspectorBar(inspectorEl, focusedState.info);
+        inspectorEl.hidden = false;
+        if (typeof currentInspectCb === "function") {
+          currentInspectCb(focusedState.nodeId);
+        }
+        return;
+      }
+      hideImmediate();
+    }, 220);
+  };
+
+  const show = (
+    info,
+    onInspectCb,
+    nodeId = null,
+    { align = "left", fromFocusEl = null } = {}
+  ) => {
+    window.clearTimeout(hideTimer);
+    hideTimer = null;
+    currentInspectCb = onInspectCb;
+    if (!info) {
+      hideImmediate();
+      return;
+    }
+    if (fromFocusEl) {
+      focusedState = { el: fromFocusEl, info, nodeId, align };
+    }
+    inspectorEl.dataset.align = align;
+    renderInspectorBar(inspectorEl, info);
+    inspectorEl.hidden = false;
+    if (typeof onInspectCb === "function") {
+      onInspectCb(nodeId);
+    }
+  };
+
+  inspectorEl.addEventListener("pointerenter", () => {
+    pointerInside = true;
+    window.clearTimeout(hideTimer);
+    hideTimer = null;
+  });
+
+  inspectorEl.addEventListener("pointerleave", () => {
+    pointerInside = false;
+    scheduleHide();
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !inspectorEl.hidden) {
+      hideImmediate();
+    }
+  });
+
+  ctl = { show, scheduleHide, hideImmediate };
+  floatingInspectorControllers.set(inspectorEl, ctl);
+  return ctl;
+}
+
 export function clearTraceCache(container) {
   if (container) {
+    const cached = traceCache.get(container);
+    cached?.floatingCtl?.hideImmediate();
     traceCache.delete(container);
   }
 }
@@ -254,21 +348,7 @@ function layoutTree(nodes) {
   return { positions, maxDepth, rows };
 }
 
-function getTraceMetrics({ showLabels, compact }) {
-  if (!showLabels) {
-    // Wide enough to read the publicly known Start / Target titles
-    return {
-      colStep: 104,
-      rowStep: 56,
-      r: 6.5,
-      padX: 54,
-      padTop: 30,
-      padBottom: 34,
-      maxChars: 14,
-      maxLabelPx: 92,
-      fontSize: 10.5,
-    };
-  }
+function getTraceMetrics({ compact }) {
   if (compact) {
     return {
       colStep: 148,
@@ -405,6 +485,7 @@ export function renderTraceSvg(
     onRollbackToNode = null,
     targetTitle = null,
     inspectorEl = null,
+    floatingInspector = false,
     crossedTitles = null,
     onNodeInspect = null,
     onOpenNode = null,
@@ -412,6 +493,8 @@ export function renderTraceSvg(
 ) {
   if (!container) return;
   ensureScrollFadeListener(container);
+  const floatingCtl =
+    floatingInspector && inspectorEl ? getFloatingInspectorController(inspectorEl) : null;
 
   if (!nodes || nodes.length === 0) {
     traceCache.delete(container);
@@ -420,7 +503,11 @@ export function renderTraceSvg(
     empty.className = "helper-text trace-empty";
     empty.textContent = "Waiting for race start…";
     container.appendChild(empty);
-    renderInspectorBar(inspectorEl, null);
+    if (floatingCtl) {
+      floatingCtl.hideImmediate();
+    } else {
+      renderInspectorBar(inspectorEl, null);
+    }
     updateTraceScrollFades(container);
     return;
   }
@@ -461,19 +548,25 @@ export function renderTraceSvg(
         crossedTitles.has(normalizeTitleKey(node.canonical_title))
     );
 
-  const defaultInspectInfo = activeEntry
-    ? buildNodeInspectInfo(activeEntry, {
-        isCrossed: isNodeCrossed(activeEntry),
-        canClickRollback: isInteractive && activeEntry.status === "ancestor",
-        canOpenWiki: canOpenNodes && Boolean(safeWikiUrl(activeEntry.source_url)),
-      })
-    : null;
+  const defaultInspectInfo =
+    !floatingInspector && activeEntry
+      ? buildNodeInspectInfo(activeEntry, {
+          isCrossed: isNodeCrossed(activeEntry),
+          canClickRollback: isInteractive && activeEntry.status === "ancestor",
+          canOpenWiki: canOpenNodes && Boolean(safeWikiUrl(activeEntry.source_url)),
+        })
+      : null;
 
   const prev = traceCache.get(container);
   if (prev && prev.signature === signature && container.querySelector("svg")) {
-    clampAndScrollTrace(container, { scrollToActive: prev.activeNodeId !== activeNodeId });
+    const activeChangedCached = prev.activeNodeId !== activeNodeId;
+    clampAndScrollTrace(container, { scrollToActive: activeChangedCached });
     prev.activeNodeId = activeNodeId;
-    if (inspectorEl && !inspectorEl.hasChildNodes()) {
+    if (floatingCtl) {
+      if (activeChangedCached) {
+        floatingCtl.hideImmediate();
+      }
+    } else if (inspectorEl && !inspectorEl.hasChildNodes()) {
       renderInspectorBar(inspectorEl, defaultInspectInfo);
     }
     return;
@@ -483,8 +576,15 @@ export function renderTraceSvg(
   container.textContent = "";
 
   const { positions, maxDepth, rows } = layoutTree(nodes);
-  const metrics = getTraceMetrics({ showLabels, compact });
+  const metrics = getTraceMetrics({ compact });
   const { colStep, rowStep, r, padX, padTop, padBottom, maxChars, maxLabelPx, fontSize } = metrics;
+
+  const computeAlign = (nodeCx) => {
+    const hostW = container.clientWidth || 0;
+    if (hostW <= 0) return "left";
+    const ratio = (nodeCx - container.scrollLeft) / hostW;
+    return ratio > 0.66 ? "right" : ratio >= 0.34 ? "center" : "left";
+  };
 
   // Pin the unreached Target to the far right edge (at least one column past the frontier)
   let width;
@@ -498,35 +598,27 @@ export function renderTraceSvg(
   }
   const height = Math.max(68, padTop + padBottom + (rows - 1) * rowStep);
 
+  const deadCount = nodes.filter((n) => n.status === "dead_end").length;
+  const activeDepth = activeEntry ? activeEntry.depth : maxDepth;
+  const hopWord = activeDepth === 1 ? "hop" : "hops";
+  const detourWord = deadCount === 1 ? "detour" : "detours";
   const svgAttrs = {
     width,
     height,
     viewBox: `0 0 ${width} ${height}`,
     class: "trace-svg",
-  };
-  const deadCount = nodes.filter((n) => n.status === "dead_end").length;
-  const activeDepth = activeEntry ? activeEntry.depth : maxDepth;
-  const hopWord = activeDepth === 1 ? "hop" : "hops";
-  const detourWord = deadCount === 1 ? "detour" : "detours";
-  if (showLabels || inspectorEl) {
-    svgAttrs.role = "group";
-    svgAttrs["aria-label"] = isInteractive
+    role: "group",
+    "aria-label": isInteractive
       ? "Your team branching trace (select an earlier article to roll back)"
-      : showLabels
-        ? `Branching Wikipedia trace: ${activeDepth} active ${hopWord}, ${deadCount} ${detourWord}`
-        : `Opponent trace (intermediate titles hidden): ${activeDepth} active ${hopWord}, ` +
-          `${deadCount} ${detourWord}` +
-          (targetTitle ? `, target ${targetTitle}` : "");
-  } else {
-    svgAttrs.role = "img";
-    svgAttrs["aria-label"] =
-      `Opponent trace (intermediate titles hidden): ${activeDepth} active ${hopWord}, ` +
-      `${deadCount} ${detourWord}` +
-      (targetTitle ? `, target ${targetTitle}` : "");
-  }
+      : `Branching Wikipedia trace: ${activeDepth} active ${hopWord}, ${deadCount} ${detourWord}`,
+  };
   const svg = createSvgEl("svg", svgAttrs);
 
   const resetInspector = () => {
+    if (floatingCtl) {
+      floatingCtl.scheduleHide();
+      return;
+    }
     renderInspectorBar(inspectorEl, defaultInspectInfo);
     if (typeof onNodeInspect === "function") {
       onNodeInspect(null);
@@ -535,8 +627,12 @@ export function renderTraceSvg(
   if (inspectorEl || typeof onNodeInspect === "function") {
     svg.addEventListener("pointerleave", resetInspector);
     svg.addEventListener("focusout", (event) => {
-      if (!svg.contains(event.relatedTarget)) {
-        resetInspector();
+      if (!svg.contains(event.relatedTarget) && !inspectorEl?.contains(event.relatedTarget)) {
+        if (floatingCtl) {
+          floatingCtl.hideImmediate();
+        } else {
+          resetInspector();
+        }
       }
     });
   }
@@ -609,7 +705,7 @@ export function renderTraceSvg(
       stroke = teamColor;
     }
 
-    const knownTitle = node.display_title || node.canonical_title || "";
+    const knownTitle = node.display_title || node.canonical_title || "Article";
     const stateLabel = isTarget
       ? "Target reached"
       : isActive
@@ -621,11 +717,19 @@ export function renderTraceSvg(
             : "Path article";
     const tooltipText = canClickRollback
       ? `Roll back to ${knownTitle}`
-      : canClickOpen && knownTitle
+      : canClickOpen
         ? `${knownTitle} — ${stateLabel} (open on Wikipedia)`
-        : knownTitle
-          ? `${knownTitle} — ${stateLabel}`
-          : `Hidden article · hop ${node.depth} — ${stateLabel}`;
+        : `${knownTitle} — ${stateLabel}`;
+
+    const inspectInfo = buildNodeInspectInfo(node, {
+      isCrossed: crossed,
+      canClickRollback,
+      canOpenWiki: canClickOpen,
+    });
+    const srMetaParts = [stateLabel, inspectInfo.hopLabel];
+    if (inspectInfo.timing) srMetaParts.push(inspectInfo.timing);
+    if (crossed) srMetaParts.push("paths crossed");
+    const srMeta = srMetaParts.join(", ");
 
     const classTokens = ["trace-node", `status-${node.status || "active"}`];
     if (canClickRollback) classTokens.push("trace-node-btn");
@@ -643,20 +747,18 @@ export function renderTraceSvg(
     if (canClickRollback) {
       groupAttrs.role = "button";
       groupAttrs.tabindex = "0";
-      groupAttrs["aria-label"] = `Roll back to ${knownTitle}`;
+      groupAttrs["aria-label"] = `Roll back to ${knownTitle} (${srMeta})`;
     } else if (canClickOpen) {
       groupAttrs.role = "link";
       groupAttrs.tabindex = "0";
-      groupAttrs["aria-label"] = `Open ${knownTitle || "Article"} on Wikipedia (${stateLabel})`;
+      groupAttrs["aria-label"] = `Open ${knownTitle} on Wikipedia (${srMeta})`;
     } else if (inspectorEl) {
       groupAttrs.tabindex = "0";
+      groupAttrs.role = "group";
+      groupAttrs["aria-label"] = `${knownTitle} (${srMeta})`;
+    } else {
       groupAttrs.role = "img";
-      groupAttrs["aria-label"] = knownTitle
-        ? `${knownTitle} (${stateLabel})`
-        : `Hidden article, hop ${node.depth} (${stateLabel})`;
-    } else if (showLabels) {
-      groupAttrs.role = "img";
-      groupAttrs["aria-label"] = `${knownTitle || "Article"} (${stateLabel})`;
+      groupAttrs["aria-label"] = `${knownTitle} (${srMeta})`;
     }
 
     const nodeGroup = createSvgEl("g", groupAttrs);
@@ -664,20 +766,25 @@ export function renderTraceSvg(
     tooltip.textContent = tooltipText;
     nodeGroup.appendChild(tooltip);
 
-    const inspectInfo = buildNodeInspectInfo(node, {
-      isCrossed: crossed,
-      canClickRollback,
-      canOpenWiki: canClickOpen,
-    });
     if (inspectorEl || typeof onNodeInspect === "function") {
-      const handleInspect = () => {
+      const showNodeInfo = (fromFocus = false) => {
+        if (floatingCtl) {
+          floatingCtl.show(inspectInfo, onNodeInspect, node.node_id, {
+            align: computeAlign(cx),
+            fromFocusEl: fromFocus ? nodeGroup : null,
+          });
+          return;
+        }
         renderInspectorBar(inspectorEl, inspectInfo);
         if (typeof onNodeInspect === "function") {
           onNodeInspect(node.node_id);
         }
       };
-      nodeGroup.addEventListener("pointerenter", handleInspect);
-      nodeGroup.addEventListener("focus", handleInspect);
+      nodeGroup.addEventListener("pointerenter", () => showNodeInfo(false));
+      nodeGroup.addEventListener("focus", () => showNodeInfo(true));
+      if (floatingCtl) {
+        nodeGroup.addEventListener("pointerleave", () => floatingCtl.scheduleHide());
+      }
     }
 
     if (canClickRollback) {
@@ -783,7 +890,7 @@ export function renderTraceSvg(
     // Strict column parity: even columns above node, odd columns below node
     const placeAbove = col % 2 === 0;
     const labelY = placeAbove ? cy - r - 9 : cy + r + 17;
-    const labelText = knownTitle ? truncate(knownTitle, maxChars) : showLabels ? "Article" : "?";
+    const labelText = truncate(knownTitle, maxChars);
     const textAttrs = {
       x: cx,
       y: labelY,
@@ -793,10 +900,8 @@ export function renderTraceSvg(
       fill: isDead ? DEAD_TEXT_COLOR : canClickRollback ? teamColor : ACTIVE_TEXT_COLOR,
       class: "trace-node-label",
       "data-max-label-px": maxLabelPx,
+      "aria-hidden": "true",
     };
-    if (showLabels || inspectorEl) {
-      textAttrs["aria-hidden"] = "true";
-    }
     const textEl = createSvgEl("text", textAttrs);
     textEl.textContent = labelText;
     nodeGroup.appendChild(textEl);
@@ -812,11 +917,9 @@ export function renderTraceSvg(
       class: "trace-node status-goal-pending",
       "data-goal-node": "true",
       "data-cx": goalX,
+      role: inspectorEl ? "group" : "img",
+      "aria-label": goalTooltip,
     };
-    if (showLabels || inspectorEl) {
-      goalGroupAttrs.role = "img";
-      goalGroupAttrs["aria-label"] = goalTooltip;
-    }
     if (inspectorEl) {
       goalGroupAttrs.tabindex = "0";
     }
@@ -826,23 +929,33 @@ export function renderTraceSvg(
     goalGroup.appendChild(tooltip);
 
     if (inspectorEl) {
-      const showGoalInfo = () => {
-        renderInspectorBar(inspectorEl, {
-          title: targetTitle,
-          isHidden: false,
-          hopLabel: "Target",
-          timing: "not reached yet",
-          statusTag: "Goal",
-          statusKind: "target",
-          isCrossed: false,
-          hint: "",
-        });
+      const goalInfo = {
+        title: targetTitle,
+        hopLabel: "Target",
+        timing: "not reached yet",
+        statusTag: "Goal",
+        statusKind: "target",
+        isCrossed: false,
+        hint: "",
+      };
+      const showGoalInfo = (fromFocus = false) => {
+        if (floatingCtl) {
+          floatingCtl.show(goalInfo, onNodeInspect, null, {
+            align: computeAlign(goalX),
+            fromFocusEl: fromFocus ? goalGroup : null,
+          });
+          return;
+        }
+        renderInspectorBar(inspectorEl, goalInfo);
         if (typeof onNodeInspect === "function") {
           onNodeInspect(null);
         }
       };
-      goalGroup.addEventListener("pointerenter", showGoalInfo);
-      goalGroup.addEventListener("focus", showGoalInfo);
+      goalGroup.addEventListener("pointerenter", () => showGoalInfo(false));
+      goalGroup.addEventListener("focus", () => showGoalInfo(true));
+      if (floatingCtl) {
+        goalGroup.addEventListener("pointerleave", () => floatingCtl.scheduleHide());
+      }
     }
 
     goalGroup.appendChild(
@@ -909,8 +1022,12 @@ export function renderTraceSvg(
 
   container.appendChild(svg);
   const clamped = clampVisibleLabels(svg);
-  traceCache.set(container, { signature, activeNodeId, clamped });
-  renderInspectorBar(inspectorEl, defaultInspectInfo);
+  traceCache.set(container, { signature, activeNodeId, clamped, floatingCtl });
+  if (floatingCtl) {
+    floatingCtl.hideImmediate();
+  } else {
+    renderInspectorBar(inspectorEl, defaultInspectInfo);
+  }
 
   if (activeChanged) {
     clampAndScrollTrace(container, { scrollToActive: true });

@@ -1,11 +1,14 @@
 /**
- * Section-grouped Left Link Navigator:
+ * Scout-First Section-Grouped Left Link Navigator (V4):
  * - Groups deduplicated outgoing Wikipedia links by section (Overview, Quick Facts, body <h2>)
  * - Deliberately omits keyword search/filter input to preserve tactical link-racing gameplay
- * - Queries canHop() dynamically on click so Driver handoff/failover takes effect immediately
- * - Provides sibling Hop and Locate-in-Article (⌖) controls + accessible Jump-to-Section buttons
+ * - Clicking a link's label scrolls to and highlights the link in the article (never auto-hops)
+ * - Trailing action button dynamically switches between Hop (Driver) and Suggest (Teammate Viewer)
+ * - Displays per-team visited (↺), dead-end (✕), and teammate-suggested (★) badges in-place
  * - Manages responsive < 960px overlay drawer (matchMedia sync, inert background, Escape/backdrop close)
  */
+
+const SVG_NS = "http://www.w3.org/2000/svg";
 
 function normalizeCompareText(value) {
   return String(value || "")
@@ -14,17 +17,58 @@ function normalizeCompareText(value) {
     .toLowerCase();
 }
 
+function createIconSvg(pathList, className = "icon-svg icon-xs") {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", className);
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.9");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of pathList) {
+    const p = document.createElementNS(SVG_NS, "path");
+    p.setAttribute("d", d);
+    svg.appendChild(p);
+  }
+  return svg;
+}
+
+function setVisualAndSrText(el, visualText, srText) {
+  if (!el) return;
+  el.textContent = "";
+  const vis = document.createElement("span");
+  vis.setAttribute("aria-hidden", "true");
+  vis.textContent = visualText;
+  const sr = document.createElement("span");
+  sr.className = "sr-only";
+  sr.textContent = srText;
+  el.append(vis, sr);
+}
+
 const LINK_NAV_WIDTH_KEY = "wiki_chase_link_nav_width";
 const LINK_NAV_DEFAULT_WIDTH = 300;
 const LINK_NAV_MIN_WIDTH = 220;
 const LINK_NAV_MAX_WIDTH = 560;
 
 export class LinkNavigator {
-  constructor({ canHop, onHop, onLocate, onJumpSection, scrollContainer, articleBody }) {
-    this.canHop = canHop;
-    this.onHop = onHop;
-    this.onLocate = onLocate;
-    this.onJumpSection = onJumpSection;
+  constructor({
+    canHop,
+    canSuggest,
+    onHop,
+    onSuggest,
+    onLocate,
+    onJumpSection,
+    scrollContainer,
+    articleBody,
+  }) {
+    this.canHop = canHop || (() => false);
+    this.canSuggest = canSuggest || (() => false);
+    this.onHop = onHop || (() => {});
+    this.onSuggest = onSuggest || (() => {});
+    this.onLocate = onLocate || (() => {});
+    this.onJumpSection = onJumpSection || (() => {});
     this.scrollContainer = scrollContainer;
     this.articleBody = articleBody;
     this.wikiPaneEl = scrollContainer?.closest(".wiki-pane") || scrollContainer;
@@ -36,7 +80,6 @@ export class LinkNavigator {
     this.collapseAllBtn = document.getElementById("btn-collapse-all-links");
     this.expandAllBtn = document.getElementById("btn-expand-all-links");
     this.summaryEl = document.getElementById("link-nav-summary");
-    this.modeNoteEl = document.getElementById("link-nav-mode-note");
     this.bodyEl = document.getElementById("link-nav-body");
     this.resizerEl = document.getElementById("link-nav-resizer");
     this.workspaceEl = document.getElementById("race-workspace");
@@ -46,7 +89,16 @@ export class LinkNavigator {
     this.mediaQuery = window.matchMedia("(max-width: 959px)");
     this.isDesktopOpen = true;
     this.isMobileOpen = false;
+    this._permState = {
+      isDriver: false,
+      canNavigate: false,
+      isSolo: false,
+      isBusy: false,
+    };
+
     this.sectionMap = new Map();
+    this.sectionRecords = new Map();
+    this.rowRecords = new Map();
     this.sectionControls = [];
     this.jumpBtnMap = new Map();
     this._sectionHeadings = [];
@@ -128,7 +180,6 @@ export class LinkNavigator {
 
   _maxPanelWidth() {
     const workspaceWidth = this.workspaceEl?.clientWidth || window.innerWidth;
-    // Always leave a comfortable reading column for the article
     return Math.max(LINK_NAV_MIN_WIDTH, Math.min(LINK_NAV_MAX_WIDTH, workspaceWidth - 380));
   }
 
@@ -223,6 +274,12 @@ export class LinkNavigator {
     }
   }
 
+  closeMobileDrawerIfOpen() {
+    if (this._isMobileViewport() && this.isMobileOpen) {
+      this._setMobileDrawerOpen(false, { restoreFocus: false });
+    }
+  }
+
   _syncPanelVisibility() {
     if (!this.panelEl) return;
     const isMobile = this._isMobileViewport();
@@ -276,14 +333,21 @@ export class LinkNavigator {
     this.expandAllBtn.disabled = !anyCollapsed;
   }
 
-  setPermissions({ isDriver, canNavigate, isBusy = false }) {
-    const driverActive = Boolean(isDriver && canNavigate);
-    this.panelEl?.classList.toggle("is-viewer", !driverActive);
-    this.panelEl?.classList.toggle("is-busy", Boolean(isBusy));
-    if (this.modeNoteEl) {
-      this.modeNoteEl.textContent = driverActive
-        ? "Click to hop · ⌖ locate"
-        : "Viewer: click to locate";
+  setPermissions({ isDriver, canNavigate, isSolo = false, isBusy = false }) {
+    this._permState = {
+      isDriver: Boolean(isDriver),
+      canNavigate: Boolean(canNavigate),
+      isSolo: Boolean(isSolo),
+      isBusy: Boolean(isBusy),
+    };
+    const driverActive = this._permState.isDriver && this._permState.canNavigate;
+    const viewerCanSuggest =
+      !this._permState.isDriver && this._permState.canNavigate && !this._permState.isSolo;
+
+    for (const rec of this.rowRecords.values()) {
+      rec.hopBtn.hidden = !driverActive;
+      rec.hopBtn.disabled = this._permState.isBusy;
+      rec.pingBtn.hidden = !viewerCanSuggest;
     }
   }
 
@@ -291,6 +355,8 @@ export class LinkNavigator {
     window.cancelAnimationFrame(this._spyRaf);
     this._spyRaf = 0;
     this.sectionMap.clear();
+    this.sectionRecords.clear();
+    this.rowRecords.clear();
     this.sectionControls = [];
     this.jumpBtnMap.clear();
     this._sectionHeadings = [];
@@ -299,15 +365,22 @@ export class LinkNavigator {
     this._syncPanelVisibility();
     this._syncBulkToggleButtons();
     if (this.summaryEl) {
-      this.summaryEl.textContent = "Loading…";
+      this.summaryEl.title = "0 outgoing destinations";
+      setVisualAndSrText(this.summaryEl, "0", "0 outgoing destinations");
     }
     if (this.bodyEl) {
       this.bodyEl.textContent = "";
     }
   }
 
-  renderSections(sections = [], uniqueLinkCount = 0) {
+  renderSections(
+    sections = [],
+    uniqueLinkCount = 0,
+    { linkStates = {}, suggestions = [] } = {}
+  ) {
     this.sectionMap.clear();
+    this.sectionRecords.clear();
+    this.rowRecords.clear();
     this.sectionControls = [];
     this.jumpBtnMap.clear();
     this._sectionHeadings = [];
@@ -317,8 +390,14 @@ export class LinkNavigator {
     const destWord = uniqueLinkCount === 1 ? "destination" : "destinations";
     const secCount = sections.length;
     const secWord = secCount === 1 ? "section" : "sections";
-    this.summaryEl.textContent =
-      secCount > 0 ? `${uniqueLinkCount} ${destWord} · ${secCount} ${secWord}` : "0 destinations";
+    const summaryLabel =
+      secCount > 0
+        ? `${uniqueLinkCount} ${destWord} across ${secCount} ${secWord}`
+        : "0 outgoing destinations";
+    if (this.summaryEl) {
+      this.summaryEl.title = summaryLabel;
+      setVisualAndSrText(this.summaryEl, String(uniqueLinkCount), summaryLabel);
+    }
 
     if (!sections || sections.length === 0) {
       const empty = document.createElement("p");
@@ -351,16 +430,33 @@ export class LinkNavigator {
       const metaSpan = document.createElement("span");
       metaSpan.className = "link-section-meta";
 
+      const badgeSuggestedEl = document.createElement("span");
+      badgeSuggestedEl.className = "sec-state-badge sec-badge-suggested";
+      badgeSuggestedEl.hidden = true;
+
+      const badgeVisitedEl = document.createElement("span");
+      badgeVisitedEl.className = "sec-state-badge sec-badge-visited";
+      badgeVisitedEl.hidden = true;
+
+      const badgeDeadEl = document.createElement("span");
+      badgeDeadEl.className = "sec-state-badge sec-badge-dead";
+      badgeDeadEl.hidden = true;
+
       const countSpan = document.createElement("span");
       countSpan.className = "link-section-count";
-      countSpan.textContent = String((section.links || []).length);
+      const secLinkCount = (section.links || []).length;
+      setVisualAndSrText(
+        countSpan,
+        String(secLinkCount),
+        `, ${secLinkCount} ${secLinkCount === 1 ? "link" : "links"}`
+      );
 
       const chevronSpan = document.createElement("span");
       chevronSpan.className = "link-section-chevron";
       chevronSpan.setAttribute("aria-hidden", "true");
-      chevronSpan.textContent = "▾";
+      chevronSpan.appendChild(createIconSvg(["M4.5 6.2L8 9.8 11.5 6.2"]));
 
-      metaSpan.append(countSpan, chevronSpan);
+      metaSpan.append(badgeSuggestedEl, badgeVisitedEl, badgeDeadEl, countSpan, chevronSpan);
       toggleBtn.append(nameSpan, metaSpan);
 
       const jumpBtn = document.createElement("button");
@@ -368,7 +464,9 @@ export class LinkNavigator {
       jumpBtn.className = "link-section-jump";
       jumpBtn.setAttribute("aria-label", `Jump to ${section.title} section in article`);
       jumpBtn.title = `Scroll to ${section.title}`;
-      jumpBtn.textContent = "§";
+      jumpBtn.appendChild(
+        createIconSvg(["M3.5 4.5h9M3.5 8h5.5M3.5 11.5h9M11.2 6.5L13 8.2l-1.8 1.8"])
+      );
       jumpBtn.addEventListener("click", () => {
         if (this._isMobileViewport() && this.isMobileOpen) {
           this._setMobileDrawerOpen(false, { restoreFocus: false });
@@ -390,7 +488,7 @@ export class LinkNavigator {
 
       for (const item of section.links || []) {
         const li = document.createElement("li");
-        li.appendChild(this._createLinkRow(item));
+        li.appendChild(this._createLinkRow(item, section.section_id));
         listEl.appendChild(li);
       }
 
@@ -398,9 +496,18 @@ export class LinkNavigator {
       sectionEl.append(headerRow, listEl);
       this.bodyEl.appendChild(sectionEl);
       this.sectionMap.set(section.section_id, sectionEl);
+      this.sectionRecords.set(section.section_id, {
+        section,
+        sectionEl,
+        badgeSuggestedEl,
+        badgeVisitedEl,
+        badgeDeadEl,
+      });
       this.sectionControls.push({ listEl, toggleBtn });
       this.jumpBtnMap.set(section.section_id, jumpBtn);
     }
+
+    this.updateLinkBadges({ linkStates, suggestions });
 
     this._sectionHeadings = this.articleBody
       ? Array.from(this.articleBody.querySelectorAll("h2[data-section-id]"))
@@ -410,18 +517,20 @@ export class LinkNavigator {
     this.updateActiveSectionFromScroll();
   }
 
-  _createLinkRow(item) {
+  _createLinkRow(item, sectionId) {
     const row = document.createElement("div");
     row.className = "link-nav-item";
+    row.dataset.linkId = item.link_id;
 
-    const hopBtn = document.createElement("button");
-    hopBtn.type = "button";
-    hopBtn.className = "link-nav-hop";
+    const locateBtn = document.createElement("button");
+    locateBtn.type = "button";
+    locateBtn.className = "link-nav-locate-btn";
+    locateBtn.title = "Locate and highlight in article";
 
     const labelSpan = document.createElement("span");
     labelSpan.className = "link-nav-label";
     labelSpan.textContent = item.label;
-    hopBtn.appendChild(labelSpan);
+    locateBtn.appendChild(labelSpan);
 
     if (
       item.target_title &&
@@ -429,38 +538,177 @@ export class LinkNavigator {
     ) {
       const targetSpan = document.createElement("span");
       targetSpan.className = "link-nav-target";
-      targetSpan.textContent = `→ ${item.target_title}`;
-      hopBtn.appendChild(targetSpan);
+      setVisualAndSrText(targetSpan, `→ ${item.target_title}`, `, links to ${item.target_title}`);
+      locateBtn.appendChild(targetSpan);
     }
 
-    hopBtn.addEventListener("click", () => {
+    const badgesEl = document.createElement("span");
+    badgesEl.className = "link-nav-badges";
+    badgesEl.hidden = true;
+    locateBtn.appendChild(badgesEl);
+
+    locateBtn.addEventListener("click", (event) => {
       const wasMobileDrawer = this._isMobileViewport() && this.isMobileOpen;
       if (wasMobileDrawer) {
+        this._setMobileDrawerOpen(false, { restoreFocus: false });
+      }
+      this.onLocate(item.link_id, { moveFocus: wasMobileDrawer || event.detail === 0 });
+    });
+
+    const driverActive = this._permState.isDriver && this._permState.canNavigate;
+    const viewerCanSuggest =
+      !this._permState.isDriver && this._permState.canNavigate && !this._permState.isSolo;
+
+    const hopBtn = document.createElement("button");
+    hopBtn.type = "button";
+    hopBtn.className = "link-nav-hop-btn";
+    const hopTarget = item.target_title || item.label;
+    hopBtn.setAttribute("aria-label", `Hop to ${hopTarget}`);
+    hopBtn.title = `Hop immediately to ${hopTarget}`;
+    hopBtn.hidden = !driverActive;
+    hopBtn.disabled = this._permState.isBusy;
+    const hopText = document.createElement("span");
+    hopText.textContent = "Hop";
+    hopBtn.append(hopText, createIconSvg(["M3.5 8h8.5M8.5 4.5L12 8l-3.5 3.5"]));
+    hopBtn.addEventListener("click", () => {
+      if (this._isMobileViewport() && this.isMobileOpen) {
         this._setMobileDrawerOpen(false, { restoreFocus: false });
       }
       if (this.canHop()) {
         this.onHop(item.link_id);
-      } else {
-        this.onLocate(item.link_id, { moveFocus: wasMobileDrawer });
       }
     });
 
-    const locateBtn = document.createElement("button");
-    locateBtn.type = "button";
-    locateBtn.className = "link-nav-locate";
-    locateBtn.setAttribute("aria-label", `Locate ${item.label} in article`);
-    locateBtn.title = "Scroll to and highlight in article";
-    locateBtn.textContent = "⌖";
-    locateBtn.addEventListener("click", () => {
-      const wasMobileDrawer = this._isMobileViewport() && this.isMobileOpen;
-      if (wasMobileDrawer) {
+    const pingBtn = document.createElement("button");
+    pingBtn.type = "button";
+    pingBtn.className = "link-nav-ping-btn";
+    pingBtn.setAttribute("aria-label", `Suggest ${item.label} to Driver`);
+    pingBtn.title = `Suggest ${item.label} to your team`;
+    pingBtn.hidden = !viewerCanSuggest;
+    const pingText = document.createElement("span");
+    pingText.textContent = "Suggest";
+    pingBtn.appendChild(pingText);
+    pingBtn.addEventListener("click", () => {
+      if (this._isMobileViewport() && this.isMobileOpen) {
         this._setMobileDrawerOpen(false, { restoreFocus: false });
       }
-      this.onLocate(item.link_id, { moveFocus: true });
+      if (this.canSuggest()) {
+        this.onSuggest(item.link_id);
+      }
     });
 
-    row.append(hopBtn, locateBtn);
+    row.append(locateBtn, hopBtn, pingBtn);
+    this.rowRecords.set(item.link_id, {
+      item,
+      sectionId,
+      rowEl: row,
+      locateBtn,
+      badgesEl,
+      hopBtn,
+      pingBtn,
+    });
     return row;
+  }
+
+  updateLinkBadges({ linkStates = {}, suggestions = [] } = {}) {
+    const suggestionByNavId = new Map();
+    for (const s of suggestions || []) {
+      const navId = s.nav_link_id || s.clicked_link_id;
+      if (navId) {
+        suggestionByNavId.set(navId, s);
+      }
+    }
+
+    const countsBySection = new Map();
+    for (const secId of this.sectionRecords.keys()) {
+      countsBySection.set(secId, { suggested: 0, visited: 0, dead: 0 });
+    }
+
+    for (const [linkId, rec] of this.rowRecords.entries()) {
+      const state = linkStates[linkId] || "";
+      const isVisited = state === "visited";
+      const isDead = !isVisited && state === "dead_end";
+      const suggestion = suggestionByNavId.get(linkId) || null;
+      const isSuggested = Boolean(suggestion);
+
+      rec.rowEl.classList.toggle("is-visited", isVisited);
+      rec.rowEl.classList.toggle("is-dead-end", isDead);
+      rec.rowEl.classList.toggle("is-suggested", isSuggested);
+
+      rec.badgesEl.textContent = "";
+      if (isSuggested) {
+        const pill = document.createElement("span");
+        pill.className = "link-state-pill pill-suggested";
+        setVisualAndSrText(
+          pill,
+          `★ ${suggestion.suggested_by}`,
+          `, suggested by ${suggestion.suggested_by}`
+        );
+        rec.badgesEl.appendChild(pill);
+      }
+      if (isVisited) {
+        const pill = document.createElement("span");
+        pill.className = "link-state-pill pill-visited";
+        setVisualAndSrText(pill, "↺ Visited", ", visited");
+        rec.badgesEl.appendChild(pill);
+      } else if (isDead) {
+        const pill = document.createElement("span");
+        pill.className = "link-state-pill pill-dead";
+        setVisualAndSrText(pill, "✕ Dead end", ", dead end");
+        rec.badgesEl.appendChild(pill);
+      }
+      rec.badgesEl.hidden = rec.badgesEl.childElementCount === 0;
+
+      const secCounts = countsBySection.get(rec.sectionId);
+      if (secCounts) {
+        if (isSuggested) secCounts.suggested += 1;
+        if (isVisited) secCounts.visited += 1;
+        else if (isDead) secCounts.dead += 1;
+      }
+    }
+
+    for (const [secId, secRec] of this.sectionRecords.entries()) {
+      const counts = countsBySection.get(secId) || { suggested: 0, visited: 0, dead: 0 };
+
+      if (counts.suggested > 0) {
+        secRec.badgeSuggestedEl.title = `${counts.suggested} suggested by teammates`;
+        setVisualAndSrText(
+          secRec.badgeSuggestedEl,
+          `★ ${counts.suggested}`,
+          `, ${counts.suggested} suggested`
+        );
+        secRec.badgeSuggestedEl.hidden = false;
+      } else {
+        secRec.badgeSuggestedEl.textContent = "";
+        secRec.badgeSuggestedEl.hidden = true;
+      }
+
+      if (counts.visited > 0) {
+        secRec.badgeVisitedEl.title = `${counts.visited} visited on active path`;
+        setVisualAndSrText(
+          secRec.badgeVisitedEl,
+          `↺ ${counts.visited}`,
+          `, ${counts.visited} visited`
+        );
+        secRec.badgeVisitedEl.hidden = false;
+      } else {
+        secRec.badgeVisitedEl.textContent = "";
+        secRec.badgeVisitedEl.hidden = true;
+      }
+
+      if (counts.dead > 0) {
+        secRec.badgeDeadEl.title = `${counts.dead} rolled-back dead ends`;
+        setVisualAndSrText(
+          secRec.badgeDeadEl,
+          `✕ ${counts.dead}`,
+          `, ${counts.dead} dead ends`
+        );
+        secRec.badgeDeadEl.hidden = false;
+      } else {
+        secRec.badgeDeadEl.textContent = "";
+        secRec.badgeDeadEl.hidden = true;
+      }
+    }
   }
 
   updateActiveSectionFromScroll() {
@@ -471,7 +719,6 @@ export class LinkNavigator {
     const scrollRect = this.scrollContainer.getBoundingClientRect();
     const thresholdY = scrollRect.top + 96;
 
-    // Default to Overview prior to the first body <h2> (avoids floated lead infobox hijack)
     let matchedId = this.sectionMap.has("sec-overview")
       ? "sec-overview"
       : this.sectionMap.keys().next().value;

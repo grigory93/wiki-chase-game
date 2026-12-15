@@ -61,7 +61,74 @@ def test_http_health_create_room_search_and_random() -> None:
 
         rand = client.get("/api/wiki/random")
         assert rand.status_code == 200
-        assert "title" in rand.json()
+        rand_json = rand.json()
+        assert "title" in rand_json
+        assert rand_json["preview"]["title"] == rand_json["title"]
+
+        preview_ok = client.get("/api/wiki/preview", params={"title": "Banana"})
+        assert preview_ok.status_code == 200
+        assert preview_ok.json()["title"] == "Banana"
+        assert preview_ok.json()["description"]
+
+        preview_404 = client.get("/api/wiki/preview", params={"title": "DoesNotExist404"})
+        assert preview_404.status_code == 404
+        assert preview_404.json()["error"]["code"] == "ARTICLE_NOT_FOUND"
+
+        preview_422 = client.get("/api/wiki/preview", params={"title": ""})
+        assert preview_422.status_code == 422
+        assert preview_422.json()["error"]["code"] == "VALIDATION_ERROR"
+
+        preview_too_long = client.get("/api/wiki/preview", params={"title": "x" * 257})
+        assert preview_too_long.status_code == 422
+        assert preview_too_long.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_http_preview_502_rate_limit_ipv6_masking_and_random_fallback() -> None:
+    from wiki_chase.wiki_client import WikiClientError
+
+    fake_wiki = FakeWikiClient()
+    settings = Settings(countdown_seconds=0, min_outgoing_links=1, min_incoming_links=1)
+    app = create_app(settings=settings, wiki_client=fake_wiki)
+    with TestClient(app) as client:
+        # Upstream WikiClientError (non-404) returns 502 WIKI_UPSTREAM_ERROR
+        fake_wiki.fail_on_titles.add("Banana")
+        resp_502 = client.get("/api/wiki/preview", params={"title": "Banana"})
+        assert resp_502.status_code == 502
+        assert resp_502.json()["error"]["code"] == "WIKI_UPSTREAM_ERROR"
+        fake_wiki.fail_on_titles.clear()
+
+        # If fetch_preview fails during /api/wiki/random, fall back gracefully to title-only preview
+        orig_preview = fake_wiki.fetch_preview
+
+        async def broken_preview(_title: str) -> Any:
+            raise WikiClientError("preview down")
+
+        fake_wiki.fetch_preview = broken_preview  # type: ignore[method-assign]
+        rand_fallback = client.get("/api/wiki/random")
+        assert rand_fallback.status_code == 200
+        assert rand_fallback.json()["preview"]["title"] == rand_fallback.json()["title"]
+        assert rand_fallback.json()["preview"]["thumbnail_url"] is None
+        fake_wiki.fetch_preview = orig_preview  # type: ignore[method-assign]
+
+        # Dedicated 120/min preview limiter + IPv6 /64 normalization blocks host-bit rotation
+        for i in range(120):
+            ipv6_hdr = {"x-forwarded-for": f"2001:db8:abcd:1234::{i + 1:x}"}
+            ok = client.get("/api/wiki/preview", params={"title": "Banana"}, headers=ipv6_hdr)
+            assert ok.status_code == 200
+        limited = client.get(
+            "/api/wiki/preview",
+            params={"title": "Banana"},
+            headers={"x-forwarded-for": "2001:db8:abcd:1234::ffff"},
+        )
+        assert limited.status_code == 429
+        assert limited.json()["error"]["code"] == "RATE_LIMITED"
+        # Search rate limiter stays independent (not starved by preview limiter)
+        search_ok = client.get(
+            "/api/wiki/search",
+            params={"q": "ban"},
+            headers={"x-forwarded-for": "2001:db8:abcd:1234::ffff"},
+        )
+        assert search_ok.status_code == 200
 
 
 def test_html_templates_dom_contract_aria_and_js_element_id_parity() -> None:
@@ -82,6 +149,14 @@ def test_html_templates_dom_contract_aria_and_js_element_id_parity() -> None:
         assert soup.select_one("main") is not None
         assert soup.select_one("a.skip-link") is not None
 
+    # V4 declutter: no tutorial strip or 2-window tip box on Landing; no mid-race opponent SVG box
+    assert landing_soup.select_one(".game-loop-strip") is None
+    assert landing_soup.select_one(".tip-box") is None
+    assert room_soup.select_one("#minimap-opp-box") is None
+    assert room_soup.select_one("#minimap-opp") is None
+    assert room_soup.select_one("#inspector-opp") is None
+    assert room_soup.select_one("#link-nav-mode-note") is None
+
     # Left Link Navigator must intentionally omit any keyword search/filter <input>
     link_nav = room_soup.select_one("#link-nav-panel")
     assert link_nav is not None
@@ -92,19 +167,30 @@ def test_html_templates_dom_contract_aria_and_js_element_id_parity() -> None:
     assert room_soup.select_one("#btn-expand-links") is not None
     assert room_soup.select_one("#btn-collapse-all-links") is not None
     assert room_soup.select_one("#btn-expand-all-links") is not None
-    # Back button & team stats live inside trace boxes, not the top race HUD
+    # Back button & team stats live inside own trace box, not the top race HUD
     assert room_soup.select_one("#minimap-own-box #btn-back") is not None
     assert room_soup.select_one(".race-hud #btn-back") is None
-    # One race clock in the HUD; per-team trace cards only show a finish badge
+    # One race clock + Rival Telemetry + Driver menu + Follow Driver + Route Preview + Hop progress
     assert room_soup.select_one(".race-hud #race-clock") is not None
     assert room_soup.select_one("#timer-own") is None
+    assert room_soup.select_one(".race-hud #rival-telemetry") is not None
+    assert room_soup.select_one("#rival-telemetry #rival-status") is not None
+    assert room_soup.select_one("#rival-telemetry #rival-pace") is not None
+    assert room_soup.select_one(".race-hud #btn-driver-menu") is not None
+    assert room_soup.select_one(".race-hud #driver-handoff-menu") is not None
+    assert room_soup.select_one(".race-hud #btn-follow-driver") is not None
+    assert room_soup.select_one(".race-hud #btn-hud-start") is not None
+    assert room_soup.select_one(".race-hud #btn-hud-target") is not None
+    assert room_soup.select_one(".race-hud #hud-route-preview") is not None
+    assert room_soup.select_one("#race-workspace progress#hop-progress") is not None
+    assert room_soup.select_one("#pick-preview-card") is not None
+    assert room_soup.select_one("#solo-start-preview") is not None
+    assert room_soup.select_one("#solo-target-preview") is not None
     assert room_soup.select_one("#minimap-own-box #finish-own") is not None
-    assert room_soup.select_one("#minimap-opp-box #finish-opp") is not None
-    # V3 Trace node inspectors, scroll fade wrappers, optional team disclosures & Reveal celebration
+    # Floating own-trace node inspector (hidden when idle), scroll fades & Reveal celebration
     assert room_soup.select_one("#minimap-own-box .trace-scroll-wrap #minimap-own") is not None
-    assert room_soup.select_one("#minimap-opp-box .trace-scroll-wrap #minimap-opp") is not None
-    assert room_soup.select_one("#minimap-own-box #inspector-own") is not None
-    assert room_soup.select_one("#minimap-opp-box #inspector-opp") is not None
+    inspector_own = room_soup.select_one("#minimap-own-box #inspector-own")
+    assert inspector_own is not None and inspector_own.has_attr("hidden")
     assert room_soup.select_one("#team-a-details") is not None
     assert room_soup.select_one("#team-b-details") is not None
     assert room_soup.select_one("#hud-team-info") is not None
@@ -871,3 +957,74 @@ def test_opponent_trace_reveal_timing_and_node_dwell_timestamps() -> None:
             assert a_mid_rev["display_title"] == "Bridge"
             assert a_mid_rev["left_at_ms"] is not None
             assert a_mid_rev["source_url"].startswith("https://en.wikipedia.org/wiki/")
+
+
+def test_ws_viewer_suggest_link_team_privacy_and_stale_noop() -> None:
+    with _make_client() as client:
+        code = client.post("/api/rooms", json={"mode": "two_team"}).json()["room_code"]
+        with (
+            client.websocket_connect(f"/ws/{code}") as ws1,
+            client.websocket_connect(f"/ws/{code}") as ws2,
+            client.websocket_connect(f"/ws/{code}") as ws3,
+        ):
+            ws1.send_json({"type": "join", "nickname": "Alice", "client_token": "sg-1"})
+            _drain_until(ws1, lambda m: m["type"] == "room_state")
+            ws2.send_json({"type": "join", "nickname": "Bob", "client_token": "sg-2"})
+            _drain_until(ws2, lambda m: m["type"] == "room_state")
+            ws3.send_json({"type": "join", "nickname": "Cara", "client_token": "sg-3"})
+            _drain_until(ws1, lambda m: m["type"] == "room_state" and len(m["players"]) == 3)
+            _drain_until(ws2, lambda m: m["type"] == "room_state" and len(m["players"]) == 3)
+            _drain_until(ws3, lambda m: m["type"] == "room_state" and len(m["players"]) == 3)
+
+            ws1.send_json({"type": "host_assign_teams"})
+            _drain_until(ws1, lambda m: m["phase"] == "TEAM_ASSIGNMENT")
+            _drain_until(ws2, lambda m: m["phase"] == "TEAM_ASSIGNMENT")
+            _drain_until(ws3, lambda m: m["phase"] == "TEAM_ASSIGNMENT")
+
+            ws1.send_json({"type": "host_confirm_teams"})
+            st1 = _drain_until(ws1, lambda m: m["phase"] == "PAGE_PICK")[-1]
+            st2 = _drain_until(ws2, lambda m: m["phase"] == "PAGE_PICK")[-1]
+            st3 = _drain_until(ws3, lambda m: m["phase"] == "PAGE_PICK")[-1]
+
+            sockets = [(ws1, st1["self"]), (ws2, st2["self"]), (ws3, st3["self"])]
+            team_a = [(w, s) for w, s in sockets if s["team_id"] == "A"]
+            team_b = [(w, s) for w, s in sockets if s["team_id"] == "B"]
+            duo, opp = (team_a, team_b) if len(team_a) == 2 else (team_b, team_a)
+            duo_drv_ws, _ = next((w, s) for w, s in duo if s["is_driver"])
+            duo_view_ws, duo_view_self = next((w, s) for w, s in duo if not s["is_driver"])
+            opp_drv_ws, _ = opp[0]
+
+            duo_drv_ws.send_json({"type": "pick_page", "title": "Roger Federer"})
+            opp_drv_ws.send_json({"type": "pick_page", "title": "Banana"})
+            duo_art = _drain_until(duo_drv_ws, lambda m: m["type"] == "own_article")[-1]
+            _drain_until(duo_view_ws, lambda m: m["type"] == "own_article")
+            opp_art = _drain_until(opp_drv_ws, lambda m: m["type"] == "own_article")[-1]
+
+            # Stale expected_node_id (distinct link_id L2) is a silent no-op (zero frames emitted)
+            duo_view_ws.send_json(
+                {"type": "suggest_link", "expected_node_id": "STALE_NODE", "link_id": "L2"}
+            )
+            # Active node suggestion (L1) reaches duo Viewer & Driver ONLY (drain sender first)
+            duo_view_ws.send_json(
+                {"type": "suggest_link", "expected_node_id": duo_art["node_id"], "link_id": "L1"}
+            )
+            view_frames = _drain_until(duo_view_ws, lambda m: m["type"] == "teammate_link_ping")
+            drv_frames = _drain_until(duo_drv_ws, lambda m: m["type"] == "teammate_link_ping")
+            assert len(view_frames) == 1
+            assert len(drv_frames) == 1
+            view_ping = view_frames[0]
+            drv_ping = drv_frames[0]
+            assert drv_ping["ping"]["suggested_by"] == duo_view_self["nickname"]
+            assert drv_ping["ping"]["nav_link_id"] == "L1"
+            assert view_ping["ping"]["nav_link_id"] == "L1"
+            assert [s["nav_link_id"] for s in drv_ping["suggestions"]] == ["L1"]
+
+            # Sentinel opponent move proves ZERO teammate_link_ping leaked to opponent
+            opp_drv_ws.send_json(
+                {"type": "navigate", "expected_node_id": opp_art["node_id"], "link_id": "L1"}
+            )
+            opp_msgs = _drain_until(
+                opp_drv_ws,
+                lambda m: m["type"] == "own_article" and m["node_id"] != opp_art["node_id"],
+            )
+            assert not any(m["type"] == "teammate_link_ping" for m in opp_msgs)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import ipaddress
 import json
 import logging
 import math
@@ -24,9 +25,20 @@ from fastapi.templating import Jinja2Templates
 
 from wiki_chase.access_gate import AccessGateConfig, install_access_gate
 from wiki_chase.config import Settings
-from wiki_chase.models import CreateRoomRequest, CreateRoomResponse, GameMode, RoomPhase
+from wiki_chase.models import (
+    ArticlePreview,
+    CreateRoomRequest,
+    CreateRoomResponse,
+    GameMode,
+    RoomPhase,
+)
 from wiki_chase.room_manager import RoomError, RoomManager
-from wiki_chase.wiki_client import MediaWikiClient, WikiClientError, WikiClientProtocol
+from wiki_chase.wiki_client import (
+    MediaWikiClient,
+    WikiClientError,
+    WikiClientProtocol,
+    WikiNotFoundError,
+)
 from wiki_chase.ws_manager import RoomConnectionManager
 
 logger = logging.getLogger(__name__)
@@ -101,14 +113,30 @@ class _SimpleRateLimiter:
                 self._hits.pop(stale_key, None)
 
 
+def _normalize_client_ip(raw_ip: str) -> str:
+    """Normalize IPv4/IPv6 rate-limit keys (unwrap IPv4-mapped IPv6 and mask IPv6 to /64)."""
+    if not raw_ip:
+        return "unknown"
+    try:
+        addr = ipaddress.ip_address(raw_ip)
+    except ValueError:
+        return raw_ip[:64]
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            return addr.ipv4_mapped.compressed
+        return str(ipaddress.ip_network(f"{addr.compressed}/64", strict=False))
+    return addr.compressed
+
+
 def _extract_client_ip(request: Request) -> str:
     """Extract client IP safely (using rightmost forwarded hop when behind Cloud Run GFE)."""
     forwarded = request.headers.get("x-forwarded-for")
     if forwarded:
         parts = [part.strip() for part in forwarded.split(",") if part.strip()]
         if parts:
-            return parts[-1]
-    return request.client.host if request.client else "unknown"
+            return _normalize_client_ip(parts[-1])
+    raw_host = request.client.host if request.client else "unknown"
+    return _normalize_client_ip(raw_host)
 
 
 def _is_allowed_ws_origin(websocket: WebSocket) -> bool:
@@ -171,6 +199,7 @@ async def _dispatch_ws_message(
     if msg_type in {
         "navigate",
         "rollback",
+        "suggest_link",
         "host_reshuffle_teams",
         "host_rename_teams",
         "team_handoff_driver",
@@ -250,6 +279,16 @@ async def _dispatch_ws_message(
         await ws_manager.broadcast_team_article(room, rb.team_id, rb.article)
         await ws_manager.broadcast_alerts(room, rb.team_id, [], rb.opponent_alerts, rb.both_alerts)
 
+    elif msg_type == "suggest_link":
+        expected_node_id = str(raw.get("expected_node_id") or "")[:64]
+        link_id = str(raw.get("link_id") or "")[:32]
+        suggestion = room_manager.suggest_link(code, player_id, expected_node_id, link_id)
+        if suggestion is not None:
+            room = room_manager.get_room(code)
+            sender = room.players.get(player_id)
+            if sender is not None and sender.team_id is not None:
+                await ws_manager.broadcast_team_link_ping(room, sender.team_id, suggestion)
+
     elif msg_type == "scroll_sync":
         room = room_manager.get_room(code)
         player = room.players.get(player_id)
@@ -292,6 +331,7 @@ def create_app(
     ws_manager = RoomConnectionManager(room_manager=room_manager)
     room_rate_limiter = _SimpleRateLimiter(max_requests=30, window_seconds=60.0)
     search_rate_limiter = _SimpleRateLimiter(max_requests=60, window_seconds=60.0)
+    preview_rate_limiter = _SimpleRateLimiter(max_requests=120, window_seconds=60.0)
     random_rate_limiter = _SimpleRateLimiter(max_requests=20, window_seconds=60.0)
     pick_rate_limiter = _SimpleRateLimiter(max_requests=20, window_seconds=60.0)
     action_rate_limiter = _SimpleRateLimiter(max_requests=60, window_seconds=10.0)
@@ -387,6 +427,10 @@ def create_app(
         status = 404 if exc.code == "ROOM_NOT_FOUND" else 400
         return _error_json(status, exc.code, exc.message)
 
+    @app.exception_handler(WikiNotFoundError)
+    async def wiki_not_found_handler(_request: Request, exc: WikiNotFoundError) -> JSONResponse:
+        return _error_json(404, "ARTICLE_NOT_FOUND", str(exc))
+
     @app.exception_handler(WikiClientError)
     async def wiki_error_handler(_request: Request, exc: WikiClientError) -> JSONResponse:
         return _error_json(502, "WIKI_UPSTREAM_ERROR", str(exc))
@@ -442,6 +486,16 @@ def create_app(
         results = await active_wiki.search_titles(q, limit=limit)
         return {"results": results}
 
+    @app.get("/api/wiki/preview")
+    async def wiki_preview(
+        request: Request,
+        title: str = Query(min_length=1, max_length=256),
+    ) -> Any:
+        if not preview_rate_limiter.allow(_extract_client_ip(request)):
+            return _error_json(429, "RATE_LIMITED", "Too many preview requests. Please slow down.")
+        preview = await active_wiki.fetch_preview(title)
+        return preview.model_dump(mode="json")
+
     @app.get("/api/wiki/random")
     async def wiki_random(request: Request) -> Any:
         if not random_rate_limiter.allow(_extract_client_ip(request)):
@@ -449,7 +503,18 @@ def create_app(
                 429, "RATE_LIMITED", "Too many random article requests. Please wait."
             )
         article = await active_wiki.fetch_random_eligible()
-        return {"title": article.canonical_title, "display_title": article.display_title}
+        try:
+            preview = await active_wiki.fetch_preview(article.canonical_title)
+        except WikiClientError:
+            preview = ArticlePreview(
+                title=article.canonical_title,
+                display_title=article.display_title,
+            )
+        return {
+            "title": article.canonical_title,
+            "display_title": article.display_title,
+            "preview": preview.model_dump(mode="json"),
+        }
 
     @app.websocket("/ws/{room_code}")
     async def websocket_endpoint(websocket: WebSocket, room_code: str) -> None:

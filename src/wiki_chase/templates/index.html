@@ -25,33 +25,6 @@
   <main id="landing-main" class="landing-main">
     <section class="intro-block" aria-labelledby="hero-heading">
       <h2 id="hero-heading">Navigate from Start to Target—one blue link at a time.</h2>
-      <p>
-        Pick secret Wikipedia articles, reveal the route, and race using structured section link navigation
-        or inline reading while tracking your opponent's branching path in real time.
-      </p>
-      <ol class="game-loop-strip" aria-label="How Wiki Chase works">
-        <li class="game-loop-step">
-          <span class="step-num">01</span>
-          <div>
-            <strong>Secret Article Pick</strong>
-            <small>Each team locks in one English Wikipedia page</small>
-          </div>
-        </li>
-        <li class="game-loop-step">
-          <span class="step-num">02</span>
-          <div>
-            <strong>Coin-Flip Route</strong>
-            <small>50/50 flip assigns Start and Target articles</small>
-          </div>
-        </li>
-        <li class="game-loop-step">
-          <span class="step-num">03</span>
-          <div>
-            <strong>Tactical Link Race</strong>
-            <small>Hop via section links, roll back detours, reach Target first</small>
-          </div>
-        </li>
-      </ol>
     </section>
 
     <div class="landing-grid">
@@ -79,22 +52,22 @@
               <input type="radio" name="mode" value="two_team" checked />
               <span>
                 <strong>2-Team Race</strong>
-                <small>Focused article workspace, section link navigator &amp; live hidden-title opponent trace</small>
+                <small>Head-to-head team race on live Wikipedia</small>
               </span>
             </label>
             <label class="radio-option">
               <input type="radio" name="mode" value="solo" />
               <span>
                 <strong>Solo Time-Trial</strong>
-                <small>Race the clock solo with interactive trace rollback &amp; post-game breakdown</small>
+                <small>Race the clock solo from Start to Target</small>
               </span>
             </label>
           </fieldset>
 
           <div class="field">
-            <label for="time-limit">Match Time Limit</label>
+            <label for="time-limit">Time Limit</label>
             <select id="time-limit" name="time_limit">
-              <option value="" selected>Unlimited (elapsed timers)</option>
+              <option value="" selected>Unlimited</option>
               <option value="300">5 minutes</option>
               <option value="600">10 minutes</option>
               <option value="900">15 minutes</option>
@@ -142,11 +115,6 @@
           <button type="submit" class="btn btn-secondary">Join Room</button>
           <p class="form-error" id="join-error" role="alert" hidden></p>
         </form>
-
-        <div class="tip-box">
-          <strong>Local 2-Window Tip:</strong> Open two windows or tabs of this browser—each tab keeps an
-          isolated player session automatically.
-        </div>
       </section>
     </div>
   </main>
