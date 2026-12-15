@@ -47,7 +47,7 @@ _ROOM_CODE_CLEAN_RE = re.compile(r"[^A-Z0-9]")
 
 _ALWAYS_OPEN_EXACT = frozenset({"/health", "/healthz", "/favicon.ico"})
 _ALWAYS_OPEN_PREFIXES = ("/assets/", "/static/")
-_WIKI_API_PATHS = frozenset({"/api/wiki/search", "/api/wiki/random"})
+_WIKI_API_PATHS = frozenset({"/api/wiki/search", "/api/wiki/random", "/api/wiki/preview"})
 
 
 @dataclass(frozen=True)

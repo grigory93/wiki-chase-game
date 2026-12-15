@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
-from wiki_chase.models import ArticleData
-from wiki_chase.wiki_client import WikiClientError, WikiEligibilityError
+from wiki_chase.models import ArticleData, ArticlePreview
+from wiki_chase.wiki_client import (
+    WikiClientError,
+    WikiEligibilityError,
+    WikiNotFoundError,
+    _clean_and_validate_title_input,
+)
 from wiki_chase.wiki_sanitizer import normalize_wiki_title, sanitize_wikipedia_html
 
 
@@ -99,6 +104,30 @@ class FakeWikiClient:
             canonical_title=canonical,
             display_title=canonical,
             raw_html=raw_html,
+        )
+
+    async def fetch_preview(self, title: str) -> ArticlePreview:
+        cleaned = _clean_and_validate_title_input(title, WikiNotFoundError)
+        if cleaned in self.fail_on_titles or normalize_wiki_title(cleaned) in self.fail_on_titles:
+            raise WikiClientError(f"Simulated upstream failure for {cleaned}")
+        try:
+            canonical = self._resolve_canonical(cleaned)
+        except WikiClientError as exc:
+            raise WikiNotFoundError(str(exc)) from exc
+        links = self.pages.get(canonical, [])
+        sample = ", ".join(links[:3]) if links else "related topics"
+        thumb = (
+            "https://upload.wikimedia.org/wikipedia/commons/thumb/4/4c/Bananas.jpg/320px-Bananas.jpg"
+            if canonical == "Banana"
+            else None
+        )
+        return ArticlePreview(
+            title=canonical,
+            display_title=canonical,
+            description=f"Encyclopedia article covering {canonical} ({sample}).",
+            thumbnail_url=thumb,
+            thumbnail_width=320 if thumb else None,
+            thumbnail_height=213 if thumb else None,
         )
 
     async def search_titles(self, query: str, limit: int = 10) -> list[dict[str, str]]:

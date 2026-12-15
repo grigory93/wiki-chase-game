@@ -330,3 +330,101 @@ async def test_fake_wiki_client_custom_html_empty_pages_and_redirects() -> None:
     assert validated.canonical_title == "Ancient Rome"
     rand = await fake.fetch_random_eligible()
     assert rand.canonical_title in {"Ancient Rome", "Italy"}
+
+
+@pytest.mark.asyncio
+async def test_fetch_preview_sanitizes_thumbnail_description_errors_and_caches() -> None:
+    from wiki_chase.wiki_client import WikiNotFoundError
+
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        params = dict(request.url.params)
+        assert params.get("action") == "query"
+        title = params.get("titles", "")
+        if title == "MaxLagPage":
+            return httpx.Response(200, json={"error": {"code": "maxlag", "info": "Lagging"}})
+        if title == "MissingPage":
+            return httpx.Response(
+                200, json={"query": {"pages": [{"title": title, "missing": True}]}}
+            )
+        if title == "Special:Random":
+            return httpx.Response(
+                200, json={"query": {"pages": [{"title": title, "invalid": True}]}}
+            )
+        if title == "Talk:Banana":
+            return httpx.Response(200, json={"query": {"pages": [{"ns": 1, "title": title}]}})
+        if title == "EvilThumb":
+            return httpx.Response(
+                200,
+                json={
+                    "query": {
+                        "pages": [
+                            {
+                                "ns": 0,
+                                "title": "EvilThumb",
+                                "extract": "<b>Fallback</b> extract sentence for preview.",
+                                "thumbnail": {
+                                    "source": "https://evil.example/a.jpg",
+                                    "width": 320,
+                                    "height": 200,
+                                },
+                            }
+                        ]
+                    }
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "query": {
+                    "pages": [
+                        {
+                            "ns": 0,
+                            "title": "Homo sapiens",
+                            "pageprops": {"displaytitle": "<i>Homo sapiens</i>"},
+                            "description": "Species of primate",
+                            "thumbnail": {
+                                "source": "https://upload.wikimedia.org/wikipedia/commons/thumb/a.jpg",
+                                "width": 320,
+                                "height": 240,
+                            },
+                        }
+                    ]
+                }
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as http_client:
+        client = MediaWikiClient(Settings(), http_client=http_client)
+
+        preview = await client.fetch_preview("https://en.wikipedia.org/wiki/Homo_sapiens")
+        cached = await client.fetch_preview("Homo sapiens")
+        assert preview.title == "Homo sapiens"
+        assert preview.display_title == "Homo sapiens"
+        assert preview.description == "Species of primate"
+        assert preview.thumbnail_url == "https://upload.wikimedia.org/wikipedia/commons/thumb/a.jpg"
+        assert preview.thumbnail_width == 320
+        assert preview.thumbnail_height == 240
+        assert cached == preview
+        assert calls == 1
+
+        # Evil thumbnail host stripped to None; extract fallback stripped of HTML tags
+        fallback = await client.fetch_preview("EvilThumb")
+        assert fallback.thumbnail_url is None
+        assert fallback.thumbnail_width is None
+        assert fallback.thumbnail_height is None
+        assert fallback.description == "Fallback extract sentence for preview."
+
+        # Missing / invalid / non-ns0 / pipe-batch chars -> WikiNotFoundError
+        for bad_title in ("MissingPage", "Special:Random", "Talk:Banana", "A|B", "   "):
+            with pytest.raises(WikiNotFoundError):
+                await client.fetch_preview(bad_title)
+
+        # HTTP-200 MediaWiki API error -> plain WikiClientError (502), NOT WikiNotFoundError (404)
+        with pytest.raises(WikiClientError) as exc_info:
+            await client.fetch_preview("MaxLagPage")
+        assert not isinstance(exc_info.value, WikiNotFoundError)

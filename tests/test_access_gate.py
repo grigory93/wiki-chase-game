@@ -475,3 +475,33 @@ def test_adversarial_edge_cases_cookies_subresources_and_fail_closed(tmp_path: P
     with _make_app_client(access_code_file=str(bad_utf8)) as client_corrupt:
         assert client_corrupt.get("/").status_code == 503
         assert client_corrupt.post("/api/rooms", json={"mode": "solo"}).status_code == 503
+
+
+def test_room_guest_cookie_allows_wiki_preview_and_blocks_unauthenticated() -> None:
+    settings = Settings(
+        countdown_seconds=0,
+        min_outgoing_links=1,
+        min_incoming_links=1,
+        access_code="gate-pass-777",
+    )
+    app = create_app(settings=settings, wiki_client=FakeWikiClient())
+
+    with TestClient(app) as host_client:
+        # Unauthenticated preview is blocked
+        unauth = host_client.get("/api/wiki/preview", params={"title": "Banana"})
+        assert unauth.status_code == 401
+        assert unauth.json()["error"]["code"] == "ACCESS_REQUIRED"
+
+        # Host creates a room
+        assert host_client.post("/access/unlock", json={"code": "gate-pass-777"}).status_code == 200
+        code = host_client.post("/api/rooms", json={"mode": "two_team"}).json()["room_code"]
+
+    # Invited guest opens direct room URL -> receives room-scoped guest cookie only
+    with TestClient(app) as guest_client:
+        assert guest_client.get(f"/room/{code}").status_code == 200
+        assert HOST_COOKIE_NAME not in guest_client.cookies
+        assert ROOM_COOKIE_NAME in guest_client.cookies
+
+        guest_preview = guest_client.get("/api/wiki/preview", params={"title": "Banana"})
+        assert guest_preview.status_code == 200
+        assert guest_preview.json()["title"] == "Banana"

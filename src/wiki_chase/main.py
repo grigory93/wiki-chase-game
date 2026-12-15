@@ -24,9 +24,20 @@ from fastapi.templating import Jinja2Templates
 
 from wiki_chase.access_gate import AccessGateConfig, install_access_gate
 from wiki_chase.config import Settings
-from wiki_chase.models import CreateRoomRequest, CreateRoomResponse, GameMode, RoomPhase
+from wiki_chase.models import (
+    ArticlePreview,
+    CreateRoomRequest,
+    CreateRoomResponse,
+    GameMode,
+    RoomPhase,
+)
 from wiki_chase.room_manager import RoomError, RoomManager
-from wiki_chase.wiki_client import MediaWikiClient, WikiClientError, WikiClientProtocol
+from wiki_chase.wiki_client import (
+    MediaWikiClient,
+    WikiClientError,
+    WikiClientProtocol,
+    WikiNotFoundError,
+)
 from wiki_chase.ws_manager import RoomConnectionManager
 
 logger = logging.getLogger(__name__)
@@ -292,6 +303,7 @@ def create_app(
     ws_manager = RoomConnectionManager(room_manager=room_manager)
     room_rate_limiter = _SimpleRateLimiter(max_requests=30, window_seconds=60.0)
     search_rate_limiter = _SimpleRateLimiter(max_requests=60, window_seconds=60.0)
+    preview_rate_limiter = _SimpleRateLimiter(max_requests=120, window_seconds=60.0)
     random_rate_limiter = _SimpleRateLimiter(max_requests=20, window_seconds=60.0)
     pick_rate_limiter = _SimpleRateLimiter(max_requests=20, window_seconds=60.0)
     action_rate_limiter = _SimpleRateLimiter(max_requests=60, window_seconds=10.0)
@@ -387,6 +399,10 @@ def create_app(
         status = 404 if exc.code == "ROOM_NOT_FOUND" else 400
         return _error_json(status, exc.code, exc.message)
 
+    @app.exception_handler(WikiNotFoundError)
+    async def wiki_not_found_handler(_request: Request, exc: WikiNotFoundError) -> JSONResponse:
+        return _error_json(404, "ARTICLE_NOT_FOUND", str(exc))
+
     @app.exception_handler(WikiClientError)
     async def wiki_error_handler(_request: Request, exc: WikiClientError) -> JSONResponse:
         return _error_json(502, "WIKI_UPSTREAM_ERROR", str(exc))
@@ -442,6 +458,16 @@ def create_app(
         results = await active_wiki.search_titles(q, limit=limit)
         return {"results": results}
 
+    @app.get("/api/wiki/preview")
+    async def wiki_preview(
+        request: Request,
+        title: str = Query(min_length=1, max_length=256),
+    ) -> Any:
+        if not preview_rate_limiter.allow(_extract_client_ip(request)):
+            return _error_json(429, "RATE_LIMITED", "Too many preview requests. Please slow down.")
+        preview = await active_wiki.fetch_preview(title)
+        return preview.model_dump(mode="json")
+
     @app.get("/api/wiki/random")
     async def wiki_random(request: Request) -> Any:
         if not random_rate_limiter.allow(_extract_client_ip(request)):
@@ -449,7 +475,18 @@ def create_app(
                 429, "RATE_LIMITED", "Too many random article requests. Please wait."
             )
         article = await active_wiki.fetch_random_eligible()
-        return {"title": article.canonical_title, "display_title": article.display_title}
+        try:
+            preview = await active_wiki.fetch_preview(article.canonical_title)
+        except WikiClientError:
+            preview = ArticlePreview(
+                title=article.canonical_title,
+                display_title=article.display_title,
+            )
+        return {
+            "title": article.canonical_title,
+            "display_title": article.display_title,
+            "preview": preview.model_dump(mode="json"),
+        }
 
     @app.websocket("/ws/{room_code}")
     async def websocket_endpoint(websocket: WebSocket, room_code: str) -> None:

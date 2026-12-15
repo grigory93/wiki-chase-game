@@ -61,7 +61,22 @@ def test_http_health_create_room_search_and_random() -> None:
 
         rand = client.get("/api/wiki/random")
         assert rand.status_code == 200
-        assert "title" in rand.json()
+        rand_json = rand.json()
+        assert "title" in rand_json
+        assert rand_json["preview"]["title"] == rand_json["title"]
+
+        preview_ok = client.get("/api/wiki/preview", params={"title": "Banana"})
+        assert preview_ok.status_code == 200
+        assert preview_ok.json()["title"] == "Banana"
+        assert preview_ok.json()["description"]
+
+        preview_404 = client.get("/api/wiki/preview", params={"title": "DoesNotExist404"})
+        assert preview_404.status_code == 404
+        assert preview_404.json()["error"]["code"] == "ARTICLE_NOT_FOUND"
+
+        preview_422 = client.get("/api/wiki/preview", params={"title": ""})
+        assert preview_422.status_code == 422
+        assert preview_422.json()["error"]["code"] == "VALIDATION_ERROR"
 
 
 def test_html_templates_dom_contract_aria_and_js_element_id_parity() -> None:

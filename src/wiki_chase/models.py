@@ -49,6 +49,19 @@ class CreateRoomResponse(BaseModel):
     join_url: str
 
 
+class ArticlePreview(BaseModel):
+    """Sanitized Wikipedia lead thumbnail and 1-line description for topic previews."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str
+    display_title: str
+    description: str = ""
+    thumbnail_url: str | None = None
+    thumbnail_width: int | None = None
+    thumbnail_height: int | None = None
+
+
 class ArticleLinkItem(BaseModel):
     """Single deduplicated outgoing Wikipedia link entry within an article section."""
 
