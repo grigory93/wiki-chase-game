@@ -656,3 +656,95 @@ async def test_team_pace_telemetry_and_per_team_redirect_link_states() -> None:
     projected = project_room_state(room, p1, mgr)
     assert projected["teams"]["A"]["last_move_at_ms"] is not None
     assert projected["teams"]["A"]["avg_move_ms"] is not None
+
+
+@pytest.mark.asyncio
+async def test_suggest_link_duplicate_anchors_fifo_cap_and_benign_races() -> None:
+    extra_links = " ".join(f"<a href='/wiki/Dest_{i}'>Dest {i}</a>" for i in range(1, 10))
+    custom_html = {
+        "Hub": (
+            "<div class='mw-parser-output'>"
+            "<table class='infobox'><tr><td>"
+            "<a href='/wiki/Switzerland'>Swiss Box</a></td></tr></table>"
+            "<p><a href='/wiki/Switzerland'>Swiss 1</a> and "
+            "<a href='/wiki/Switzerland'>Swiss 2</a>. "
+            f"{extra_links}</p>"
+            "</div>"
+        ),
+        "Switzerland": "<div class='mw-parser-output'><p><a href='/wiki/Goal'>Goal</a></p></div>",
+        "Goal": "<div class='mw-parser-output'><p><a href='/wiki/Hub'>Hub</a></p></div>",
+    }
+    for i in range(1, 10):
+        custom_html[f"Dest {i}"] = (
+            "<div class='mw-parser-output'><p><a href='/wiki/Hub'>Hub</a></p></div>"
+        )
+
+    wiki = FakeWikiClient(pages={}, custom_html=custom_html)
+    mgr = RoomManager(
+        Settings(countdown_seconds=0, min_outgoing_links=1, min_incoming_links=1),
+        wiki,
+    )
+    room = mgr.create_room(mode=GameMode.TWO_TEAM)
+    p1 = mgr.join_room(room.room_code, "Alice", "t1")
+    mgr.join_room(room.room_code, "Bob", "t2")
+    mgr.join_room(room.room_code, "Cara", "t3")
+    mgr.assign_teams(room.room_code, p1.player_id)
+    mgr.confirm_teams(room.room_code, p1.player_id)
+    await mgr._prepare_countdown(room, "Hub", "Goal")
+    await mgr.start_race(room.room_code)
+
+    duo_tid = (
+        TeamId.A
+        if sum(1 for p in room.players.values() if p.team_id == TeamId.A) == 2
+        else TeamId.B
+    )
+    duo_team = room.teams[duo_tid]
+    duo_driver = next(p for p in room.players.values() if p.player_id == duo_team.driver_player_id)
+    duo_viewer = next(
+        p
+        for p in room.players.values()
+        if p.team_id == duo_tid and p.player_id != duo_driver.player_id
+    )
+    node0 = f"{duo_tid.value}_n0"
+
+    # L1 is Quick Facts "Swiss Box", L2 is Overview "Swiss 1", L3 is 2nd duplicate "Swiss 2"
+    sug = mgr.suggest_link(room.room_code, duo_viewer.player_id, node0, "L3")
+    assert sug is not None
+    assert sug.section_id == "sec-overview"
+    assert sug.nav_link_id == "L2"
+    assert sug.clicked_link_id == "L3"
+    assert sug.prose_link_ids == ["L2", "L3"]
+    assert sug.suggested_by == duo_viewer.nickname
+
+    # Forged link_id on active node raises INVALID_LINK
+    with pytest.raises(RoomError) as forged_exc:
+        mgr.suggest_link(room.room_code, duo_viewer.player_id, node0, "FORGED_99")
+    assert forged_exc.value.code == "INVALID_LINK"
+
+    # Stale expected_node_id is a benign None no-op (zero error)
+    assert mgr.suggest_link(room.room_code, duo_viewer.player_id, "STALE_NODE", "L2") is None
+
+    # FIFO cap at 8 unique suggestions per node
+    for lid in ("L4", "L5", "L6", "L7", "L8", "L9", "L10", "L11"):
+        assert mgr.suggest_link(room.room_code, duo_viewer.player_id, node0, lid) is not None
+    assert len(duo_team.suggestions) == 8
+    assert [s.nav_link_id for s in duo_team.suggestions] == [
+        "L4",
+        "L5",
+        "L6",
+        "L7",
+        "L8",
+        "L9",
+        "L10",
+        "L11",
+    ]
+
+    # Navigating clears active node suggestions; post-win suggest_link is a benign None no-op
+    nav = await mgr.navigate(room.room_code, duo_driver.player_id, node0, "L2")
+    assert duo_team.suggestions == []
+    await mgr.navigate(room.room_code, duo_driver.player_id, nav.node.node_id, "L1")
+    assert room.phase == RoomPhase.WINNER_DECLARED
+    assert (
+        mgr.suggest_link(room.room_code, duo_viewer.player_id, duo_team.current_node_id or "", "L1")
+        is None
+    )

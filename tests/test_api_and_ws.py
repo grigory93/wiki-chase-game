@@ -886,3 +886,70 @@ def test_opponent_trace_reveal_timing_and_node_dwell_timestamps() -> None:
             assert a_mid_rev["display_title"] == "Bridge"
             assert a_mid_rev["left_at_ms"] is not None
             assert a_mid_rev["source_url"].startswith("https://en.wikipedia.org/wiki/")
+
+
+def test_ws_viewer_suggest_link_team_privacy_and_stale_noop() -> None:
+    with _make_client() as client:
+        code = client.post("/api/rooms", json={"mode": "two_team"}).json()["room_code"]
+        with (
+            client.websocket_connect(f"/ws/{code}") as ws1,
+            client.websocket_connect(f"/ws/{code}") as ws2,
+            client.websocket_connect(f"/ws/{code}") as ws3,
+        ):
+            ws1.send_json({"type": "join", "nickname": "Alice", "client_token": "sg-1"})
+            _drain_until(ws1, lambda m: m["type"] == "room_state")
+            ws2.send_json({"type": "join", "nickname": "Bob", "client_token": "sg-2"})
+            _drain_until(ws2, lambda m: m["type"] == "room_state")
+            ws3.send_json({"type": "join", "nickname": "Cara", "client_token": "sg-3"})
+            _drain_until(ws1, lambda m: m["type"] == "room_state" and len(m["players"]) == 3)
+            _drain_until(ws2, lambda m: m["type"] == "room_state" and len(m["players"]) == 3)
+            _drain_until(ws3, lambda m: m["type"] == "room_state" and len(m["players"]) == 3)
+
+            ws1.send_json({"type": "host_assign_teams"})
+            _drain_until(ws1, lambda m: m["phase"] == "TEAM_ASSIGNMENT")
+            _drain_until(ws2, lambda m: m["phase"] == "TEAM_ASSIGNMENT")
+            _drain_until(ws3, lambda m: m["phase"] == "TEAM_ASSIGNMENT")
+
+            ws1.send_json({"type": "host_confirm_teams"})
+            st1 = _drain_until(ws1, lambda m: m["phase"] == "PAGE_PICK")[-1]
+            st2 = _drain_until(ws2, lambda m: m["phase"] == "PAGE_PICK")[-1]
+            st3 = _drain_until(ws3, lambda m: m["phase"] == "PAGE_PICK")[-1]
+
+            sockets = [(ws1, st1["self"]), (ws2, st2["self"]), (ws3, st3["self"])]
+            team_a = [(w, s) for w, s in sockets if s["team_id"] == "A"]
+            team_b = [(w, s) for w, s in sockets if s["team_id"] == "B"]
+            duo, opp = (team_a, team_b) if len(team_a) == 2 else (team_b, team_a)
+            duo_drv_ws, _ = next((w, s) for w, s in duo if s["is_driver"])
+            duo_view_ws, duo_view_self = next((w, s) for w, s in duo if not s["is_driver"])
+            opp_drv_ws, _ = opp[0]
+
+            duo_drv_ws.send_json({"type": "pick_page", "title": "Roger Federer"})
+            opp_drv_ws.send_json({"type": "pick_page", "title": "Banana"})
+            duo_art = _drain_until(duo_drv_ws, lambda m: m["type"] == "own_article")[-1]
+            _drain_until(duo_view_ws, lambda m: m["type"] == "own_article")
+            opp_art = _drain_until(opp_drv_ws, lambda m: m["type"] == "own_article")[-1]
+
+            # Stale expected_node_id is a silent no-op (no error frame, no resync)
+            duo_view_ws.send_json(
+                {"type": "suggest_link", "expected_node_id": "STALE_NODE", "link_id": "L1"}
+            )
+            # Active node suggestion reaches duo Viewer & Driver ONLY (drain sender first)
+            duo_view_ws.send_json(
+                {"type": "suggest_link", "expected_node_id": duo_art["node_id"], "link_id": "L1"}
+            )
+            view_ping = _drain_until(duo_view_ws, lambda m: m["type"] == "teammate_link_ping")[-1]
+            drv_ping = _drain_until(duo_drv_ws, lambda m: m["type"] == "teammate_link_ping")[-1]
+            assert drv_ping["ping"]["suggested_by"] == duo_view_self["nickname"]
+            assert drv_ping["ping"]["nav_link_id"] == "L1"
+            assert view_ping["ping"]["nav_link_id"] == "L1"
+            assert len(drv_ping["suggestions"]) == 1
+
+            # Sentinel opponent move proves ZERO teammate_link_ping leaked to opponent
+            opp_drv_ws.send_json(
+                {"type": "navigate", "expected_node_id": opp_art["node_id"], "link_id": "L1"}
+            )
+            opp_msgs = _drain_until(
+                opp_drv_ws,
+                lambda m: m["type"] == "own_article" and m["node_id"] != opp_art["node_id"],
+            )
+            assert not any(m["type"] == "teammate_link_ping" for m in opp_msgs)

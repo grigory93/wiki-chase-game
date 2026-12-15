@@ -13,6 +13,7 @@ from fastapi import WebSocket
 from wiki_chase.models import (
     ArticleData,
     DramaAlert,
+    LinkSuggestion,
     NodeStatus,
     Player,
     RoomPhase,
@@ -198,6 +199,7 @@ def _own_article_payload(room: Room, team_id: TeamId, article: ArticleData) -> d
         "html": article.own_html,
         "link_sections": [section.model_dump(mode="json") for section in article.link_sections],
         "link_states": _compute_link_states(team, article),
+        "suggestions": [s.model_dump(mode="json") for s in team.suggestions],
         "outgoing_link_count": article.outgoing_link_count,
         "unique_link_count": len(article.normalized_targets),
         "active_path": active_path,
@@ -370,6 +372,28 @@ class RoomConnectionManager:
                 continue
             if peer.team_id == sender.team_id:
                 await self._safe_send(ws, {"type": "teammate_scroll", "scroll_ratio": clamped})
+
+    async def broadcast_team_link_ping(
+        self,
+        room: Room,
+        team_id: TeamId,
+        suggestion: LinkSuggestion,
+    ) -> None:
+        """Broadcast a teammate link suggestion strictly to connected members of the same team."""
+        team = room.teams.get(team_id)
+        if team is None or team.current_node_id is None:
+            return
+        payload = {
+            "type": "teammate_link_ping",
+            "node_id": team.current_node_id,
+            "ping": suggestion.model_dump(mode="json"),
+            "suggestions": [s.model_dump(mode="json") for s in team.suggestions],
+        }
+        room_conns = dict(self._connections.get(room.room_code, {}))
+        for player_id, ws in room_conns.items():
+            peer = room.players.get(player_id)
+            if peer is not None and peer.team_id == team_id:
+                await self._safe_send(ws, payload)
 
     async def broadcast_player_joined(self, room: Room, player: Player) -> None:
         """Notify connected peers when a latecomer joins an active 2-Team match."""

@@ -182,6 +182,7 @@ async def _dispatch_ws_message(
     if msg_type in {
         "navigate",
         "rollback",
+        "suggest_link",
         "host_reshuffle_teams",
         "host_rename_teams",
         "team_handoff_driver",
@@ -260,6 +261,16 @@ async def _dispatch_ws_message(
         await ws_manager.broadcast_room_state(room)
         await ws_manager.broadcast_team_article(room, rb.team_id, rb.article)
         await ws_manager.broadcast_alerts(room, rb.team_id, [], rb.opponent_alerts, rb.both_alerts)
+
+    elif msg_type == "suggest_link":
+        expected_node_id = str(raw.get("expected_node_id") or "")[:64]
+        link_id = str(raw.get("link_id") or "")[:32]
+        suggestion = room_manager.suggest_link(code, player_id, expected_node_id, link_id)
+        if suggestion is not None:
+            room = room_manager.get_room(code)
+            sender = room.players.get(player_id)
+            if sender is not None and sender.team_id is not None:
+                await ws_manager.broadcast_team_link_ping(room, sender.team_id, suggestion)
 
     elif msg_type == "scroll_sync":
         room = room_manager.get_room(code)

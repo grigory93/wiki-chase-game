@@ -15,6 +15,7 @@ from wiki_chase.models import (
     Award,
     DramaAlert,
     GameMode,
+    LinkSuggestion,
     NodeStatus,
     Player,
     RoomPhase,
@@ -679,6 +680,7 @@ class RoomManager:
             team.node_counter = 0
             team.visited_canonical_titles = {start_norm}
             team.resolved_redirects = {}
+            team.suggestions = []
             if room.start_alias_norm and room.start_alias_norm != start_norm:
                 team.resolved_redirects[room.start_alias_norm] = start_norm
             if raw_start_norm and raw_start_norm != start_norm:
@@ -765,6 +767,7 @@ class RoomManager:
         )
         team.nodes[new_node_id] = new_node
         team.current_node_id = new_node_id
+        team.suggestions.clear()
         team.visited_canonical_titles.add(next_norm)
         raw_target_norm = normalize_wiki_title(raw_target)
         if raw_target_norm and raw_target_norm != next_norm:
@@ -913,6 +916,7 @@ class RoomManager:
         found_ancestor.status = NodeStatus.ACTIVE
         found_ancestor.left_at_ms = None
         team.current_node_id = found_ancestor.node_id
+        team.suggestions.clear()
         team.total_moves += 1
         team.rollback_count += 1
         team.last_move_at_ms = now_ms
@@ -959,6 +963,61 @@ class RoomManager:
             opponent_alerts=opponent_alerts,
             both_alerts=[],
         )
+
+    def suggest_link(
+        self,
+        room_code: str,
+        player_id: str,
+        expected_node_id: str,
+        link_id: str,
+    ) -> LinkSuggestion | None:
+        """Record a teammate link suggestion on the active node (benign no-op if stale/post-win)."""
+        room = self.get_room(room_code)
+        player = room.players.get(player_id)
+        if player is None or player.team_id is None:
+            raise RoomError("NOT_IN_TEAM", "Player is not assigned to a team.")
+        team = room.teams[player.team_id]
+        if (
+            not self._can_team_navigate(room, team.team_id)
+            or team.current_node_id is None
+            or team.current_node_id != expected_node_id
+        ):
+            return None
+
+        current_article = room.node_articles.get(team.current_node_id)
+        if current_article is None:
+            return None
+
+        target_title = current_article.link_map.get(link_id)
+        if target_title is None:
+            raise RoomError("INVALID_LINK", "Invalid link selected for the current article.")
+
+        target_norm = normalize_wiki_title(target_title)
+        section_id = current_article.link_section_ids.get(link_id, "sec-overview")
+        sec_key = f"{section_id}:{target_norm}"
+        nav_link_id = current_article.section_primary_links.get(sec_key, link_id)
+        prose_link_ids = list(current_article.section_prose_links.get(sec_key, [link_id]))
+        label = (
+            current_article.link_labels.get(nav_link_id)
+            or current_article.link_labels.get(link_id)
+            or target_title
+        )
+
+        suggestion = LinkSuggestion(
+            nav_link_id=nav_link_id,
+            clicked_link_id=link_id,
+            prose_link_ids=prose_link_ids,
+            label=label,
+            target_title=target_title,
+            section_id=section_id,
+            suggested_by=player.nickname,
+        )
+        team.suggestions = [s for s in team.suggestions if s.nav_link_id != nav_link_id]
+        team.suggestions.append(suggestion)
+        if len(team.suggestions) > 8:
+            team.suggestions = team.suggestions[-8:]
+        room.touch()
+        return suggestion
 
     def runner_up_action(
         self,
@@ -1063,6 +1122,7 @@ class RoomManager:
             team.nodes.clear()
             team.visited_canonical_titles.clear()
             team.resolved_redirects.clear()
+            team.suggestions.clear()
             team.total_moves = 0
             team.rollback_count = 0
             team.last_move_at_ms = None

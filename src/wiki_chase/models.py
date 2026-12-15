@@ -82,6 +82,20 @@ class ArticleLinkSection(BaseModel):
     links: list[ArticleLinkItem] = Field(default_factory=list)
 
 
+class LinkSuggestion(BaseModel):
+    """Teammate-suggested link candidate on the team's current active article."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    nav_link_id: str
+    clicked_link_id: str
+    prose_link_ids: list[str] = Field(default_factory=list)
+    label: str
+    target_title: str
+    section_id: str
+    suggested_by: str
+
+
 class ArticleData(BaseModel):
     """Sanitized Wikipedia article payload and structured section-grouped link index."""
 
@@ -150,6 +164,7 @@ class TeamState(BaseModel):
     nodes: dict[str, TraceNode] = Field(default_factory=dict)
     visited_canonical_titles: set[str] = Field(default_factory=set)
     resolved_redirects: dict[str, str] = Field(default_factory=dict)
+    suggestions: list[LinkSuggestion] = Field(default_factory=list)
     total_moves: int = 0
     rollback_count: int = 0
     last_move_at_ms: int | None = None
