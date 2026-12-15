@@ -91,6 +91,36 @@ function createMonogramBadge(titleText) {
   return wrap;
 }
 
+function mountThumbnailSlot(mediaSlot, displayTitle, safeThumb, sizePx) {
+  const monogram = createMonogramBadge(displayTitle);
+  if (!safeThumb) {
+    mediaSlot.appendChild(monogram);
+    return;
+  }
+  const img = document.createElement("img");
+  img.className = "preview-thumb-img";
+  img.alt = "";
+  img.width = sizePx;
+  img.height = sizePx;
+  img.decoding = "async";
+  const revealImage = () => {
+    if (img.naturalWidth > 0) {
+      img.classList.add("is-loaded");
+      monogram.hidden = true;
+    }
+  };
+  img.addEventListener("load", revealImage);
+  img.addEventListener("error", () => {
+    img.remove();
+    monogram.hidden = false;
+  });
+  img.src = safeThumb;
+  if (img.complete && img.naturalWidth > 0) {
+    revealImage();
+  }
+  mediaSlot.append(monogram, img);
+}
+
 export function renderPreviewMediaAndCopy(
   container,
   preview,
@@ -109,26 +139,7 @@ export function renderPreviewMediaAndCopy(
 
   const mediaSlot = document.createElement("div");
   mediaSlot.className = "preview-thumb-slot";
-  const monogram = createMonogramBadge(displayTitle);
-
-  if (safeThumb) {
-    monogram.hidden = true;
-    const img = document.createElement("img");
-    img.className = "preview-thumb-img";
-    img.src = safeThumb;
-    img.alt = "";
-    img.width = compact ? 56 : 64;
-    img.height = compact ? 56 : 64;
-    img.loading = "lazy";
-    img.decoding = "async";
-    img.addEventListener("error", () => {
-      img.hidden = true;
-      monogram.hidden = false;
-    });
-    mediaSlot.append(img, monogram);
-  } else {
-    mediaSlot.appendChild(monogram);
-  }
+  mountThumbnailSlot(mediaSlot, displayTitle, safeThumb, compact ? 56 : 64);
 
   const copy = document.createElement("div");
   copy.className = "preview-copy";
@@ -350,24 +361,7 @@ export class CountdownPreviewController {
 
     const mediaSlot = document.createElement("div");
     mediaSlot.className = "preview-thumb-slot";
-    const monogram = createMonogramBadge(displayTitle);
-    if (safeThumb) {
-      monogram.hidden = true;
-      const img = document.createElement("img");
-      img.className = "preview-thumb-img";
-      img.src = safeThumb;
-      img.alt = "";
-      img.width = 56;
-      img.height = 56;
-      img.decoding = "async";
-      img.addEventListener("error", () => {
-        img.hidden = true;
-        monogram.hidden = false;
-      });
-      mediaSlot.append(img, monogram);
-    } else {
-      mediaSlot.appendChild(monogram);
-    }
+    mountThumbnailSlot(mediaSlot, displayTitle, safeThumb, 56);
 
     const copy = document.createElement("div");
     copy.className = "preview-copy";

@@ -120,7 +120,7 @@ class FakeWikiClient:
         links = self.pages.get(canonical, [])
         sample = ", ".join(links[:3]) if links else "related topics"
         thumb = (
-            "https://upload.wikimedia.org/wikipedia/commons/thumb/4/4c/Bananas.jpg/320px-Bananas.jpg"
+            "https://upload.wikimedia.org/wikipedia/commons/thumb/4/4c/Bananas.jpg/250px-Bananas.jpg"
             if canonical == "Banana"
             else None
         )
