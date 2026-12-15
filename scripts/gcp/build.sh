@@ -54,7 +54,7 @@ gcloud builds submit "${REPO_ROOT}" \
   --service-account="projects/${GCP_PROJECT_ID}/serviceAccounts/${BUILDER_SA}" \
   --gcs-source-staging-dir="gs://${SOURCE_BUCKET}/source" \
   --substitutions="_REGION=${GCP_REGION},_AR_REPO=${GCP_AR_REPO},_IMAGE_NAME=${GCP_IMAGE_NAME},_IMAGE_TAG=${IMAGE_TAG}" \
-  --quiet
+  --quiet >&2
 
 log_info "Resolving immutable SHA-256 digest from Artifact Registry..."
 DIGEST_URI="$(

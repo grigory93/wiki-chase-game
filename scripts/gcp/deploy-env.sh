@@ -74,7 +74,7 @@ gcloud run deploy "${SERVICE_NAME}" \
   --set-env-vars="^|^WIKI_CHASE_WIKI_USER_AGENT=${WIKI_CHASE_WIKI_USER_AGENT}|WIKI_CHASE_ACCESS_CODE_FILE=${GCP_ACCESS_CODE_MOUNT_PATH}" \
   --update-labels="app=wiki-chase-game,env=${TARGET_ENV},managed-by=gcp-cicd" \
   "${BINAUTHZ_FLAG}" \
-  --quiet
+  --quiet >&2
 
 SERVICE_URL="$(
   gcloud run services describe "${SERVICE_NAME}" \
