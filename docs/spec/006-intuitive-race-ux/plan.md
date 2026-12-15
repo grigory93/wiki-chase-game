@@ -60,30 +60,30 @@ Task 6: Specialist Agent Reviews, Code Simplification & PR Shipping
 ## Task List
 
 ### Phase 1: Backend Contracts, Previews, Telemetry & Link Pings
-- [ ] Task 1: Wikipedia article previews, `/api/wiki/preview`, and guest access-gate allowlisting (TDD)
-- [ ] Task 2: Non-blocking route/pick preview hydration, rival pace telemetry, and per-team `link_states` (TDD)
-- [ ] Task 3: Teammate `suggest_link` validation, FIFO cap, and team-scoped `teammate_link_ping` relay (TDD)
+- [x] Task 1: Wikipedia article previews, `/api/wiki/preview`, and guest access-gate allowlisting (TDD)
+- [x] Task 2: Non-blocking route/pick preview hydration, rival pace telemetry, and per-team `link_states` (TDD)
+- [x] Task 3: Teammate `suggest_link` validation, FIFO cap, and team-scoped `teammate_link_ping` relay (TDD)
 
 ### Checkpoint 1: Backend Foundation Verified
-- [ ] All backend unit, privacy, access-gate, and security tests pass; `ruff` clean
+- [x] All backend unit, privacy, access-gate, and security tests pass; `ruff` clean
 
 ### Phase 2: Frontend Declutter, Previews, Full-Width Trace & Scout-First Navigation
-- [ ] Task 4: Decluttered Landing/Room shell, `previews.js`, full-width Own Trace floating inspector, and Rival Telemetry HUD
-- [ ] Task 5: Scout-first `Page Links`, visited/dead-end/suggested badges, opt-in `Follow Driver` scroll, and DOM/CSP contract tests
+- [x] Task 4: Decluttered Landing/Room shell, `previews.js`, full-width Own Trace floating inspector, and Rival Telemetry HUD
+- [x] Task 5: Scout-first `Page Links`, visited/dead-end/suggested badges, opt-in `Follow Driver` scroll, and DOM/CSP contract tests
 
 ### Checkpoint 2: Full Suite & Real Browser Verification
-- [ ] Full `pytest`, `ruff`, CSP, DOM ID parity, and ES syntax checks pass
-- [ ] Live multi-tab Chrome verification at `1440×900` and `320×568` passes with zero console errors
+- [x] Full `pytest`, `ruff`, CSP, DOM ID parity, and ES syntax checks pass
+- [x] Live multi-tab Chrome verification at `1440×900` and `320×568` passes with zero console errors
 
 ### Phase 3: Specialist Audits, Code Simplification & PR
-- [ ] Task 6: Targeted reviews (`code-reviewer`, `test-engineer`, `accessibility-auditor`, `security-auditor`), code simplification pass, doc status updates, atomic commits, and GitHub PR
+- [x] Task 6: Targeted reviews (`code-reviewer`, `test-engineer`, `accessibility-auditor`, `security-auditor`), code simplification pass, doc status updates, atomic commits, and GitHub PR
 
 ## Risks and Mitigations
 
 | Risk | Impact | Mitigation |
 | :--- | :--- | :--- |
 | Production passcode gate blocks `/api/wiki/preview` for guest Drivers (`401`) | High | Add `"/api/wiki/preview"` to `access_gate._WIKI_API_PATHS` and test with guest cookie in `test_access_gate.py` |
-| Upstream preview fetch eats 3s `COUNTDOWN` window | High | Hydrate `start_preview`/`target_preview` asynchronously in `ws_manager` *after* broadcasting `COUNTDOWN` |
+| Upstream preview fetch eats 3s `COUNTDOWN` window | High | Fetch previews on-demand via `GET /api/wiki/preview` backed by `previews.js` `Map` + `MediaWikiClient._preview_cache` with progressive monogram fallback |
 | Blink/WebKit `<progress:indeterminate>` with `appearance: none` renders `0px` fill | Med | Animate `progress:indeterminate::-webkit-progress-bar` and `::-moz-progress-bar` separately at `z-index: 35`; verify non-zero painted indicator in Chrome |
 | Floating `#inspector-own` causes hover-flicker or hides under `#link-nav-panel` | Med | Overhang `#inspector-own` below `#minimap-own-box` inside `.minimap-panel` (`z-index: 36/37`) with 140ms hover bridge and `Escape` dismiss |
 | In-flight Viewer `suggest_link` during Driver hop triggers red error banner & resync | Med | Return `None` no-op on stale `expected_node_id` / phase transition; reject only forged `link_id`s on active node |

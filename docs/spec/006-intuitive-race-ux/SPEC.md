@@ -1,7 +1,7 @@
 # Spec Delta: Intuitive Race UX, Scout-First Navigation, Rival Telemetry & Wikipedia Previews (V4)
 
 **Iteration:** `006-intuitive-race-ux`  
-**Status:** proposed  
+**Status:** implemented  
 **Base Specs:** [001-v1-core-game/SPEC.md](../001-v1-core-game/SPEC.md), [002-v2-focused-ui-ux/SPEC.md](../002-v2-focused-ui-ux/SPEC.md), [005-group-play-polish/SPEC.md](../005-group-play-polish/SPEC.md)  
 **Confirmed Intent:** [docs/intent/intuitive-race-ux.md](../../intent/intuitive-race-ux.md)
 
@@ -205,7 +205,7 @@ Transform Wiki Chase's UI/UX from a chrome-heavy V2/V3 screen into a calm, self-
   - `RoomManager.suggest_link`: resolves exact `section_id` and `nav_link_id` on duplicate prose anchors, enforces 8-item FIFO eviction, treats stale-node / post-win races as benign `None` no-ops, rejects forged `link_id`s with `INVALID_LINK`, and clears on node transitions.
 - **Integration, DOM & Security Tests (`tests/test_api_and_ws.py`, `tests/test_security.py`):**
   - `GET /api/wiki/preview` (`200`, `404 ARTICLE_NOT_FOUND`, `422 VALIDATION_ERROR`, `502 WIKI_UPSTREAM_ERROR`, `429 RATE_LIMITED`) and `GET /api/wiki/random` preview payload.
-  - Non-blocking `picked_preview`, `start_preview`, and `target_preview` privacy in `room_state` (`None` when hidden, populated when authorized, zero delay on `COUNTDOWN` transition).
+  - On-demand `GET /api/wiki/preview` hydration and own-team `picked_display_title` privacy in `room_state` (`None` for opponents during `PAGE_PICK`, zero extra WebSocket frames, zero delay on `COUNTDOWN` transition).
   - `suggest_link` over WebSocket: Viewer suggests link → teammates receive `teammate_link_ping` with authoritative `suggestions` list, opposing team receives zero frames, and stale `suggest_link` emits no `error` frame.
   - Updated DOM/ARIA/CSP contract tests: `#minimap-opp-box` absent from `room.html`; `#rival-telemetry`, `#hop-progress`, `#btn-follow-driver`, `#btn-driver-menu`, `#driver-handoff-menu`, `#hud-route-preview`, and `#pick-preview-card` verified; `previews.js` checked in asset mount & `node --check`.
 - **Live Browser Verification (`browser-testing-with-devtools` / `playwright-cli`):**

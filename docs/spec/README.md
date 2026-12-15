@@ -28,4 +28,4 @@ docs/
 | 003 | [003-gcp-cicd-deploy](./003-gcp-cicd-deploy/SPEC.md) | GCP CI/CD pipeline, BinAuthz & Cloud Run staging/prod deployed and verified |
 | 004 | [004-passcode-access-gate](./004-passcode-access-gate/SPEC.md) | Isolated passcode access gate & Secret Manager deployed and verified |
 | 005 | [005-group-play-polish](./005-group-play-polish/SPEC.md) | V3 implemented, audited, and browser-verified (late joins, team links/notes, Reveal effects, Trace UX) |
-| 006 | [006-intuitive-race-ux](./006-intuitive-race-ux/SPEC.md) | V4 proposed (decluttered race UI, Rival Telemetry, scout-first Page Links, link memory, Viewer pings & Wikipedia previews) |
+| 006 | [006-intuitive-race-ux](./006-intuitive-race-ux/SPEC.md) | V4 implemented, audited, and browser-verified (decluttered race UI, Rival Telemetry, scout-first Page Links, link memory, Viewer pings & Wikipedia previews) |
