@@ -437,20 +437,44 @@ def _find_enclosing_infobox(tag: Tag, root: Tag) -> Tag | None:
     return None
 
 
+def _record_section_links(
+    sec_id: str,
+    items: list[ArticleLinkItem],
+    raw_links: list[tuple[str, str]],
+    link_section_ids: dict[str, str],
+    section_primary_links: dict[str, str],
+    section_prose_links: dict[str, list[str]],
+) -> None:
+    for item in items:
+        key = f"{sec_id}:{normalize_wiki_title(item.target_title)}"
+        section_primary_links[key] = item.link_id
+    for lid, target_norm in raw_links:
+        link_section_ids[lid] = sec_id
+        key = f"{sec_id}:{target_norm}"
+        section_prose_links.setdefault(key, []).append(lid)
+
+
 def _extract_link_sections(
     root: Tag,
     link_map: dict[str, str],
     link_labels: dict[str, str],
-) -> list[ArticleLinkSection]:
+) -> tuple[
+    list[ArticleLinkSection],
+    dict[str, str],
+    dict[str, str],
+    dict[str, list[str]],
+]:
     """Group eligible links into Overview, lead Quick Facts, and body <h2> sections."""
     overview_items: list[ArticleLinkItem] = []
     overview_seen: set[str] = set()
+    overview_raw: list[tuple[str, str]] = []
 
     quick_facts_items: list[ArticleLinkItem] = []
     quick_facts_seen: set[str] = set()
+    quick_facts_raw: list[tuple[str, str]] = []
     first_lead_infobox_with_links: Tag | None = None
 
-    body_buckets: list[tuple[Tag, str, list[ArticleLinkItem], set[str]]] = []
+    body_buckets: list[tuple[Tag, str, list[ArticleLinkItem], set[str], list[tuple[str, str]]]] = []
     seen_body_h2 = False
 
     for el in root.find_all(["h2", "a"]):
@@ -461,7 +485,7 @@ def _extract_link_sections(
             if not heading_title:
                 continue
             seen_body_h2 = True
-            body_buckets.append((el, heading_title, [], set()))
+            body_buckets.append((el, heading_title, [], set(), []))
             continue
 
         # el.name == "a"
@@ -481,18 +505,22 @@ def _extract_link_sections(
             if infobox_tbl is not None:
                 if first_lead_infobox_with_links is None:
                     first_lead_infobox_with_links = infobox_tbl
+                quick_facts_raw.append((link_id, target_norm))
                 if target_norm not in quick_facts_seen:
                     quick_facts_seen.add(target_norm)
                     quick_facts_items.append(
                         ArticleLinkItem(link_id=link_id, label=label, target_title=target_title)
                     )
-            elif target_norm not in overview_seen:
-                overview_seen.add(target_norm)
-                overview_items.append(
-                    ArticleLinkItem(link_id=link_id, label=label, target_title=target_title)
-                )
+            else:
+                overview_raw.append((link_id, target_norm))
+                if target_norm not in overview_seen:
+                    overview_seen.add(target_norm)
+                    overview_items.append(
+                        ArticleLinkItem(link_id=link_id, label=label, target_title=target_title)
+                    )
         else:
-            _h2_tag, _title, items, seen = body_buckets[-1]
+            _h2_tag, _title, items, seen, raw_links = body_buckets[-1]
+            raw_links.append((link_id, target_norm))
             if target_norm not in seen:
                 seen.add(target_norm)
                 items.append(
@@ -500,13 +528,33 @@ def _extract_link_sections(
                 )
 
     sections: list[ArticleLinkSection] = []
+    link_section_ids: dict[str, str] = {}
+    section_primary_links: dict[str, str] = {}
+    section_prose_links: dict[str, list[str]] = {}
+
     if overview_items:
+        _record_section_links(
+            "sec-overview",
+            overview_items,
+            overview_raw,
+            link_section_ids,
+            section_primary_links,
+            section_prose_links,
+        )
         sections.append(
             ArticleLinkSection(section_id="sec-overview", title="Overview", links=overview_items)
         )
     if quick_facts_items:
         if first_lead_infobox_with_links is not None:
             first_lead_infobox_with_links.attrs["data-section-id"] = "sec-infobox"
+        _record_section_links(
+            "sec-infobox",
+            quick_facts_items,
+            quick_facts_raw,
+            link_section_ids,
+            section_primary_links,
+            section_prose_links,
+        )
         sections.append(
             ArticleLinkSection(
                 section_id="sec-infobox",
@@ -516,15 +564,23 @@ def _extract_link_sections(
         )
 
     sec_index = 0
-    for h2_tag, heading_title, items, _seen in body_buckets:
+    for h2_tag, heading_title, items, _seen, raw_links in body_buckets:
         if not items:
             continue
         sec_index += 1
         sec_id = f"sec-{sec_index}"
         h2_tag.attrs["data-section-id"] = sec_id
+        _record_section_links(
+            sec_id,
+            items,
+            raw_links,
+            link_section_ids,
+            section_primary_links,
+            section_prose_links,
+        )
         sections.append(ArticleLinkSection(section_id=sec_id, title=heading_title, links=items))
 
-    return sections
+    return sections, link_section_ids, section_primary_links, section_prose_links
 
 
 def sanitize_wikipedia_html(
@@ -593,7 +649,12 @@ def sanitize_wikipedia_html(
     _enforce_tag_and_attr_allowlist(root)
 
     # Extract section-grouped links & stamp trusted data-section-id attributes BEFORE serialization
-    link_sections = _extract_link_sections(root, link_map, link_labels)
+    (
+        link_sections,
+        link_section_ids,
+        section_primary_links,
+        section_prose_links,
+    ) = _extract_link_sections(root, link_map, link_labels)
 
     clean_display_title = (
         _WHITESPACE_RE.sub(" ", BeautifulSoup(display_title, "lxml").get_text()).strip()
@@ -607,6 +668,10 @@ def sanitize_wikipedia_html(
         source_url=build_source_url(canonical_title),
         own_html=own_html,
         link_map=link_map,
+        link_labels=link_labels,
+        link_section_ids=link_section_ids,
+        section_primary_links=section_primary_links,
+        section_prose_links=section_prose_links,
         link_sections=link_sections,
         normalized_targets=normalized_targets,
     )

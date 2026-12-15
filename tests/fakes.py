@@ -75,15 +75,18 @@ class FakeWikiClient:
                 return html
         return None
 
-    def _resolve_canonical(self, title: str) -> str:
-        norm = normalize_wiki_title(title)
+    def _resolve_canonical(
+        self, title: str, error_cls: type[WikiClientError] = WikiClientError
+    ) -> str:
+        cleaned = _clean_and_validate_title_input(title, error_cls)
+        norm = normalize_wiki_title(cleaned)
         for alias, target in self.redirects.items():
             if normalize_wiki_title(alias) == norm:
                 return target
         for page_title in self._all_titles():
             if normalize_wiki_title(page_title) == norm:
                 return page_title
-        raise WikiClientError(f"Article not found: {title}")
+        raise error_cls(f"Article not found: {cleaned}")
 
     async def fetch_article(self, title: str) -> ArticleData:
         if title in self.fail_on_titles or normalize_wiki_title(title) in self.fail_on_titles:
@@ -145,7 +148,7 @@ class FakeWikiClient:
         return matches[:limit]
 
     async def validate_article(self, title: str) -> ArticleData:
-        canonical = self._resolve_canonical(title)
+        canonical = self._resolve_canonical(title, WikiEligibilityError)
         if canonical in self.disambiguations:
             raise WikiEligibilityError("Disambiguation pages are not eligible.")
         incoming = self.incoming_counts.get(canonical, self.min_incoming_links)

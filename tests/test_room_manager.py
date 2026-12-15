@@ -566,3 +566,93 @@ def test_team_meeting_url_and_notes_validation_permissions_and_persistence() -> 
     mgr.play_again(room.room_code, host.player_id)
     assert room.teams[TeamId.A].meeting_url == "https://meet.google.com/aaa-bbbb-ccc"
     assert room.teams[TeamId.B].notes == "Team B huddle on Slack"
+
+
+@pytest.mark.asyncio
+async def test_team_pace_telemetry_and_per_team_redirect_link_states() -> None:
+    from wiki_chase.ws_manager import _own_article_payload, project_room_state
+
+    wiki = FakeWikiClient(
+        pages={
+            "Banana": ["Switzerland", "Fruit", "Tropical"],
+            "Switzerland": ["Helvetia", "Alps", "Bananas", "Europe"],
+            "Alps": ["Helvetia", "DeadBranch"],
+            "DeadBranch": ["Alps"],
+            "Fruit": ["Banana"],
+            "Tropical": ["Banana"],
+            "Europe": ["TargetGoal"],
+            "TargetGoal": ["Europe"],
+        },
+        redirects={"Bananas": "Banana", "Helvetia": "Switzerland"},
+    )
+    mgr = RoomManager(
+        Settings(countdown_seconds=0, min_outgoing_links=1, min_incoming_links=1),
+        wiki,
+    )
+    room = mgr.create_room(mode=GameMode.TWO_TEAM)
+    p1 = mgr.join_room(room.room_code, "Alice", "tok-p1")
+    mgr.join_room(room.room_code, "Bob", "tok-p2")
+    mgr.assign_teams(room.room_code, p1.player_id)
+    mgr.confirm_teams(room.room_code, p1.player_id)
+
+    # Pick Start via a pasted Wikipedia redirect URL ("Bananas" -> "Banana") in Solo first
+    solo = mgr.create_room(mode=GameMode.SOLO)
+    sp = mgr.join_room(solo.room_code, "Soloist", "tok-solo")
+    await mgr.pick_solo_pages(
+        solo.room_code,
+        sp.player_id,
+        "https://en.wikipedia.org/wiki/Bananas",
+        "TargetGoal",
+    )
+    await mgr.start_race(solo.room_code)
+    solo_team = solo.teams[TeamId.A]
+    assert solo_team.last_move_at_ms is None
+    assert solo_team.avg_move_ms is None
+
+    # Move Banana -> Switzerland (L1)
+    assert solo.race_started_monotonic is not None
+    solo.race_started_monotonic -= 4.0
+    nav1 = await mgr.navigate(solo.room_code, sp.player_id, "A_n0", "L1")
+    assert solo_team.total_moves == 1
+    assert solo_team.last_move_at_ms is not None and solo_team.last_move_at_ms >= 3900
+    assert solo_team.avg_move_ms == solo_team.last_move_at_ms
+
+    # On Switzerland, L3 points to "Bananas" (redirect alias of Start "Banana") -> visited!
+    switz_payload = _own_article_payload(solo, TeamId.A, nav1.article)
+    assert switz_payload["link_states"].get("L3") == "visited"
+
+    # Move Switzerland -> Alps (L2), then Alps -> Helvetia (L1 -> Switzerland, creating A_n3),
+    # then roll back 1 step to Alps: A_n3 is DEAD_END direct child with clicked_link_id="L1",
+    # BUT Switzerland (A_n1) is still an active ANCESTOR -> L1 MUST stay "visited", not "dead_end"!
+    nav2 = await mgr.navigate(solo.room_code, sp.player_id, nav1.node.node_id, "L2")
+    nav3 = await mgr.navigate(solo.room_code, sp.player_id, nav2.node.node_id, "L1")
+    rb1 = await mgr.rollback(solo.room_code, sp.player_id, nav3.node.node_id, None)
+    # Also try DeadBranch (L2 on Alps) and roll back so L2 becomes "dead_end"
+    nav4 = await mgr.navigate(solo.room_code, sp.player_id, rb1.node.node_id, "L2")
+    rb2 = await mgr.rollback(solo.room_code, sp.player_id, nav4.node.node_id, None)
+    alps_payload = _own_article_payload(solo, TeamId.A, rb2.article)
+    assert alps_payload["link_states"]["L1"] == "visited"
+    assert alps_payload["link_states"]["L2"] == "dead_end"
+
+    # Verify per-team isolation in 2-Team mode: Team B traversing Helvetia -> Switzerland
+    # must NOT reveal Helvetia as visited to Team A (even if Team A visited Switzerland)
+    drv_a = next(p for p in room.players.values() if p.team_id == TeamId.A)
+    drv_b = next(p for p in room.players.values() if p.team_id == TeamId.B)
+    # Force deterministic route Start=Banana, Target=TargetGoal
+    await mgr._prepare_countdown(room, "Banana", "TargetGoal")
+    await mgr.start_race(room.room_code)
+    # Both teams hop Banana -> Switzerland (L1)
+    a_switz = await mgr.navigate(room.room_code, drv_a.player_id, "A_n0", "L1")
+    b_switz = await mgr.navigate(room.room_code, drv_b.player_id, "B_n0", "L1")
+    # Both teams hop Switzerland -> Alps (L2)
+    a_alps = await mgr.navigate(room.room_code, drv_a.player_id, a_switz.node.node_id, "L2")
+    b_alps = await mgr.navigate(room.room_code, drv_b.player_id, b_switz.node.node_id, "L2")
+    # ONLY Team B clicks L1 ("Helvetia" -> "Switzerland")
+    await mgr.navigate(room.room_code, drv_b.player_id, b_alps.node.node_id, "L1")
+
+    a_alps_payload = _own_article_payload(room, TeamId.A, a_alps.article)
+    assert "L1" not in a_alps_payload["link_states"]
+
+    projected = project_room_state(room, p1, mgr)
+    assert projected["teams"]["A"]["last_move_at_ms"] is not None
+    assert projected["teams"]["A"]["avg_move_ms"] is not None

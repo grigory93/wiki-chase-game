@@ -338,6 +338,29 @@ def test_section_extraction_handles_edge_cases_deduplication_selflinks_and_inlin
         ("Physics", "Physics")
     ]
 
+    # Per-anchor section, label, primary nav link, and prose duplicate lists stay synced
+    # even across multiple infoboxes and after an empty <h2> section
+    assert article.link_labels["L1"] == "H2O"
+    assert article.link_labels["L2"] == "water again"
+    assert article.link_section_ids["L1"] == "sec-infobox"
+    assert article.link_section_ids["L2"] == "sec-infobox"
+    assert article.section_primary_links["sec-infobox:water"] == "L1"
+    assert article.section_prose_links["sec-infobox:water"] == ["L1", "L2"]
+
+    # Overview Water link stays isolated from Quick Facts Water links
+    overview_water_id = article.link_sections[0].links[2].link_id
+    assert article.link_section_ids[overview_water_id] == "sec-overview"
+    assert article.section_primary_links["sec-overview:water"] == overview_water_id
+    assert article.section_prose_links["sec-overview:water"] == [overview_water_id]
+
+    # History (after empty <h2>) maps both duplicate Alchemy anchors to sec-1 (not sec-2)
+    history_alchemy_primary = article.link_sections[2].links[0].link_id
+    assert article.section_primary_links["sec-1:alchemy"] == history_alchemy_primary
+    alchemy_ids = article.section_prose_links["sec-1:alchemy"]
+    assert len(alchemy_ids) == 2
+    assert alchemy_ids[0] == history_alchemy_primary
+    assert all(article.link_section_ids[lid] == "sec-1" for lid in alchemy_ids)
+
 
 def test_section_extraction_when_overview_empty_or_no_eligible_links() -> None:
     no_links = sanitize_wikipedia_html(

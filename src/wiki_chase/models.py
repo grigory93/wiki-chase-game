@@ -92,6 +92,10 @@ class ArticleData(BaseModel):
     source_url: str
     own_html: str
     link_map: dict[str, str] = Field(default_factory=dict)
+    link_labels: dict[str, str] = Field(default_factory=dict)
+    link_section_ids: dict[str, str] = Field(default_factory=dict)
+    section_primary_links: dict[str, str] = Field(default_factory=dict)
+    section_prose_links: dict[str, list[str]] = Field(default_factory=dict)
     link_sections: list[ArticleLinkSection] = Field(default_factory=list)
     normalized_targets: set[str] = Field(default_factory=set)
 
@@ -141,13 +145,22 @@ class TeamState(BaseModel):
     driver_player_id: str | None = None
     picked_title: str | None = None
     picked_display_title: str | None = None
+    picked_raw_norm: str | None = None
     current_node_id: str | None = None
     nodes: dict[str, TraceNode] = Field(default_factory=dict)
     visited_canonical_titles: set[str] = Field(default_factory=set)
+    resolved_redirects: dict[str, str] = Field(default_factory=dict)
     total_moves: int = 0
     rollback_count: int = 0
+    last_move_at_ms: int | None = None
     finished_at_ms: int | None = None
     node_counter: int = 0
+
+    @property
+    def avg_move_ms(self) -> int | None:
+        if self.total_moves <= 0 or self.last_move_at_ms is None:
+            return None
+        return round(self.last_move_at_ms / self.total_moves)
 
     @property
     def active_hops(self) -> int:
