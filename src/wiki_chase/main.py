@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import ipaddress
 import json
 import logging
 import math
@@ -112,14 +113,30 @@ class _SimpleRateLimiter:
                 self._hits.pop(stale_key, None)
 
 
+def _normalize_client_ip(raw_ip: str) -> str:
+    """Normalize IPv4/IPv6 rate-limit keys (unwrap IPv4-mapped IPv6 and mask IPv6 to /64)."""
+    if not raw_ip:
+        return "unknown"
+    try:
+        addr = ipaddress.ip_address(raw_ip)
+    except ValueError:
+        return raw_ip[:64]
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            return addr.ipv4_mapped.compressed
+        return str(ipaddress.ip_network(f"{addr.compressed}/64", strict=False))
+    return addr.compressed
+
+
 def _extract_client_ip(request: Request) -> str:
     """Extract client IP safely (using rightmost forwarded hop when behind Cloud Run GFE)."""
     forwarded = request.headers.get("x-forwarded-for")
     if forwarded:
         parts = [part.strip() for part in forwarded.split(",") if part.strip()]
         if parts:
-            return parts[-1]
-    return request.client.host if request.client else "unknown"
+            return _normalize_client_ip(parts[-1])
+    raw_host = request.client.host if request.client else "unknown"
+    return _normalize_client_ip(raw_host)
 
 
 def _is_allowed_ws_origin(websocket: WebSocket) -> bool:

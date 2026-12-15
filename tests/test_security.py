@@ -305,3 +305,26 @@ def test_frontend_js_modules_have_valid_es_syntax() -> None:
             check=False,
         )
         assert proc.returncode == 0, f"Syntax error in {js_file.name}: {proc.stderr}"
+
+    # Unit-check safeWikimediaThumbUrl & safeWikiUrl URL guards directly in Node
+    previews_url = (js_dir / "previews.js").as_uri()
+    script = (
+        f"import {{ safeWikimediaThumbUrl }} from {json.dumps(previews_url)};"
+        "const ok = safeWikimediaThumbUrl('https://upload.wikimedia.org/wikipedia/a.jpg');"
+        "if (!ok) process.exit(1);"
+        "for (const bad of ["
+        "'https://user:pass@upload.wikimedia.org/a.jpg',"
+        "'https://upload.wikimedia.org/',"
+        "'https://upload.wikimedia.org/a/../b.jpg',"
+        "'https://upload.wikimedia.org:444/a.jpg',"
+        "'http://upload.wikimedia.org/a.jpg',"
+        "'https://evil.example/a.jpg'"
+        "]) { if (safeWikimediaThumbUrl(bad) !== null) process.exit(2); }"
+    )
+    unit_proc = subprocess.run(  # noqa: S603
+        [node_bin, "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert unit_proc.returncode == 0, f"safeWikimediaThumbUrl check failed: {unit_proc.stderr}"

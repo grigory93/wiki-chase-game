@@ -355,15 +355,25 @@ def _strip_excluded_sections(root: Tag) -> None:
 
 
 def sanitize_img_src(src: str | None) -> str | None:
-    """Allow only HTTPS images hosted directly on upload.wikimedia.org (no userinfo or port)."""
+    """Allow only HTTPS images on upload.wikimedia.org (no userinfo, port, or root/traversal)."""
     if not src or not isinstance(src, str):
         return None
     cleaned = src.strip()
-    if not cleaned or "\\" in cleaned or any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
+    if (
+        not cleaned
+        or "\\" in cleaned
+        or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned)
+    ):
         return None
     normalized = f"https:{cleaned}" if cleaned.startswith("//") else cleaned
     parsed = urlparse(normalized)
-    if parsed.scheme == "https" and parsed.netloc == "upload.wikimedia.org":
+    if (
+        parsed.scheme == "https"
+        and parsed.netloc == "upload.wikimedia.org"
+        and parsed.path.startswith("/")
+        and len(parsed.path) > 1
+        and ".." not in parsed.path.split("/")
+    ):
         return normalized
     return None
 
@@ -375,9 +385,14 @@ def strip_html_text(raw: str) -> str:
     """Strip HTML tags, format chars, and control/excess whitespace into single-line plain text."""
     if not raw:
         return ""
-    text = BeautifulSoup(raw, "lxml").get_text(" ")
-    without_format = _FORMAT_CHARS_RE.sub("", text)
-    cleaned = "".join(ch if ord(ch) >= 32 else " " for ch in without_format)
+    if "<" in raw or "&" in raw:
+        soup = BeautifulSoup(raw, "lxml")
+        for block in soup.find_all(["p", "div", "li", "br"]):
+            block.insert_after(" ")
+        text = _extract_clean_text(soup)
+    else:
+        text = _FORMAT_CHARS_RE.sub("", raw)
+    cleaned = "".join(ch if (ord(ch) >= 32 and ord(ch) != 127) else " " for ch in text)
     return _WHITESPACE_RE.sub(" ", cleaned).strip()
 
 

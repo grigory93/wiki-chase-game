@@ -978,7 +978,9 @@ class RoomManager:
             raise RoomError("NOT_IN_TEAM", "Player is not assigned to a team.")
         team = room.teams[player.team_id]
         if (
-            not self._can_team_navigate(room, team.team_id)
+            room.mode != GameMode.TWO_TEAM
+            or team.driver_player_id == player_id
+            or not self._can_team_navigate(room, team.team_id)
             or team.current_node_id is None
             or team.current_node_id != expected_node_id
         ):
@@ -998,8 +1000,8 @@ class RoomManager:
         nav_link_id = current_article.section_primary_links.get(sec_key, link_id)
         prose_link_ids = list(current_article.section_prose_links.get(sec_key, [link_id]))
         label = (
-            current_article.link_labels.get(nav_link_id)
-            or current_article.link_labels.get(link_id)
+            current_article.link_labels.get(link_id)
+            or current_article.link_labels.get(nav_link_id)
             or target_title
         )
 

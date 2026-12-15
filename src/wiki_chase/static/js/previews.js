@@ -8,6 +8,7 @@
  */
 
 const SVG_NS = "http://www.w3.org/2000/svg";
+const MAX_PREVIEW_CACHE_ENTRIES = 300;
 const previewCache = new Map();
 
 function normalizeKey(title) {
@@ -17,11 +18,36 @@ function normalizeKey(title) {
     .toLowerCase();
 }
 
+function cacheSetBounded(key, value) {
+  if (!key) return;
+  if (previewCache.has(key)) {
+    previewCache.delete(key);
+  } else if (previewCache.size >= MAX_PREVIEW_CACHE_ENTRIES) {
+    const oldestKey = previewCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      previewCache.delete(oldestKey);
+    }
+  }
+  previewCache.set(key, value);
+}
+
 export function safeWikimediaThumbUrl(raw) {
-  if (typeof raw !== "string" || !raw.trim()) return null;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes("\\") || trimmed.split("/").includes("..")) {
+    return null;
+  }
   try {
-    const parsed = new URL(raw.trim());
-    if (parsed.protocol === "https:" && parsed.hostname === "upload.wikimedia.org" && !parsed.port) {
+    const parsed = new URL(trimmed);
+    if (
+      parsed.protocol === "https:" &&
+      parsed.hostname === "upload.wikimedia.org" &&
+      !parsed.port &&
+      !parsed.username &&
+      !parsed.password &&
+      parsed.pathname.length > 1 &&
+      !parsed.pathname.split("/").includes("..")
+    ) {
       return parsed.href;
     }
   } catch {
@@ -32,14 +58,8 @@ export function safeWikimediaThumbUrl(raw) {
 
 export function seedPreviewCache(preview) {
   if (!preview || typeof preview.title !== "string") return;
-  const key = normalizeKey(preview.title);
-  if (key) {
-    previewCache.set(key, preview);
-  }
-  const dispKey = normalizeKey(preview.display_title);
-  if (dispKey) {
-    previewCache.set(dispKey, preview);
-  }
+  cacheSetBounded(normalizeKey(preview.title), preview);
+  cacheSetBounded(normalizeKey(preview.display_title), preview);
 }
 
 export async function fetchArticlePreview(title, { signal } = {}) {
@@ -50,13 +70,16 @@ export async function fetchArticlePreview(title, { signal } = {}) {
     return previewCache.get(key);
   }
   const resp = await fetch(`/api/wiki/preview?title=${encodeURIComponent(cleaned)}`, { signal });
+  if (resp.status === 404 || resp.status === 422) {
+    return { notFound: true };
+  }
   if (!resp.ok) {
     return null;
   }
   const data = await resp.json();
   seedPreviewCache(data);
   if (!previewCache.has(key)) {
-    previewCache.set(key, data);
+    cacheSetBounded(key, data);
   }
   return data;
 }
@@ -276,6 +299,12 @@ export class PagePickPreviewController {
         return;
       }
       slot.controller = null;
+      if (preview?.notFound) {
+        slot.activeTitle = "";
+        slot.cardEl.textContent = "";
+        slot.cardEl.hidden = true;
+        return;
+      }
       if (preview) {
         renderPreviewMediaAndCopy(slot.cardEl, preview, { fallbackTitle: cleaned });
         slot.cardEl.hidden = false;
@@ -285,13 +314,15 @@ export class PagePickPreviewController {
     }
   }
 
-  syncLockedTeamPick(lockedDisplayTitle, { canPick = true } = {}) {
+  syncLockedTeamPick(lockedDisplayTitle, { canPick = true, currentInputValue = "" } = {}) {
     const slot = this.slots.twoTeam;
-    if (!slot || !slot.cardEl) return;
-    if (!lockedDisplayTitle) {
-      return;
-    }
-    if (canPick && slot.isDirty) {
+    if (!slot || !slot.cardEl || !lockedDisplayTitle) return;
+    const trimmedInput = String(currentInputValue || "").trim();
+    if (
+      canPick &&
+      (slot.isDirty ||
+        (trimmedInput && normalizeKey(trimmedInput) !== normalizeKey(lockedDisplayTitle)))
+    ) {
       return;
     }
     if (normalizeKey(slot.activeTitle) === normalizeKey(lockedDisplayTitle) && !slot.cardEl.hidden) {
@@ -343,7 +374,7 @@ export class CountdownPreviewController {
     if (cached || !title) return;
     try {
       const fetched = await fetchArticlePreview(title, { signal });
-      if (!signal.aborted && fetched) {
+      if (!signal.aborted && fetched && !fetched.notFound) {
         this._mountStopDom(hostEl, strongId, title, fetched);
       }
     } catch {
@@ -465,6 +496,12 @@ export class RoutePreviewPopoverController {
       this._scheduleHoverClose();
     });
 
+    this.groupEl?.addEventListener("focusout", (event) => {
+      if (this.activeKind && event.relatedTarget && !this.groupEl.contains(event.relatedTarget)) {
+        this.close();
+      }
+    });
+
     document.addEventListener("click", (event) => {
       if (!this.activeKind) return;
       if (this.groupEl && !this.groupEl.contains(event.target)) {
@@ -501,7 +538,7 @@ export class RoutePreviewPopoverController {
       this._fetchController = null;
     }
 
-    const kicker = kind === "target" ? "◎ Target Article" : "Starting Article";
+    const kicker = kind === "target" ? "Target Article" : "Starting Article";
     const cached = previewCache.get(normalizeKey(title));
     renderPreviewMediaAndCopy(this.popoverEl, cached || null, {
       fallbackTitle: title,
@@ -515,7 +552,12 @@ export class RoutePreviewPopoverController {
     this._fetchController = controller;
     try {
       const preview = await fetchArticlePreview(title, { signal: controller.signal });
-      if (!controller.signal.aborted && this.activeKind === kind && preview) {
+      if (
+        !controller.signal.aborted &&
+        this.activeKind === kind &&
+        preview &&
+        !preview.notFound
+      ) {
         renderPreviewMediaAndCopy(this.popoverEl, preview, {
           fallbackTitle: title,
           kicker,
@@ -543,7 +585,7 @@ export class RoutePreviewPopoverController {
   }
 
   _syncAria() {
-    this.startBtn?.setAttribute("aria-expanded", String(this.pinnedKind === "start"));
-    this.targetBtn?.setAttribute("aria-expanded", String(this.pinnedKind === "target"));
+    this.startBtn?.setAttribute("aria-expanded", String(this.activeKind === "start"));
+    this.targetBtn?.setAttribute("aria-expanded", String(this.activeKind === "target"));
   }
 }

@@ -35,6 +35,18 @@ function createIconSvg(pathList, className = "icon-svg icon-xs") {
   return svg;
 }
 
+function setVisualAndSrText(el, visualText, srText) {
+  if (!el) return;
+  el.textContent = "";
+  const vis = document.createElement("span");
+  vis.setAttribute("aria-hidden", "true");
+  vis.textContent = visualText;
+  const sr = document.createElement("span");
+  sr.className = "sr-only";
+  sr.textContent = srText;
+  el.append(vis, sr);
+}
+
 const LINK_NAV_WIDTH_KEY = "wiki_chase_link_nav_width";
 const LINK_NAV_DEFAULT_WIDTH = 300;
 const LINK_NAV_MIN_WIDTH = 220;
@@ -262,6 +274,12 @@ export class LinkNavigator {
     }
   }
 
+  closeMobileDrawerIfOpen() {
+    if (this._isMobileViewport() && this.isMobileOpen) {
+      this._setMobileDrawerOpen(false, { restoreFocus: false });
+    }
+  }
+
   _syncPanelVisibility() {
     if (!this.panelEl) return;
     const isMobile = this._isMobileViewport();
@@ -326,9 +344,6 @@ export class LinkNavigator {
     const viewerCanSuggest =
       !this._permState.isDriver && this._permState.canNavigate && !this._permState.isSolo;
 
-    this.panelEl?.classList.toggle("is-viewer", !driverActive);
-    this.panelEl?.classList.toggle("is-busy", this._permState.isBusy);
-
     for (const rec of this.rowRecords.values()) {
       rec.hopBtn.hidden = !driverActive;
       rec.hopBtn.disabled = this._permState.isBusy;
@@ -350,9 +365,8 @@ export class LinkNavigator {
     this._syncPanelVisibility();
     this._syncBulkToggleButtons();
     if (this.summaryEl) {
-      this.summaryEl.textContent = "0";
-      this.summaryEl.title = "Outgoing destinations";
-      this.summaryEl.setAttribute("aria-label", "0 outgoing destinations");
+      this.summaryEl.title = "0 outgoing destinations";
+      setVisualAndSrText(this.summaryEl, "0", "0 outgoing destinations");
     }
     if (this.bodyEl) {
       this.bodyEl.textContent = "";
@@ -381,9 +395,8 @@ export class LinkNavigator {
         ? `${uniqueLinkCount} ${destWord} across ${secCount} ${secWord}`
         : "0 outgoing destinations";
     if (this.summaryEl) {
-      this.summaryEl.textContent = String(uniqueLinkCount);
       this.summaryEl.title = summaryLabel;
-      this.summaryEl.setAttribute("aria-label", summaryLabel);
+      setVisualAndSrText(this.summaryEl, String(uniqueLinkCount), summaryLabel);
     }
 
     if (!sections || sections.length === 0) {
@@ -431,7 +444,12 @@ export class LinkNavigator {
 
       const countSpan = document.createElement("span");
       countSpan.className = "link-section-count";
-      countSpan.textContent = String((section.links || []).length);
+      const secLinkCount = (section.links || []).length;
+      setVisualAndSrText(
+        countSpan,
+        String(secLinkCount),
+        `, ${secLinkCount} ${secLinkCount === 1 ? "link" : "links"}`
+      );
 
       const chevronSpan = document.createElement("span");
       chevronSpan.className = "link-section-chevron";
@@ -520,7 +538,7 @@ export class LinkNavigator {
     ) {
       const targetSpan = document.createElement("span");
       targetSpan.className = "link-nav-target";
-      targetSpan.textContent = `→ ${item.target_title}`;
+      setVisualAndSrText(targetSpan, `→ ${item.target_title}`, `, links to ${item.target_title}`);
       locateBtn.appendChild(targetSpan);
     }
 
@@ -621,18 +639,22 @@ export class LinkNavigator {
       if (isSuggested) {
         const pill = document.createElement("span");
         pill.className = "link-state-pill pill-suggested";
-        pill.textContent = `★ ${suggestion.suggested_by}`;
+        setVisualAndSrText(
+          pill,
+          `★ ${suggestion.suggested_by}`,
+          `, suggested by ${suggestion.suggested_by}`
+        );
         rec.badgesEl.appendChild(pill);
       }
       if (isVisited) {
         const pill = document.createElement("span");
         pill.className = "link-state-pill pill-visited";
-        pill.textContent = "↺ Visited";
+        setVisualAndSrText(pill, "↺ Visited", ", visited");
         rec.badgesEl.appendChild(pill);
       } else if (isDead) {
         const pill = document.createElement("span");
         pill.className = "link-state-pill pill-dead";
-        pill.textContent = "✕ Dead end";
+        setVisualAndSrText(pill, "✕ Dead end", ", dead end");
         rec.badgesEl.appendChild(pill);
       }
       rec.badgesEl.hidden = rec.badgesEl.childElementCount === 0;
@@ -649,11 +671,11 @@ export class LinkNavigator {
       const counts = countsBySection.get(secId) || { suggested: 0, visited: 0, dead: 0 };
 
       if (counts.suggested > 0) {
-        secRec.badgeSuggestedEl.textContent = `★ ${counts.suggested}`;
         secRec.badgeSuggestedEl.title = `${counts.suggested} suggested by teammates`;
-        secRec.badgeSuggestedEl.setAttribute(
-          "aria-label",
-          `${counts.suggested} suggested`
+        setVisualAndSrText(
+          secRec.badgeSuggestedEl,
+          `★ ${counts.suggested}`,
+          `, ${counts.suggested} suggested`
         );
         secRec.badgeSuggestedEl.hidden = false;
       } else {
@@ -662,9 +684,12 @@ export class LinkNavigator {
       }
 
       if (counts.visited > 0) {
-        secRec.badgeVisitedEl.textContent = `↺ ${counts.visited}`;
         secRec.badgeVisitedEl.title = `${counts.visited} visited on active path`;
-        secRec.badgeVisitedEl.setAttribute("aria-label", `${counts.visited} visited`);
+        setVisualAndSrText(
+          secRec.badgeVisitedEl,
+          `↺ ${counts.visited}`,
+          `, ${counts.visited} visited`
+        );
         secRec.badgeVisitedEl.hidden = false;
       } else {
         secRec.badgeVisitedEl.textContent = "";
@@ -672,9 +697,12 @@ export class LinkNavigator {
       }
 
       if (counts.dead > 0) {
-        secRec.badgeDeadEl.textContent = `✕ ${counts.dead}`;
         secRec.badgeDeadEl.title = `${counts.dead} rolled-back dead ends`;
-        secRec.badgeDeadEl.setAttribute("aria-label", `${counts.dead} dead ends`);
+        setVisualAndSrText(
+          secRec.badgeDeadEl,
+          `✕ ${counts.dead}`,
+          `, ${counts.dead} dead ends`
+        );
         secRec.badgeDeadEl.hidden = false;
       } else {
         secRec.badgeDeadEl.textContent = "";

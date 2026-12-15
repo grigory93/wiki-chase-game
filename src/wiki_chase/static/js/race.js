@@ -10,7 +10,7 @@
  */
 
 import { LinkNavigator } from "./link_nav.js";
-import { clearTraceCache, formatMs } from "./trace.js";
+import { clearTraceCache, formatMs, safeWikiUrl } from "./trace.js";
 
 const ALERT_PRIORITY = {
   move: 1,
@@ -113,6 +113,10 @@ export class RaceViewController {
 
     this.ownBodyEl.addEventListener("keydown", (event) => {
       if (event.key !== "Enter" && event.key !== " ") return;
+      if (event.repeat) {
+        event.preventDefault();
+        return;
+      }
       handleProseLinkActivation(event);
     });
 
@@ -442,7 +446,7 @@ export class RaceViewController {
 
     const articleTitle = msg.display_title || msg.canonical_title || "Wikipedia";
     this.ownTitleEl.textContent = articleTitle;
-    this.ownSourceLinkEl.href = msg.source_url || "https://en.wikipedia.org/";
+    this.ownSourceLinkEl.href = safeWikiUrl(msg.source_url) || "https://en.wikipedia.org/";
 
     const uniqueCount =
       typeof msg.unique_link_count === "number"
@@ -491,9 +495,35 @@ export class RaceViewController {
     const ping = msg.ping;
     if (!ping || !this.toastStackEl) return;
 
+    const navKey = ping.nav_link_id || ping.clicked_link_id || "";
+    if (navKey) {
+      const priorSame = this.toastStackEl.querySelector(
+        `[data-ping-nav-id="${CSS.escape(navKey)}"]`
+      );
+      if (priorSame) {
+        if (priorSame.contains(document.activeElement)) {
+          this.ownTitleEl?.focus({ preventScroll: true });
+        }
+        priorSame.remove();
+      }
+    }
+    const activePingToasts = Array.from(this.toastStackEl.querySelectorAll("[data-ping-node-id]"));
+    while (activePingToasts.length >= 3) {
+      const oldest = activePingToasts.shift();
+      if (oldest) {
+        if (oldest.contains(document.activeElement)) {
+          this.ownTitleEl?.focus({ preventScroll: true });
+        }
+        oldest.remove();
+      }
+    }
+
     const toast = document.createElement("div");
     toast.className = "drama-toast kind-link_ping";
     toast.dataset.pingNodeId = msg.node_id;
+    if (navKey) {
+      toast.dataset.pingNavId = navKey;
+    }
 
     const copySpan = document.createElement("span");
     copySpan.className = "drama-toast-copy";
@@ -515,14 +545,27 @@ export class RaceViewController {
     toast.append(copySpan, locateBtn);
     this.toastStackEl.appendChild(toast);
 
-    window.setTimeout(() => {
-      if (toast.isConnected) {
-        if (toast.contains(document.activeElement)) {
-          this.ownTitleEl?.focus({ preventScroll: true });
+    let dismissTimer = null;
+    const armDismiss = (delayMs = 6500) => {
+      window.clearTimeout(dismissTimer);
+      dismissTimer = window.setTimeout(() => {
+        if (!toast.isConnected) return;
+        if (toast.matches(":hover") || toast.contains(document.activeElement)) {
+          armDismiss(2500);
+          return;
         }
         toast.remove();
+      }, delayMs);
+    };
+    toast.addEventListener("pointerenter", () => window.clearTimeout(dismissTimer));
+    toast.addEventListener("pointerleave", () => armDismiss(2500));
+    toast.addEventListener("focusin", () => window.clearTimeout(dismissTimer));
+    toast.addEventListener("focusout", (event) => {
+      if (!toast.contains(event.relatedTarget)) {
+        armDismiss(2500);
       }
-    }, 6500);
+    });
+    armDismiss(6500);
   }
 
   _clearLocatedHighlight() {
@@ -562,6 +605,7 @@ export class RaceViewController {
 
   locateLinkInArticle(linkId, { moveFocus = false } = {}) {
     if (!linkId) return;
+    this.linkNav.closeMobileDrawerIfOpen();
     const target = this.ownBodyEl.querySelector(
       `a.wiki-link[data-link-id="${CSS.escape(linkId)}"]`
     );

@@ -360,6 +360,27 @@ def test_section_extraction_handles_edge_cases_deduplication_selflinks_and_inlin
     assert len(alchemy_ids) == 2
     assert alchemy_ids[0] == history_alchemy_primary
     assert all(article.link_section_ids[lid] == "sec-1" for lid in alchemy_ids)
+    assert set(article.link_section_ids) == set(article.link_labels) == set(article.link_map)
+    assert sum(len(v) for v in article.section_prose_links.values()) == article.outgoing_link_count
+
+
+def test_sanitize_img_src_blocks_userinfo_root_and_traversal() -> None:
+    from wiki_chase.wiki_sanitizer import sanitize_img_src
+
+    assert (
+        sanitize_img_src("https://upload.wikimedia.org/wikipedia/commons/thumb/a.jpg")
+        == "https://upload.wikimedia.org/wikipedia/commons/thumb/a.jpg"
+    )
+    for rejected in (
+        "https://upload.wikimedia.org",
+        "https://upload.wikimedia.org/",
+        "https://user:pass@upload.wikimedia.org/wikipedia/a.jpg",
+        "https://upload.wikimedia.org:8443/wikipedia/a.jpg",
+        "https://upload.wikimedia.org/wikipedia/../secret.jpg",
+        "https://upload.wikimedia.org/a\x7f.jpg",
+        "http://upload.wikimedia.org/wikipedia/a.jpg",
+    ):
+        assert sanitize_img_src(rejected) is None
 
 
 def test_section_extraction_when_overview_empty_or_no_eligible_links() -> None:

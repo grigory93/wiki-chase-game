@@ -89,7 +89,7 @@ function setStoredNickname(nick) {
 }
 
 function formatPaceMs(avgMoveMs) {
-  if (typeof avgMoveMs !== "number" || !Number.isFinite(avgMoveMs) || avgMoveMs <= 0) {
+  if (typeof avgMoveMs !== "number" || !Number.isFinite(avgMoveMs) || avgMoveMs < 0) {
     return "—";
   }
   if (avgMoveMs < 1000) {
@@ -654,7 +654,10 @@ function renderPagePick(state) {
     lockedBanner.textContent =
       `Locked in: "${ownTeam.picked_display_title}". Waiting for opponent…`;
     lockedBanner.hidden = false;
-    pickPreviews.syncLockedTeamPick(ownTeam.picked_display_title, { canPick });
+    pickPreviews.syncLockedTeamPick(ownTeam.picked_display_title, {
+      canPick,
+      currentInputValue: pickInput.value,
+    });
   } else {
     lockedBanner.hidden = true;
   }
@@ -726,7 +729,7 @@ function syncDriverMenuAndFollowControls({ isSolo, isDriver, canNavigate, teamma
         itemBtn.dataset.playerId = mate.player_id;
         itemBtn.textContent = mate.nickname;
         itemBtn.addEventListener("click", () => {
-          closeDriverHandoffMenu();
+          closeDriverHandoffMenu({ restoreFocus: true });
           sendMessage({ type: "team_handoff_driver", target_player_id: mate.player_id });
         });
         driverHandoffMenuEl.appendChild(itemBtn);
@@ -802,10 +805,12 @@ function renderRivalTelemetry(ownTeam, oppTeamId, oppTeam, isSolo) {
     currentPageEl.hidden = true;
   }
 
+  const rbWord = oppTeam.rollback_count === 1 ? "rollback" : "rollbacks";
   const paceSpoken = paceText === "—" ? "no moves yet" : `pace ${paceText}`;
+  const pageSpoken = disclosedTitle ? `, currently on ${disclosedTitle}` : "";
   rivalEl.setAttribute(
     "aria-label",
-    `${oppTeam.name}: ${hopsText}, ${oppTeam.total_moves} ${moveWord}, ${oppTeam.rollback_count} rollbacks, ${paceSpoken}`
+    `${oppTeam.name}: ${hopsText}, ${oppTeam.total_moves} ${moveWord}, ${oppTeam.rollback_count} ${rbWord}, ${paceSpoken}${pageSpoken}`
   );
 }
 
@@ -1012,6 +1017,7 @@ function renderReveal(state, { animateCelebration = false } = {}) {
 /* WAI-ARIA 1.2 Combobox Autocomplete Helper */
 function attachAutocomplete(inputEl, listEl, { previewSlot = null } = {}) {
   let debounceTimer = null;
+  let blurTimer = null;
   let activeController = null;
   let activeIndex = -1;
 
@@ -1025,6 +1031,8 @@ function attachAutocomplete(inputEl, listEl, { previewSlot = null } = {}) {
   function closeAndAbort() {
     window.clearTimeout(debounceTimer);
     debounceTimer = null;
+    window.clearTimeout(blurTimer);
+    blurTimer = null;
     if (activeController) {
       activeController.abort();
       activeController = null;
@@ -1082,6 +1090,8 @@ function attachAutocomplete(inputEl, listEl, { previewSlot = null } = {}) {
   });
 
   inputEl.addEventListener("input", () => {
+    window.clearTimeout(blurTimer);
+    blurTimer = null;
     if (previewSlot) {
       pickPreviews.handleInputEdit(previewSlot, inputEl.value);
     }
@@ -1150,7 +1160,9 @@ function attachAutocomplete(inputEl, listEl, { previewSlot = null } = {}) {
   });
 
   inputEl.addEventListener("blur", () => {
-    window.setTimeout(() => {
+    window.clearTimeout(blurTimer);
+    blurTimer = window.setTimeout(() => {
+      blurTimer = null;
       closeAndAbort();
       const val = inputEl.value.trim();
       if (previewSlot && val.length >= 2 && roomState?.phase === "PAGE_PICK" && !inputEl.disabled) {
@@ -1168,6 +1180,7 @@ async function fetchRandomTitle(targetInput, comboboxHandle, buttonEl, previewSl
   comboboxHandle?.closeAndAbort();
   const errEl = document.getElementById("pick-error");
   errEl.hidden = true;
+  const hadFocus = document.activeElement === buttonEl;
   buttonEl.disabled = true;
   const orig = buttonEl.textContent;
   buttonEl.textContent = "Drawing…";
@@ -1183,12 +1196,19 @@ async function fetchRandomTitle(targetInput, comboboxHandle, buttonEl, previewSl
     if (previewSlot) {
       void pickPreviews.showForTitle(previewSlot, data.title, data.preview || null);
     }
+    const announcer = document.getElementById("sr-live-announcer");
+    if (announcer) {
+      announcer.textContent = `Selected random article: ${data.title}`;
+    }
   } catch {
     errEl.textContent = "Network error fetching random article.";
     errEl.hidden = false;
   } finally {
-    buttonEl.disabled = false;
+    buttonEl.disabled = !roomState || (roomState.mode !== "solo" && !roomState.self?.is_driver);
     buttonEl.textContent = orig;
+    if (hadFocus && !buttonEl.disabled) {
+      buttonEl.focus({ preventScroll: true });
+    }
   }
 }
 
@@ -1355,8 +1375,26 @@ followDriverBtnEl.addEventListener("click", () => {
   followDriverBtnEl.setAttribute("aria-pressed", String(next));
 });
 
-// Close Race HUD popovers (team-notes & driver handoff) on Escape or outside click
+// Close Race HUD popovers (team-notes & driver handoff) on Escape, focusout, or outside click
 const hudNotesPopoverEl = document.getElementById("hud-team-notes-wrap");
+driverMenuWrapEl.addEventListener("focusout", (event) => {
+  if (
+    !driverHandoffMenuEl.hidden &&
+    event.relatedTarget &&
+    !driverMenuWrapEl.contains(event.relatedTarget)
+  ) {
+    closeDriverHandoffMenu();
+  }
+});
+hudNotesPopoverEl.addEventListener("focusout", (event) => {
+  if (
+    hudNotesPopoverEl.open &&
+    event.relatedTarget &&
+    !hudNotesPopoverEl.contains(event.relatedTarget)
+  ) {
+    hudNotesPopoverEl.open = false;
+  }
+});
 document.addEventListener("click", (event) => {
   if (hudNotesPopoverEl.open && !hudNotesPopoverEl.contains(event.target)) {
     hudNotesPopoverEl.open = false;

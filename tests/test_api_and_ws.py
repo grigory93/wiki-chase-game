@@ -78,6 +78,58 @@ def test_http_health_create_room_search_and_random() -> None:
         assert preview_422.status_code == 422
         assert preview_422.json()["error"]["code"] == "VALIDATION_ERROR"
 
+        preview_too_long = client.get("/api/wiki/preview", params={"title": "x" * 257})
+        assert preview_too_long.status_code == 422
+        assert preview_too_long.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_http_preview_502_rate_limit_ipv6_masking_and_random_fallback() -> None:
+    from wiki_chase.wiki_client import WikiClientError
+
+    fake_wiki = FakeWikiClient()
+    settings = Settings(countdown_seconds=0, min_outgoing_links=1, min_incoming_links=1)
+    app = create_app(settings=settings, wiki_client=fake_wiki)
+    with TestClient(app) as client:
+        # Upstream WikiClientError (non-404) returns 502 WIKI_UPSTREAM_ERROR
+        fake_wiki.fail_on_titles.add("Banana")
+        resp_502 = client.get("/api/wiki/preview", params={"title": "Banana"})
+        assert resp_502.status_code == 502
+        assert resp_502.json()["error"]["code"] == "WIKI_UPSTREAM_ERROR"
+        fake_wiki.fail_on_titles.clear()
+
+        # If fetch_preview fails during /api/wiki/random, fall back gracefully to title-only preview
+        orig_preview = fake_wiki.fetch_preview
+
+        async def broken_preview(_title: str) -> Any:
+            raise WikiClientError("preview down")
+
+        fake_wiki.fetch_preview = broken_preview  # type: ignore[method-assign]
+        rand_fallback = client.get("/api/wiki/random")
+        assert rand_fallback.status_code == 200
+        assert rand_fallback.json()["preview"]["title"] == rand_fallback.json()["title"]
+        assert rand_fallback.json()["preview"]["thumbnail_url"] is None
+        fake_wiki.fetch_preview = orig_preview  # type: ignore[method-assign]
+
+        # Dedicated 120/min preview limiter + IPv6 /64 normalization blocks host-bit rotation
+        for i in range(120):
+            ipv6_hdr = {"x-forwarded-for": f"2001:db8:abcd:1234::{i + 1:x}"}
+            ok = client.get("/api/wiki/preview", params={"title": "Banana"}, headers=ipv6_hdr)
+            assert ok.status_code == 200
+        limited = client.get(
+            "/api/wiki/preview",
+            params={"title": "Banana"},
+            headers={"x-forwarded-for": "2001:db8:abcd:1234::ffff"},
+        )
+        assert limited.status_code == 429
+        assert limited.json()["error"]["code"] == "RATE_LIMITED"
+        # Search rate limiter stays independent (not starved by preview limiter)
+        search_ok = client.get(
+            "/api/wiki/search",
+            params={"q": "ban"},
+            headers={"x-forwarded-for": "2001:db8:abcd:1234::ffff"},
+        )
+        assert search_ok.status_code == 200
+
 
 def test_html_templates_dom_contract_aria_and_js_element_id_parity() -> None:
     import re
@@ -948,20 +1000,24 @@ def test_ws_viewer_suggest_link_team_privacy_and_stale_noop() -> None:
             _drain_until(duo_view_ws, lambda m: m["type"] == "own_article")
             opp_art = _drain_until(opp_drv_ws, lambda m: m["type"] == "own_article")[-1]
 
-            # Stale expected_node_id is a silent no-op (no error frame, no resync)
+            # Stale expected_node_id (distinct link_id L2) is a silent no-op (zero frames emitted)
             duo_view_ws.send_json(
-                {"type": "suggest_link", "expected_node_id": "STALE_NODE", "link_id": "L1"}
+                {"type": "suggest_link", "expected_node_id": "STALE_NODE", "link_id": "L2"}
             )
-            # Active node suggestion reaches duo Viewer & Driver ONLY (drain sender first)
+            # Active node suggestion (L1) reaches duo Viewer & Driver ONLY (drain sender first)
             duo_view_ws.send_json(
                 {"type": "suggest_link", "expected_node_id": duo_art["node_id"], "link_id": "L1"}
             )
-            view_ping = _drain_until(duo_view_ws, lambda m: m["type"] == "teammate_link_ping")[-1]
-            drv_ping = _drain_until(duo_drv_ws, lambda m: m["type"] == "teammate_link_ping")[-1]
+            view_frames = _drain_until(duo_view_ws, lambda m: m["type"] == "teammate_link_ping")
+            drv_frames = _drain_until(duo_drv_ws, lambda m: m["type"] == "teammate_link_ping")
+            assert len(view_frames) == 1
+            assert len(drv_frames) == 1
+            view_ping = view_frames[0]
+            drv_ping = drv_frames[0]
             assert drv_ping["ping"]["suggested_by"] == duo_view_self["nickname"]
             assert drv_ping["ping"]["nav_link_id"] == "L1"
             assert view_ping["ping"]["nav_link_id"] == "L1"
-            assert len(drv_ping["suggestions"]) == 1
+            assert [s["nav_link_id"] for s in drv_ping["suggestions"]] == ["L1"]
 
             # Sentinel opponent move proves ZERO teammate_link_ping leaked to opponent
             opp_drv_ws.send_json(

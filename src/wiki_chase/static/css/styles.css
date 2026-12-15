@@ -364,32 +364,6 @@ a:focus-visible,
   color: var(--text-primary);
 }
 
-.btn-link-micro {
-  min-height: 1.5rem;
-  padding: 0.1rem 0.42rem;
-  border: 1px solid var(--border-default);
-  border-radius: 4px;
-  background: var(--bg-surface);
-  color: var(--text-secondary);
-  font: inherit;
-  font-size: 0.7rem;
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
-}
-
-.btn-link-micro:hover:not(:disabled) {
-  background: var(--team-a-soft);
-  border-color: var(--team-a);
-  color: var(--team-a);
-}
-
-.btn-link-micro:disabled {
-  opacity: 0.42;
-  cursor: default;
-}
-
 .btn-primary {
   background: var(--chrome-bg);
   color: #ffffff;
@@ -421,8 +395,7 @@ a:focus-visible,
 
 .btn-chrome:focus-visible,
 .site-header a:focus-visible,
-.race-hud a:focus-visible,
-.race-hud select:focus-visible {
+.race-hud a:focus-visible {
   outline-color: var(--team-a-chrome);
 }
 
@@ -510,62 +483,14 @@ a:focus-visible,
 }
 
 .intro-block {
-  margin-bottom: 1.75rem;
+  margin-bottom: 1.5rem;
 }
 
 .intro-block h2 {
   font-family: var(--font-serif);
   font-size: clamp(1.5rem, 3vw, 2.05rem);
   line-height: 1.22;
-  margin: 0 0 0.6rem;
-}
-
-.intro-block p {
-  margin: 0 0 1.25rem;
-  color: var(--text-secondary);
-  max-width: 68ch;
-  font-size: 0.98rem;
-}
-
-.game-loop-strip {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
-  gap: 0.75rem;
-  list-style: none;
-  padding: 0;
   margin: 0;
-}
-
-.game-loop-step {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.65rem;
-  padding: 0.75rem 0.9rem;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-}
-
-.step-num {
-  font-family: var(--font-mono);
-  font-size: 0.75rem;
-  font-weight: 700;
-  padding: 0.15rem 0.45rem;
-  border-radius: var(--radius-sm);
-  background: var(--chrome-bg);
-  color: var(--chrome-text);
-  flex-shrink: 0;
-}
-
-.game-loop-step strong {
-  display: block;
-  font-size: 0.88rem;
-}
-
-.game-loop-step small {
-  display: block;
-  font-size: 0.78rem;
-  color: var(--text-secondary);
 }
 
 .landing-grid {
@@ -631,16 +556,6 @@ a:focus-visible,
   color: var(--text-secondary);
   font-size: 0.8rem;
   margin-top: 0.1rem;
-}
-
-.tip-box {
-  margin-top: 1.25rem;
-  padding: 0.85rem;
-  background: var(--bg-subtle);
-  border-left: 3px solid var(--chrome-bg);
-  border-radius: var(--radius-sm);
-  font-size: 0.84rem;
-  color: var(--text-secondary);
 }
 
 /* Centered Room Stages (Join, Lobby, Pick, Countdown, Ended) */
@@ -1257,7 +1172,10 @@ a:focus-visible,
 }
 
 .hud-pill-btn {
-  font-family: inherit;
+  min-height: 1.75rem;
+  align-items: center;
+  font: inherit;
+  font-size: 0.83rem;
   cursor: pointer;
   text-align: left;
   transition: background-color 140ms ease, border-color 140ms ease;
@@ -1426,6 +1344,7 @@ a:focus-visible,
   background: var(--team-a);
   border-color: var(--team-a-chrome);
   color: #ffffff;
+  box-shadow: inset 0 0 0 1px #ffffff;
 }
 
 .rival-telemetry {
@@ -1469,12 +1388,6 @@ a:focus-visible,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.rival-telemetry .opp-status-pill:not([class*="pulse-"]):not(.is-finished) {
-  background: var(--chrome-bg);
-  color: var(--chrome-secondary);
-  border-color: var(--chrome-border);
 }
 
 /* Read-Only Team Call Link & Note Popover in Race HUD */
@@ -1664,10 +1577,6 @@ a:focus-visible,
   font-variant-numeric: tabular-nums;
 }
 
-.minimap-title:empty {
-  display: none;
-}
-
 .trace-hops {
   font-weight: 700;
   color: var(--goal-text-light);
@@ -1678,29 +1587,14 @@ a:focus-visible,
   font-size: 0.73rem;
 }
 
-.minimap-title {
-  font-size: 0.7rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-muted);
-  max-width: 100%;
-  overflow-wrap: anywhere;
-}
-
-.minimap-hint {
-  font-size: 0.72rem;
-  color: var(--text-muted);
-}
-
 .opp-status-pill {
   font-size: 0.7rem;
   font-weight: 700;
   padding: 0.1rem 0.48rem;
   border-radius: var(--radius-pill);
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
-  border: 1px solid var(--border-default);
+  background: var(--chrome-bg);
+  color: var(--chrome-secondary);
+  border: 1px solid var(--chrome-border);
   transition: background-color 160ms ease, color 160ms ease;
 }
 
@@ -1802,6 +1696,16 @@ a:focus-visible,
   box-shadow: 0 8px 22px rgba(15, 23, 42, 0.16);
 }
 
+.trace-inspector-floating[data-align="center"] {
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.trace-inspector-floating[data-align="right"] {
+  left: auto;
+  right: 0.7rem;
+}
+
 .reveal-trace-inspector {
   border: 1px solid var(--border-default);
   border-radius: var(--radius-sm);
@@ -1818,11 +1722,6 @@ a:focus-visible,
   font-weight: 700;
   color: var(--text-primary);
   word-break: break-word;
-}
-
-.trace-inspector-title.is-hidden-title {
-  font-weight: 600;
-  color: var(--text-secondary);
 }
 
 .trace-inspector-meta {
@@ -2009,6 +1908,10 @@ a:focus-visible,
   border-color: #d97706;
 }
 
+.drama-toast-action:focus-visible {
+  outline-color: var(--team-a-chrome);
+}
+
 @keyframes toast-in {
   from {
     opacity: 0;
@@ -2164,6 +2067,15 @@ progress.hop-progress:indeterminate::-moz-progress-bar {
   transition: background-color 120ms ease;
 }
 
+.link-nav-resizer::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -5px;
+  right: -12px;
+}
+
 .link-nav-resizer::after {
   content: "";
   position: absolute;
@@ -2257,7 +2169,7 @@ progress.hop-progress:indeterminate::-moz-progress-bar {
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
-  padding: 0.45rem;
+  padding: 0.45rem 0.6rem 0.45rem 0.45rem;
   display: flex;
   flex-direction: column;
   gap: 0.4rem;
@@ -3316,6 +3228,34 @@ progress.hop-progress:indeterminate::-moz-progress-bar {
   .pane-scroll {
     padding: 3.35rem 1rem 2.25rem;
   }
+
+  .hud-route {
+    position: static;
+  }
+
+  .hud-preview-popover,
+  .hud-preview-popover[data-align="target"] {
+    left: 0.6rem;
+    right: 0.6rem;
+    width: auto;
+    max-width: none;
+  }
+}
+
+@media (max-width: 559px) {
+  .route-reveal {
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+
+  .route-stop {
+    flex: 0 0 auto;
+  }
+
+  .route-arrow {
+    justify-content: center;
+    transform: rotate(90deg);
+  }
 }
 
 @media (max-width: 639px) {
@@ -3342,17 +3282,14 @@ progress.hop-progress:indeterminate::-moz-progress-bar {
     padding: 0.18rem 0.45rem;
   }
 
-  .trace-detail,
-  .minimap-hint,
-  .rival-moves {
-    display: none;
+  .hud-pill-btn {
+    min-height: 1.5625rem;
+    font-size: 0.78rem;
   }
 
-  .hud-preview-popover,
-  .hud-preview-popover[data-align="target"] {
-    left: 0;
-    right: auto;
-    max-width: calc(100vw - 1.2rem);
+  .trace-detail,
+  .rival-moves {
+    display: none;
   }
 
   .wiki-content table.infobox,

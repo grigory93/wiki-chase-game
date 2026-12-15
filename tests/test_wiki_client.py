@@ -356,6 +356,30 @@ async def test_fetch_preview_sanitizes_thumbnail_description_errors_and_caches()
             )
         if title == "Talk:Banana":
             return httpx.Response(200, json={"query": {"pages": [{"ns": 1, "title": title}]}})
+        if title == "EmptyPages":
+            return httpx.Response(200, json={"query": {"pages": []}})
+        if title == "LongDesc":
+            long_sentence = " ".join(["encyclopedia"] * 30)
+            return httpx.Response(
+                200,
+                json={
+                    "query": {
+                        "pages": [
+                            {
+                                "ns": 0,
+                                "title": "LongDesc",
+                                "pageprops": {"displaytitle": "H<sub>2</sub>O"},
+                                "description": long_sentence,
+                                "thumbnail": {
+                                    "source": "https://upload.wikimedia.org/wikipedia/commons/a.jpg",
+                                    "width": True,
+                                    "height": 5000,
+                                },
+                            }
+                        ]
+                    }
+                },
+            )
         if title == "EvilThumb":
             return httpx.Response(
                 200,
@@ -419,10 +443,28 @@ async def test_fetch_preview_sanitizes_thumbnail_description_errors_and_caches()
         assert fallback.thumbnail_height is None
         assert fallback.description == "Fallback extract sentence for preview."
 
-        # Missing / invalid / non-ns0 / pipe-batch chars -> WikiNotFoundError
-        for bad_title in ("MissingPage", "Special:Random", "Talk:Banana", "A|B", "   "):
+        # Missing / invalid / non-ns0 / pipe / control-char / #-only / empty -> WikiNotFoundError
+        for bad_title in (
+            "MissingPage",
+            "Special:Random",
+            "Talk:Banana",
+            "EmptyPages",
+            "A|B",
+            "Bad\x07Title",
+            "#section-only",
+            "   ",
+        ):
             with pytest.raises(WikiNotFoundError):
                 await client.fetch_preview(bad_title)
+
+        # >180-char description truncates at word boundary; inline displaytitle stays unsplit;
+        # boolean / out-of-range thumbnail dims coerce to None while valid Wikimedia URL stays
+        long_p = await client.fetch_preview("LongDesc")
+        assert long_p.display_title == "H2O"
+        assert len(long_p.description) <= 180 and long_p.description.endswith("…")
+        assert long_p.thumbnail_url == "https://upload.wikimedia.org/wikipedia/commons/a.jpg"
+        assert long_p.thumbnail_width is None
+        assert long_p.thumbnail_height is None
 
         # HTTP-200 MediaWiki API error -> plain WikiClientError (502), NOT WikiNotFoundError (404)
         with pytest.raises(WikiClientError) as exc_info:

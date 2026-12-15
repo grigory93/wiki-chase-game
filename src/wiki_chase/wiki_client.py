@@ -112,8 +112,10 @@ def _clean_and_validate_title_input(title: str, error_cls: type[WikiClientError]
         cleaned = _extract_title_from_url(cleaned, error_cls)
     if len(cleaned) > 256:
         raise error_cls("Article title is too long.")
-    if any(ch in _ILLEGAL_TITLE_CHARS for ch in cleaned):
+    if any(ch in _ILLEGAL_TITLE_CHARS or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
         raise error_cls("Article title contains unsupported characters.")
+    if not normalize_wiki_title(cleaned):
+        raise error_cls("Article title cannot be empty.")
     return cleaned
 
 
@@ -126,7 +128,7 @@ def extract_clean_wiki_title(raw: str) -> str:
 
 
 def _truncate_preview_description(raw: str, max_chars: int = 180) -> str:
-    clean = strip_html_text(raw)
+    clean = strip_html_text(raw[:4096])
     if len(clean) <= max_chars:
         return clean
     trimmed = clean[: max_chars - 1].rsplit(" ", 1)[0].strip()

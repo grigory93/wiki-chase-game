@@ -624,15 +624,41 @@ async def test_team_pace_telemetry_and_per_team_redirect_link_states() -> None:
     # Move Switzerland -> Alps (L2), then Alps -> Helvetia (L1 -> Switzerland, creating A_n3),
     # then roll back 1 step to Alps: A_n3 is DEAD_END direct child with clicked_link_id="L1",
     # BUT Switzerland (A_n1) is still an active ANCESTOR -> L1 MUST stay "visited", not "dead_end"!
+    solo.race_started_monotonic -= 5.0
     nav2 = await mgr.navigate(solo.room_code, sp.player_id, nav1.node.node_id, "L2")
+    solo.race_started_monotonic -= 3.0
     nav3 = await mgr.navigate(solo.room_code, sp.player_id, nav2.node.node_id, "L1")
+    assert solo_team.total_moves == 3
+    assert solo_team.last_move_at_ms is not None
+    assert solo_team.avg_move_ms == round(solo_team.last_move_at_ms / 3)
+
+    # Rollback increments total_moves & updates last_move_at_ms / avg_move_ms
+    prev_move_ms = solo_team.last_move_at_ms
+    solo.race_started_monotonic -= 3.0
     rb1 = await mgr.rollback(solo.room_code, sp.player_id, nav3.node.node_id, None)
+    assert solo_team.total_moves == 4
+    assert solo_team.last_move_at_ms is not None and solo_team.last_move_at_ms > prev_move_ms
+    assert solo_team.avg_move_ms == round(solo_team.last_move_at_ms / 4)
+
     # Also try DeadBranch (L2 on Alps) and roll back so L2 becomes "dead_end"
     nav4 = await mgr.navigate(solo.room_code, sp.player_id, rb1.node.node_id, "L2")
     rb2 = await mgr.rollback(solo.room_code, sp.player_id, nav4.node.node_id, None)
     alps_payload = _own_article_payload(solo, TeamId.A, rb2.article)
     assert alps_payload["link_states"]["L1"] == "visited"
     assert alps_payload["link_states"]["L2"] == "dead_end"
+
+    # Finish solo match (Switzerland -> Europe L4 -> TargetGoal L1) and verify play_again resets
+    rb_to_switz = await mgr.rollback(
+        solo.room_code, sp.player_id, rb2.node.node_id, nav1.node.node_id
+    )
+    nav_eur = await mgr.navigate(solo.room_code, sp.player_id, rb_to_switz.node.node_id, "L4")
+    await mgr.navigate(solo.room_code, sp.player_id, nav_eur.node.node_id, "L1")
+    assert solo.phase == RoomPhase.REVEAL
+    mgr.play_again(solo.room_code, sp.player_id)
+    assert solo_team.last_move_at_ms is None
+    assert solo_team.avg_move_ms is None
+    assert solo_team.resolved_redirects == {}
+    assert solo_team.suggestions == []
 
     # Verify per-team isolation in 2-Team mode: Team B traversing Helvetia -> Switzerland
     # must NOT reveal Helvetia as visited to Team A (even if Team A visited Switzerland)
@@ -707,14 +733,34 @@ async def test_suggest_link_duplicate_anchors_fifo_cap_and_benign_races() -> Non
     )
     node0 = f"{duo_tid.value}_n0"
 
+    # Add 2nd Viewer on duo_team to test re-suggestion deduplication, suggested_by, & FIFO refresh
+    p4 = mgr.join_room(room.room_code, "Dana", "t4")
+    p4.team_id = duo_tid
+
+    # Driver suggest_link is a benign None no-op (Viewer-only invariant)
+    assert mgr.suggest_link(room.room_code, duo_driver.player_id, node0, "L2") is None
+
     # L1 is Quick Facts "Swiss Box", L2 is Overview "Swiss 1", L3 is 2nd duplicate "Swiss 2"
     sug = mgr.suggest_link(room.room_code, duo_viewer.player_id, node0, "L3")
     assert sug is not None
     assert sug.section_id == "sec-overview"
     assert sug.nav_link_id == "L2"
     assert sug.clicked_link_id == "L3"
+    assert sug.label == "Swiss 2"
     assert sug.prose_link_ids == ["L2", "L3"]
     assert sug.suggested_by == duo_viewer.nickname
+
+    # Cross-section same-destination suggestion (L1 in sec-infobox) coexists without clobbering L2
+    sug_box = mgr.suggest_link(room.room_code, duo_viewer.player_id, node0, "L1")
+    assert sug_box is not None and sug_box.nav_link_id == "L1"
+    assert [s.nav_link_id for s in duo_team.suggestions] == ["L2", "L1"]
+
+    # Re-suggesting L2 from 2nd Viewer deduplicates, updates suggested_by, and refreshes FIFO tail
+    resug = mgr.suggest_link(room.room_code, p4.player_id, node0, "L2")
+    assert resug is not None
+    assert resug.suggested_by == "Dana"
+    assert resug.label == "Swiss 1"
+    assert [s.nav_link_id for s in duo_team.suggestions] == ["L1", "L2"]
 
     # Forged link_id on active node raises INVALID_LINK
     with pytest.raises(RoomError) as forged_exc:
@@ -724,11 +770,12 @@ async def test_suggest_link_duplicate_anchors_fifo_cap_and_benign_races() -> Non
     # Stale expected_node_id is a benign None no-op (zero error)
     assert mgr.suggest_link(room.room_code, duo_viewer.player_id, "STALE_NODE", "L2") is None
 
-    # FIFO cap at 8 unique suggestions per node
-    for lid in ("L4", "L5", "L6", "L7", "L8", "L9", "L10", "L11"):
+    # Adding 7 more distinct suggestions evicts oldest L1 while refreshed L2 survives at index 0!
+    for lid in ("L4", "L5", "L6", "L7", "L8", "L9", "L10"):
         assert mgr.suggest_link(room.room_code, duo_viewer.player_id, node0, lid) is not None
     assert len(duo_team.suggestions) == 8
     assert [s.nav_link_id for s in duo_team.suggestions] == [
+        "L2",
         "L4",
         "L5",
         "L6",
@@ -736,13 +783,20 @@ async def test_suggest_link_duplicate_anchors_fifo_cap_and_benign_races() -> Non
         "L8",
         "L9",
         "L10",
-        "L11",
     ]
 
-    # Navigating clears active node suggestions; post-win suggest_link is a benign None no-op
+    # Navigating clears active node suggestions; rolling back also clears suggestions on hop-1 node
     nav = await mgr.navigate(room.room_code, duo_driver.player_id, node0, "L2")
     assert duo_team.suggestions == []
-    await mgr.navigate(room.room_code, duo_driver.player_id, nav.node.node_id, "L1")
+    assert (
+        mgr.suggest_link(room.room_code, duo_viewer.player_id, nav.node.node_id, "L1") is not None
+    )
+    assert len(duo_team.suggestions) == 1
+    rb = await mgr.rollback(room.room_code, duo_driver.player_id, nav.node.node_id, None)
+    assert duo_team.suggestions == []
+
+    nav_again = await mgr.navigate(room.room_code, duo_driver.player_id, rb.node.node_id, "L2")
+    await mgr.navigate(room.room_code, duo_driver.player_id, nav_again.node.node_id, "L1")
     assert room.phase == RoomPhase.WINNER_DECLARED
     assert (
         mgr.suggest_link(room.room_code, duo_viewer.player_id, duo_team.current_node_id or "", "L1")
