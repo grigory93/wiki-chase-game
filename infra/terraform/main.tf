@@ -25,6 +25,7 @@ locals {
     "roles/cloudbuild.builds.editor",
     "roles/run.admin",
     "roles/artifactregistry.reader",
+    "roles/containeranalysis.occurrences.viewer",
     "roles/logging.viewer",
     "roles/serviceusage.serviceUsageConsumer",
   ])
@@ -145,6 +146,12 @@ resource "google_project_iam_member" "deployer" {
 resource "google_storage_bucket_iam_member" "deployer_source_admin" {
   bucket = google_storage_bucket.cloudbuild_source.name
   role   = "roles/storage.objectAdmin"
+  member = "serviceAccount:${google_service_account.deployer.email}"
+}
+
+resource "google_storage_bucket_iam_member" "deployer_source_bucket_reader" {
+  bucket = google_storage_bucket.cloudbuild_source.name
+  role   = "roles/storage.legacyBucketReader"
   member = "serviceAccount:${google_service_account.deployer.email}"
 }
 

@@ -169,15 +169,20 @@ for role in \
   roles/cloudbuild.builds.editor \
   roles/run.admin \
   roles/artifactregistry.reader \
+  roles/containeranalysis.occurrences.viewer \
   roles/logging.viewer \
   roles/serviceusage.serviceUsageConsumer; do
   grant_project_role "serviceAccount:${DEPLOYER_SA}" "${role}"
 done
-gcloud storage buckets add-iam-policy-binding "gs://${SOURCE_BUCKET}" \
-  --member="serviceAccount:${DEPLOYER_SA}" \
-  --role="roles/storage.objectAdmin" \
-  --project="${GCP_PROJECT_ID}" \
-  --quiet >/dev/null
+for bucket_role in \
+  roles/storage.objectAdmin \
+  roles/storage.legacyBucketReader; do
+  gcloud storage buckets add-iam-policy-binding "gs://${SOURCE_BUCKET}" \
+    --member="serviceAccount:${DEPLOYER_SA}" \
+    --role="${bucket_role}" \
+    --project="${GCP_PROJECT_ID}" \
+    --quiet >/dev/null
+done
 
 # Allow Deployer SA to act strictly as Runtime SA (for Cloud Run) and Builder SA (for Cloud Build)
 for target_sa in "${RUNTIME_SA}" "${BUILDER_SA}"; do
