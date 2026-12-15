@@ -81,9 +81,15 @@ def project_room_state(room: Room, viewer: Player, manager: RoomManager) -> dict
         is_own = viewer.team_id == team_id
         # A team that already reached the Target may see the opponent's full path
         include_titles = is_own or is_reveal or viewer_finished
+        # Private team call links & notes stay scoped to that team (plus Host during setup)
+        include_private_info = is_own or (
+            room.phase == RoomPhase.TEAM_ASSIGNMENT and viewer.is_host
+        )
         teams_payload[team_id.value] = {
             "team_id": team_id.value,
             "name": team.name,
+            "meeting_url": team.meeting_url if include_private_info else None,
+            "notes": team.notes if include_private_info else None,
             "driver_player_id": team.driver_player_id,
             "has_picked": team.picked_title is not None,
             "picked_display_title": team.picked_display_title if include_titles else None,
@@ -319,6 +325,24 @@ class RoomConnectionManager:
                 continue
             if peer.team_id == sender.team_id:
                 await self._safe_send(ws, {"type": "teammate_scroll", "scroll_ratio": clamped})
+
+    async def broadcast_player_joined(self, room: Room, player: Player) -> None:
+        """Notify connected peers when a latecomer joins an active 2-Team match."""
+        if player.team_id is None:
+            return
+        team = room.teams.get(player.team_id)
+        if team is None:
+            return
+        payload = {
+            "type": "player_joined",
+            "nickname": player.nickname,
+            "team_id": player.team_id.value,
+            "team_name": team.name,
+        }
+        room_conns = dict(self._connections.get(room.room_code, {}))
+        for pid, ws in room_conns.items():
+            if pid != player.player_id:
+                await self._safe_send(ws, payload)
 
     async def broadcast_room_ended(self, room: Room) -> None:
         self.cancel_room_tasks(room.room_code)

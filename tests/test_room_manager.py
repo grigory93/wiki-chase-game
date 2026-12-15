@@ -16,7 +16,7 @@ def _make_manager(wiki: FakeWikiClient | None = None) -> RoomManager:
 
 
 @pytest.mark.asyncio
-async def test_lobby_team_split_no_late_join_and_reshuffle() -> None:
+async def test_lobby_team_split_late_join_and_reshuffle() -> None:
     mgr = _make_manager()
     room = mgr.create_room(mode=GameMode.TWO_TEAM)
 
@@ -41,14 +41,19 @@ async def test_lobby_team_split_no_late_join_and_reshuffle() -> None:
     assert room.teams[TeamId.A].driver_player_id is not None
     assert room.teams[TeamId.B].driver_player_id is not None
 
-    # No late joining once room leaves LOBBY
-    with pytest.raises(RoomError, match="already started"):
-        mgr.join_room(room.room_code, nickname="Eve", client_token="tok-6")
+    # Late join during TEAM_ASSIGNMENT assigns newcomer to a team (random on 2v2 tie)
+    eve = mgr.join_room(room.room_code, nickname="Eve", client_token="tok-6")
+    assert eve.team_id in {TeamId.A, TeamId.B}
+    # A 6th player joins the smaller team (2 vs 3 -> balances back to 3 vs 3)
+    frank = mgr.join_room(room.room_code, nickname="Frank", client_token="tok-7")
+    assert frank.team_id is not None
+    assert frank.team_id != eve.team_id
 
-    # Reshuffle keeps balanced split
+    # Reshuffle includes late joiners and keeps balanced 3v3 split
     mgr.reshuffle_teams(room.room_code, p1.player_id)
     assert room.phase == RoomPhase.TEAM_ASSIGNMENT
-    assert len([p for p in room.players.values() if p.team_id == TeamId.A]) == 2
+    assert len([p for p in room.players.values() if p.team_id == TeamId.A]) == 3
+    assert len([p for p in room.players.values() if p.team_id == TeamId.B]) == 3
 
     # Host can customize team names during TEAM_ASSIGNMENT; empty reverts to default; >24 rejected
     with pytest.raises(RoomError, match="Only the host"):
@@ -351,3 +356,213 @@ async def test_concurrent_navigate_enforces_single_path_and_odd_split() -> None:
     assert len(errors) == 1
     assert errors[0].code == "STALE_NODE"
     assert room.teams[TeamId.A].total_moves == 1
+
+
+@pytest.mark.asyncio
+async def test_late_join_balancing_driver_promotion_and_all_active_phases() -> None:
+    mgr = _make_manager()
+    room = mgr.create_room(mode=GameMode.TWO_TEAM)
+    p1 = mgr.join_room(room.room_code, nickname="Alice", client_token="t1")
+    mgr.join_room(room.room_code, nickname="Bob", client_token="t2")
+    mgr.join_room(room.room_code, nickname="Cara", client_token="t3")
+    mgr.assign_teams(room.room_code, p1.player_id)
+    mgr.confirm_teams(room.room_code, p1.player_id)
+
+    # Identify which team currently has 2 vs 1 connected players
+    count_a = sum(1 for p in room.players.values() if p.team_id == TeamId.A and p.connected)
+    count_b = sum(1 for p in room.players.values() if p.team_id == TeamId.B and p.connected)
+    smaller = TeamId.A if count_a < count_b else TeamId.B
+
+    # PAGE_PICK late joiner must land on smaller team as Viewer (not stealing Driver)
+    orig_driver = room.teams[smaller].driver_player_id
+    p4, is_late_4 = mgr.join_room_with_meta(room.room_code, nickname="Dan", client_token="t4")
+    assert is_late_4 is True
+    assert p4.team_id == smaller
+    assert room.teams[smaller].driver_player_id == orig_driver
+
+    # If a team loses all connected members, late joiner fills it AND becomes Driver
+    other_team = TeamId.B if p1.team_id == TeamId.A else TeamId.A
+    for member in list(room.players.values()):
+        if member.team_id == other_team:
+            mgr.handle_disconnect(room.room_code, member.player_id)
+    assert room.teams[other_team].driver_player_id is None
+
+    p5, is_late_5 = mgr.join_room_with_meta(room.room_code, nickname="Eve", client_token="t5")
+    assert is_late_5 is True
+    assert p5.team_id == other_team
+    assert room.teams[other_team].driver_player_id == p5.player_id
+
+    # Reconnect Bob/Cara, then verify late joins across all remaining active phases
+    mgr.join_room(room.room_code, nickname="Bob", client_token="t2")
+    mgr.join_room(room.room_code, nickname="Cara", client_token="t3")
+
+    da = room.teams[TeamId.A].driver_player_id
+    db = room.teams[TeamId.B].driver_player_id
+    assert da and db
+    await mgr.pick_page(room.room_code, da, "Roger Federer")
+    await mgr.pick_page(room.room_code, db, "Banana")
+    assert room.phase == RoomPhase.COUNTDOWN
+
+    p6 = mgr.join_room(room.room_code, nickname="Fay", client_token="t6")
+    assert p6.team_id in {TeamId.A, TeamId.B}
+
+    room.start_title = "Roger Federer"
+    room.target_title = "Banana"
+    await mgr.start_race(room.room_code)
+    assert room.phase == RoomPhase.RACING
+
+    p7 = mgr.join_room(room.room_code, nickname="Gus", client_token="t7")
+    assert p7.team_id in {TeamId.A, TeamId.B}
+
+    # Team A wins -> WINNER_DECLARED
+    start_a = room.teams[TeamId.A].current_node_id
+    assert start_a
+    res1 = await mgr.navigate(room.room_code, da, start_a, "L1")
+    banana_link = next(k for k, v in res1.article.link_map.items() if v == "Banana")
+    await mgr.navigate(room.room_code, da, res1.node.node_id, banana_link)
+    assert room.phase == RoomPhase.WINNER_DECLARED
+
+    p8 = mgr.join_room(room.room_code, nickname="Hana", client_token="t8")
+    assert p8.team_id in {TeamId.A, TeamId.B}
+
+    # Runner-up continues -> FINISHED_CONTINUE
+    mgr.runner_up_action(room.room_code, db, "continue")
+    assert room.phase == RoomPhase.FINISHED_CONTINUE
+    p9 = mgr.join_room(room.room_code, nickname="Ian", client_token="t9")
+    assert p9.team_id in {TeamId.A, TeamId.B}
+
+    # Reveal phase still allows late joins so newcomer can watch results & join Play Again
+    mgr.runner_up_action(room.room_code, db, "reveal")
+    assert room.phase == RoomPhase.REVEAL
+    p10 = mgr.join_room(room.room_code, nickname="Jules", client_token="t10")
+    assert p10.team_id in {TeamId.A, TeamId.B}
+
+    # Play Again keeps late joiners and returns cleanly to LOBBY
+    mgr.play_again(room.room_code, p1.player_id)
+    assert room.phase == RoomPhase.LOBBY
+    assert p10.player_id in room.players
+    assert p10.team_id is None
+
+    # ENDED room still rejects newcomers
+    mgr.handle_disconnect(room.room_code, p1.player_id)
+    assert room.phase == RoomPhase.ENDED
+    with pytest.raises(RoomError) as exc_info:
+        mgr.join_room(room.room_code, nickname="LateEnded", client_token="t-end")
+    assert exc_info.value.code == "ROOM_ENDED"
+
+
+def test_late_join_equal_teams_breaks_tie_randomly_and_solo_remains_blocked() -> None:
+    mgr = _make_manager()
+
+    # Solo room remains strictly 1 player
+    solo = mgr.create_room(mode=GameMode.SOLO)
+    mgr.join_room(solo.room_code, nickname="SoloOne", client_token="solo-1")
+    assert solo.phase == RoomPhase.PAGE_PICK
+    with pytest.raises(RoomError) as exc_info:
+        mgr.join_room(solo.room_code, nickname="SoloTwo", client_token="solo-2")
+    assert exc_info.value.code == "ROOM_FULL"
+
+    # Across 40 equal-size (1v1) trials, CSPRNG tie-break selects both Team A and Team B
+    assigned: set[TeamId] = set()
+    for i in range(40):
+        room = mgr.create_room(mode=GameMode.TWO_TEAM)
+        host = mgr.join_room(room.room_code, nickname="H", client_token=f"h-{i}")
+        mgr.join_room(room.room_code, nickname="G", client_token=f"g-{i}")
+        mgr.assign_teams(room.room_code, host.player_id)
+        mgr.confirm_teams(room.room_code, host.player_id)
+        late = mgr.join_room(room.room_code, nickname="Late", client_token=f"l-{i}")
+        assert late.team_id is not None
+        assigned.add(late.team_id)
+        if len(assigned) == 2:
+            break
+    assert assigned == {TeamId.A, TeamId.B}
+
+
+def test_team_meeting_url_and_notes_validation_permissions_and_persistence() -> None:
+    mgr = _make_manager()
+    room = mgr.create_room(mode=GameMode.TWO_TEAM)
+    host = mgr.join_room(room.room_code, nickname="Host", client_token="h-1")
+    guest = mgr.join_room(room.room_code, nickname="Guest", client_token="g-1")
+    mgr.assign_teams(room.room_code, host.player_id)
+
+    # Non-host rejected
+    with pytest.raises(RoomError) as exc:
+        mgr.rename_teams(
+            room.room_code,
+            guest.player_id,
+            team_a_meeting_url="https://meet.google.com/abc-defg-hij",
+        )
+    assert exc.value.code == "NOT_HOST"
+
+    # Dangerous / malformed URLs rejected
+    for bad_url in (
+        "javascript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "ftp://example.com/room",
+        "meet.google.com/no-scheme",
+        "https://meet.google.com/has space",
+        "https://user@",
+        "https://:8080",
+        "https://example.com:notaport",
+        "https://meet.google.com\\evil",
+        "https://meet.google.com/bad\x7fchar",
+        "https://example.com/" + ("a" * 500),
+    ):
+        with pytest.raises(RoomError) as url_exc:
+            mgr.rename_teams(room.room_code, host.player_id, team_a_meeting_url=bad_url)
+        assert url_exc.value.code == "INVALID_TEAM_LINK"
+
+    # Atomic validation: invalid Team B link must NOT partially apply Team A edits
+    with pytest.raises(RoomError) as atomic_exc:
+        mgr.rename_teams(
+            room.room_code,
+            host.player_id,
+            team_a_name="Should Not Stick",
+            team_a_meeting_url="https://meet.google.com/valid-a",
+            team_b_meeting_url="https://example.com:badport",
+        )
+    assert atomic_exc.value.code == "INVALID_TEAM_LINK"
+    assert room.teams[TeamId.A].name == "Team A"
+    assert room.teams[TeamId.A].meeting_url is None
+
+    # Oversized notes rejected
+    with pytest.raises(RoomError) as note_exc:
+        mgr.rename_teams(room.room_code, host.player_id, team_a_notes="N" * 201)
+    assert note_exc.value.code == "INVALID_TEAM_NOTES"
+
+    # Valid https/http links & notes saved; blank clears back to None
+    mgr.rename_teams(
+        room.room_code,
+        host.player_id,
+        team_a_name="Blue Hawks",
+        team_a_meeting_url="  https://meet.google.com/aaa-bbbb-ccc  ",
+        team_a_notes="  Breakout room 1\r\nStay on geography links!  ",
+        team_b_meeting_url="http://localhost:9000/call",
+        team_b_notes="   ",
+    )
+    assert room.teams[TeamId.A].meeting_url == "https://meet.google.com/aaa-bbbb-ccc"
+    assert room.teams[TeamId.A].notes == "Breakout room 1\nStay on geography links!"
+    assert room.teams[TeamId.B].meeting_url == "http://localhost:9000/call"
+    assert room.teams[TeamId.B].notes is None
+
+    # Confirm teams can update and clear values too
+    mgr.confirm_teams(
+        room.room_code,
+        host.player_id,
+        team_b_meeting_url="",
+        team_b_notes="Team B huddle on Slack",
+    )
+    assert room.phase == RoomPhase.PAGE_PICK
+    assert room.teams[TeamId.B].meeting_url is None
+    assert room.teams[TeamId.B].notes == "Team B huddle on Slack"
+
+    # Cannot edit once past TEAM_ASSIGNMENT
+    with pytest.raises(RoomError) as phase_exc:
+        mgr.rename_teams(room.room_code, host.player_id, team_a_notes="Late edit")
+    assert phase_exc.value.code == "INVALID_PHASE"
+
+    # Persists across play_again (editable on next TEAM_ASSIGNMENT)
+    room.phase = RoomPhase.REVEAL
+    mgr.play_again(room.room_code, host.player_id)
+    assert room.teams[TeamId.A].meeting_url == "https://meet.google.com/aaa-bbbb-ccc"
+    assert room.teams[TeamId.B].notes == "Team B huddle on Slack"

@@ -39,6 +39,16 @@ This document tracks known edge cases, open product decisions, technical notes, 
 
 ---
 
+## Shipped / Promoted to Specs
+
+The following former backlog items were promoted and shipped in [`005-group-play-polish`](./spec/005-group-play-polish/SPEC.md):
+- **Late joins (balanced 2-Team assignment):** Newcomers joining any active 2-Team phase (`TEAM_ASSIGNMENT` through `REVEAL`) are assigned to the team with fewer connected players (CSPRNG tie-break), join as Viewer (or Driver if that team has no connected Driver), receive live state + article sync, and trigger a subtle room-wide join toast.
+- **Team Rename, Optional Meeting Link & Notes:** Host-only on `TEAM_ASSIGNMENT` via team rename inputs plus collapsed-by-default optional `http(s)` meeting URL and short team notes; recipient-scoped privacy ensures teams only see their own link/notes read-only in `PAGE_PICK` and `RACING` (zero UI when blank).
+- **Game Over Effects:** Minimal Reveal-screen-only animated trophy/banner pulse and single-shot CSP-safe CSS confetti burst on wins (zero audio, respects `prefers-reduced-motion`).
+- **Trace Page View Improvements:** Instant hover/focus Node Inspector with full untruncated page titles, hop number, timestamps, and dwell duration; horizontal scroll fade hints; opponent trace reveal on finish and Reveal; crossed-article highlights; linked Reveal SVG↔list hover; and clickable Reveal Wikipedia nodes. *(Static pop-up Trace window intentionally skipped per product decision.)*
+
+---
+
 ## Technical & Operational Notes
 
 ### 7. Mega-Article Sanitization Latency

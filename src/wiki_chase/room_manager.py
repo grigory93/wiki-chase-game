@@ -6,6 +6,7 @@ import secrets
 import time
 from dataclasses import dataclass, field
 from typing import Literal
+from urllib.parse import urlparse
 
 from wiki_chase.awards import compute_awards
 from wiki_chase.config import Settings
@@ -189,7 +190,29 @@ class RoomManager:
             self._rooms.pop(code, None)
         return stale_codes
 
+    @staticmethod
+    def _select_late_join_team(room: Room) -> TeamId:
+        """Assign latecomer to the team with fewer connected players, or randomly on a tie."""
+        conn_a = sum(1 for p in room.players.values() if p.team_id == TeamId.A and p.connected)
+        conn_b = sum(1 for p in room.players.values() if p.team_id == TeamId.B and p.connected)
+        if conn_a < conn_b:
+            return TeamId.A
+        if conn_b < conn_a:
+            return TeamId.B
+        return TeamId.A if secrets.randbelow(2) == 0 else TeamId.B
+
     def join_room(self, room_code: str, nickname: str, client_token: str) -> Player:
+        player, _is_late = self.join_room_with_meta(
+            room_code, nickname=nickname, client_token=client_token
+        )
+        return player
+
+    def join_room_with_meta(
+        self,
+        room_code: str,
+        nickname: str,
+        client_token: str,
+    ) -> tuple[Player, bool]:
         room = self.get_room(room_code)
         room.touch()
 
@@ -212,14 +235,7 @@ class RoomManager:
                     team = room.teams.get(existing.team_id)
                     if team is not None and team.driver_player_id is None:
                         team.driver_player_id = existing.player_id
-                return existing
-
-        # No late joins once match leaves LOBBY
-        if room.phase != RoomPhase.LOBBY:
-            raise RoomError(
-                "MATCH_STARTED",
-                "This match has already started; late joins are not allowed.",
-            )
+                return existing, False
 
         if room.mode == GameMode.SOLO and len(room.players) >= 1:
             raise RoomError("ROOM_FULL", "Solo Time-Trial rooms accept only one player.")
@@ -254,8 +270,21 @@ class RoomManager:
             room.teams[TeamId.A].driver_player_id = player.player_id
             room.teams[TeamId.A].name = clean_nick
             room.phase = RoomPhase.PAGE_PICK
+            return player, False
 
-        return player
+        # Late join in any active 2-Team phase (TEAM_ASSIGNMENT through REVEAL)
+        if room.phase != RoomPhase.LOBBY:
+            assigned_team_id = self._select_late_join_team(room)
+            player.team_id = assigned_team_id
+            team = room.teams[assigned_team_id]
+            current_driver = (
+                room.players.get(team.driver_player_id) if team.driver_player_id else None
+            )
+            if current_driver is None or not current_driver.connected:
+                team.driver_player_id = player.player_id
+            return player, True
+
+        return player, False
 
     def _require_host(self, room: Room, player_id: str) -> None:
         if room.host_player_id != player_id:
@@ -319,23 +348,105 @@ class RoomManager:
             raise RoomError("INVALID_TEAM_NAME", "Team name must be 1 to 24 characters.")
         return clean
 
+    @staticmethod
+    def _normalize_meeting_url(raw_url: str) -> str | None:
+        clean = raw_url.strip()
+        if not clean:
+            return None
+        if len(clean) > 500:
+            raise RoomError("INVALID_TEAM_LINK", "Team call link must be 500 characters or fewer.")
+        if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in clean) or "\\" in clean:
+            raise RoomError(
+                "INVALID_TEAM_LINK",
+                "Team call link must be a valid http:// or https:// URL without spaces.",
+            )
+        parsed = urlparse(clean)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+            raise RoomError(
+                "INVALID_TEAM_LINK",
+                "Team call link must be a valid http:// or https:// URL.",
+            )
+        try:
+            _ = parsed.port
+        except ValueError as exc:
+            raise RoomError(
+                "INVALID_TEAM_LINK",
+                "Team call link must have a valid port number.",
+            ) from exc
+        return clean
+
+    @staticmethod
+    def _normalize_team_notes(raw_notes: str) -> str | None:
+        normalized = raw_notes.replace("\r\n", "\n").replace("\r", "\n")
+        cleaned = "".join(ch for ch in normalized if ch == "\n" or ord(ch) >= 32).strip()
+        if not cleaned:
+            return None
+        if len(cleaned) > 200:
+            raise RoomError("INVALID_TEAM_NOTES", "Team notes must be 200 characters or fewer.")
+        return cleaned
+
+    def _apply_team_customizations(
+        self,
+        room: Room,
+        *,
+        team_a_name: str | None = None,
+        team_b_name: str | None = None,
+        team_a_meeting_url: str | None = None,
+        team_b_meeting_url: str | None = None,
+        team_a_notes: str | None = None,
+        team_b_notes: str | None = None,
+    ) -> None:
+        # Validate all provided inputs before mutating state so partial failures never stick
+        specs = (
+            (TeamId.A, "Team A", team_a_name, team_a_meeting_url, team_a_notes),
+            (TeamId.B, "Team B", team_b_name, team_b_meeting_url, team_b_notes),
+        )
+        validated: list[tuple[TeamId, str | None, str | None, bool, str | None, bool]] = []
+        for tid, default_name, raw_name, raw_url, raw_notes in specs:
+            next_name = (
+                self._normalize_team_name(raw_name, default_name) if raw_name is not None else None
+            )
+            next_url = self._normalize_meeting_url(raw_url) if raw_url is not None else None
+            next_notes = self._normalize_team_notes(raw_notes) if raw_notes is not None else None
+            validated.append(
+                (tid, next_name, next_url, raw_url is not None, next_notes, raw_notes is not None)
+            )
+
+        for tid, next_name, next_url, has_url, next_notes, has_notes in validated:
+            team = room.teams[tid]
+            if next_name is not None:
+                team.name = next_name
+            if has_url:
+                team.meeting_url = next_url
+            if has_notes:
+                team.notes = next_notes
+
     def rename_teams(
         self,
         room_code: str,
         player_id: str,
         team_a_name: str | None = None,
         team_b_name: str | None = None,
+        team_a_meeting_url: str | None = None,
+        team_b_meeting_url: str | None = None,
+        team_a_notes: str | None = None,
+        team_b_notes: str | None = None,
     ) -> Room:
         room = self.get_room(room_code)
         self._require_host(room, player_id)
         if room.mode != GameMode.TWO_TEAM or room.phase != RoomPhase.TEAM_ASSIGNMENT:
             raise RoomError(
-                "INVALID_PHASE", "Team names can only be customized during team assignment."
+                "INVALID_PHASE", "Team settings can only be customized during team assignment."
             )
-        if team_a_name is not None:
-            room.teams[TeamId.A].name = self._normalize_team_name(team_a_name, "Team A")
-        if team_b_name is not None:
-            room.teams[TeamId.B].name = self._normalize_team_name(team_b_name, "Team B")
+        self._apply_team_customizations(
+            room,
+            team_a_name=team_a_name,
+            team_b_name=team_b_name,
+            team_a_meeting_url=team_a_meeting_url,
+            team_b_meeting_url=team_b_meeting_url,
+            team_a_notes=team_a_notes,
+            team_b_notes=team_b_notes,
+        )
         room.touch()
         return room
 
@@ -345,15 +456,15 @@ class RoomManager:
         player_id: str,
         team_a_name: str | None = None,
         team_b_name: str | None = None,
+        team_a_meeting_url: str | None = None,
+        team_b_meeting_url: str | None = None,
+        team_a_notes: str | None = None,
+        team_b_notes: str | None = None,
     ) -> Room:
         room = self.get_room(room_code)
         self._require_host(room, player_id)
         if room.phase != RoomPhase.TEAM_ASSIGNMENT:
             raise RoomError("INVALID_PHASE", "Teams are not awaiting confirmation.")
-        if team_a_name is not None:
-            room.teams[TeamId.A].name = self._normalize_team_name(team_a_name, "Team A")
-        if team_b_name is not None:
-            room.teams[TeamId.B].name = self._normalize_team_name(team_b_name, "Team B")
         for tid in (TeamId.A, TeamId.B):
             driver_id = room.teams[tid].driver_player_id
             driver = room.players.get(driver_id) if driver_id else None
@@ -362,6 +473,15 @@ class RoomManager:
                     "NOT_ENOUGH_PLAYERS",
                     "Both teams must have at least one connected player before starting.",
                 )
+        self._apply_team_customizations(
+            room,
+            team_a_name=team_a_name,
+            team_b_name=team_b_name,
+            team_a_meeting_url=team_a_meeting_url,
+            team_b_meeting_url=team_b_meeting_url,
+            team_a_notes=team_a_notes,
+            team_b_notes=team_b_notes,
+        )
         room.phase = RoomPhase.PAGE_PICK
         room.touch()
         return room

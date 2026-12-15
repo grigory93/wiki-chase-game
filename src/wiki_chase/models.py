@@ -123,6 +123,8 @@ class TraceEvent(BaseModel):
 class TeamState(BaseModel):
     team_id: TeamId
     name: str
+    meeting_url: str | None = None
+    notes: str | None = None
     driver_player_id: str | None = None
     picked_title: str | None = None
     picked_display_title: str | None = None
