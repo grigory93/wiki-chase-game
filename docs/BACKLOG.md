@@ -18,22 +18,26 @@ This document tracks known edge cases, open product decisions, technical notes, 
 - **Candidate improvement:** Detect identical canonical picks on lock-in and ask one or both Drivers to pick again (or auto-swap one pick with a random eligible article).
 
 ### 3. Mid-Race Forfeit / End Match Control (`001-v1-core-game` §1)
-- **Current behavior:** No surrender or early-end button during `RACING` (each team tracks elapsed time with its own timer, or relies on an optional configured match time limit).
-- **Candidate improvement:** Allow a mutual forfeit or Host-initiated jump to `REVEAL` if a match stalls on a difficult target.
+- **Current behavior:** No surrender or early-end button during `RACING` (unlimited-time matches have no early exit, relying only on an optional pre-configured match time limit).
+- **Candidate improvement:** Add a lightweight mid-race **Forfeit / End & Reveal** escape hatch (mutual forfeit or Host-initiated jump to `REVEAL`) when a match stalls on a difficult target.
+
+### 4. Manual 1-Click Player Team Swaps in Lobby (`001-v1-core-game` §3.2)
+- **Current behavior:** During `TEAM_ASSIGNMENT`, the Host can only assign teams randomly or click `Reshuffle Teams` randomly—there is no way to move a specific player between Team A and Team B (or let players choose/switch sides).
+- **Candidate improvement:** Allow 1-click manual player swaps between Team A and Team B (and/or Driver selection) during `TEAM_ASSIGNMENT` alongside random assignment.
 
 ---
 
 ## Deferred Feature Ideas
 
-### 4. Interactive Post-Game Timeline Replay
+### 5. Interactive Post-Game Timeline Replay
 - V1 provides static side-by-side unblurred trace trees with per-node timestamps.
 - Future iteration: add a timeline scrubber / playback bar that replays both teams' clicks, rollbacks, and alerts chronologically.
 
-### 5. Generative AI Gameplay Features
+### 6. Generative AI Gameplay Features
 - Intentionally omitted from V1.
 - Revisit only if a clear gameplay value-add emerges (for example, humorous post-match sports-style commentary summarizing the dead-end detours, or themed daily Start/Target pair curation).
 
-### 6. Multi-Instance Scaling & Persistence
+### 7. Multi-Instance Scaling & Persistence
 - V1 keeps all room state in process memory and deploys to Cloud Run with `--max-instances=1` (zero external database).
 - Future iteration (only if concurrent load outgrows a single instance): move room state and pub/sub fan-out to Redis / Memorystore, and optionally add persistent match history or leaderboards.
 
@@ -51,6 +55,6 @@ The following former backlog items were promoted and shipped in [`005-group-play
 
 ## Technical & Operational Notes
 
-### 7. Mega-Article Sanitization Latency
+### 8. Mega-Article Sanitization Latency
 - V1 optimized `sanitize_article_html` by 2.24× (`746 ms → 333 ms` p50 on `United States`, 1.5 MB raw HTML) and relies on `uvicorn`'s default WebSocket `per-message-deflate` compression (~250 KB → ~45 KB on the wire).
 - If synchronous HTML parsing on very large articles ever blocks the asyncio event loop under high concurrency, offload `sanitize_article_html` + `redact_article_for_opponent` via `asyncio.to_thread(...)`.
