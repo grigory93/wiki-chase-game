@@ -42,6 +42,7 @@ def compute_awards(
     if winner_team_id is not None and winner_team_id in teams:
         winner = teams[winner_team_id]
         seconds = (winner.finished_at_ms or 0) / 1000.0
+        hop_word = "hop" if winner.active_hops == 1 else "hops"
         awards.append(
             Award(
                 key="winner",
@@ -49,7 +50,7 @@ def compute_awards(
                 team_ids=[winner_team_id],
                 detail=(
                     f"{winner.name} reached the target in {seconds:.1f}s "
-                    f"({winner.active_hops} hops)."
+                    f"({winner.active_hops} {hop_word})."
                 ),
             )
         )
@@ -61,14 +62,15 @@ def compute_awards(
     max_depth = max(branch_depths.values(), default=0)
     if max_depth > 0:
         holders = [tid for tid in ordered_ids if branch_depths[tid] == max_depth]
+        holder_names = " & ".join(teams[tid].name for tid in holders)
         suffix = " (tie)" if len(holders) > 1 else ""
-        step_word = "node" if max_depth == 1 else "nodes"
+        page_word = "page" if max_depth == 1 else "pages"
         awards.append(
             Award(
                 key="biggest_rabbit_hole",
                 title="Biggest Rabbit Hole",
                 team_ids=holders,
-                detail=f"Deepest abandoned dead-end branch: {max_depth} {step_word}{suffix}.",
+                detail=f"{holder_names} went {max_depth} {page_word} down a dead end{suffix}.",
             )
         )
 
@@ -77,14 +79,15 @@ def compute_awards(
     max_rollbacks = max(rollbacks.values(), default=0)
     if max_rollbacks > 0:
         holders = [tid for tid in ordered_ids if rollbacks[tid] == max_rollbacks]
+        holder_names = " & ".join(teams[tid].name for tid in holders)
         suffix = " (tie)" if len(holders) > 1 else ""
-        rb_word = "rollback" if max_rollbacks == 1 else "rollbacks"
+        time_word = "time" if max_rollbacks == 1 else "times"
         awards.append(
             Award(
                 key="most_detours",
                 title="Most Detours",
                 team_ids=holders,
-                detail=f"Highest rollback count: {max_rollbacks} {rb_word}{suffix}.",
+                detail=f"{holder_names} went back {max_rollbacks} {time_word}{suffix}.",
             )
         )
 
