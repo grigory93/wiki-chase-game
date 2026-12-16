@@ -16,7 +16,6 @@
         <span class="brand-mark" aria-hidden="true">W</span>
         <div>
           <span class="brand-title">Wiki Chase</span>
-          <span class="brand-subtitle">Tactical Wikipedia Link Racing</span>
         </div>
       </a>
       <span class="brand-pill">Room <code>{{ room_code }}</code></span>
@@ -28,12 +27,12 @@
   <section id="view-join" class="centered-stage" hidden>
     <div class="card card-narrow stack-md">
       <div>
-        <div class="stage-kicker">Invite Room <code class="room-code-pill">{{ room_code }}</code></div>
-        <h1 id="join-stage-heading" tabindex="-1">Join Wiki Chase</h1>
+        <div class="stage-kicker">Room <code class="room-code-pill">{{ room_code }}</code></div>
+        <h1 id="join-stage-heading" tabindex="-1">Join Game</h1>
       </div>
       <form id="room-join-form" class="stack-md">
         <div class="field">
-          <label for="direct-nickname">Your Nickname</label>
+          <label for="direct-nickname">Nickname</label>
           <input
             id="direct-nickname"
             type="text"
@@ -44,7 +43,7 @@
             placeholder="Enter nickname"
           />
         </div>
-        <button type="submit" class="btn btn-primary">Join Game</button>
+        <button type="submit" class="btn btn-primary">Join</button>
         <p class="form-error" id="room-join-error" role="alert" hidden></p>
       </form>
     </div>
@@ -65,7 +64,7 @@
       </div>
 
       <div id="lobby-roster-section">
-        <h2>Joined Players (<span id="lobby-player-count">0</span>)</h2>
+        <h2>Players (<span id="lobby-player-count">0</span>)</h2>
         <ul id="lobby-player-list" class="player-chips"></ul>
         <p class="helper-text" id="lobby-hint">Waiting for at least 2 players.</p>
       </div>
@@ -108,7 +107,7 @@
                   id="team-a-notes-input"
                   rows="2"
                   maxlength="200"
-                  placeholder="Optional breakout room or team note…"
+                  placeholder="Breakout room or team note (optional)"
                 ></textarea>
               </div>
             </div>
@@ -152,7 +151,7 @@
                   id="team-b-notes-input"
                   rows="2"
                   maxlength="200"
-                  placeholder="Optional breakout room or team note…"
+                  placeholder="Breakout room or team note (optional)"
                 ></textarea>
               </div>
             </div>
@@ -164,9 +163,9 @@
       <p class="form-error" id="lobby-team-error" role="alert" hidden></p>
 
       <div class="action-row" id="lobby-host-controls" hidden>
-        <button type="button" class="btn btn-primary" id="btn-assign-teams">Assign Teams Randomly</button>
+        <button type="button" class="btn btn-primary" id="btn-assign-teams">Assign Teams</button>
         <button type="button" class="btn btn-secondary" id="btn-reshuffle-teams" hidden>Reshuffle Teams</button>
-        <button type="button" class="btn btn-primary" id="btn-confirm-teams" hidden>Confirm Teams &amp; Pick Pages</button>
+        <button type="button" class="btn btn-primary" id="btn-confirm-teams" hidden>Confirm Teams</button>
       </div>
       <p class="helper-text" id="lobby-waiting-host" hidden>Waiting for the host…</p>
     </div>
@@ -177,8 +176,8 @@
     <div class="card card-wide stack-lg">
       <div class="lobby-header">
         <div>
-          <div class="stage-kicker" id="pick-kicker">Secret Page Selection</div>
-          <h1 id="pick-heading" tabindex="-1">Secretly Pick 1 Wikipedia Article</h1>
+          <div class="stage-kicker" id="pick-kicker">Page Selection</div>
+          <h1 id="pick-heading" tabindex="-1">Pick a secret article</h1>
         </div>
         <div class="pick-status-pills" id="pick-status-pills"></div>
       </div>
@@ -210,7 +209,7 @@
                 aria-expanded="false"
                 aria-controls="pick-suggestions"
                 autocomplete="off"
-                placeholder="Search or paste an English Wikipedia title or URL (e.g. Ancient Rome)…"
+                placeholder="Search Wikipedia or paste a link…"
               />
               <ul
                 id="pick-suggestions"
@@ -220,8 +219,8 @@
                 hidden
               ></ul>
             </div>
-            <button type="button" class="btn btn-secondary" id="btn-random-pick">Random Article</button>
-            <button type="button" class="btn btn-primary" id="btn-lock-pick">Lock In Pick</button>
+            <button type="button" class="btn btn-secondary" id="btn-random-pick">Random</button>
+            <button type="button" class="btn btn-primary" id="btn-lock-pick">Lock In</button>
           </div>
         </div>
         <div id="pick-preview-card" class="wiki-preview-card" hidden></div>
@@ -247,7 +246,7 @@
                     aria-expanded="false"
                     aria-controls="solo-start-suggestions"
                     autocomplete="off"
-                    placeholder="Search or paste Start title/URL…"
+                    placeholder="Search or paste a Start article…"
                   />
                   <ul
                     id="solo-start-suggestions"
@@ -275,7 +274,7 @@
                     aria-expanded="false"
                     aria-controls="solo-target-suggestions"
                     autocomplete="off"
-                    placeholder="Search or paste Target title/URL…"
+                    placeholder="Search or paste a Target article…"
                   />
                   <ul
                     id="solo-target-suggestions"
@@ -291,7 +290,7 @@
             <div id="solo-target-preview" class="wiki-preview-card" hidden></div>
           </div>
         </div>
-        <button type="button" class="btn btn-primary" id="btn-solo-start">Start Solo Time-Trial</button>
+        <button type="button" class="btn btn-primary" id="btn-solo-start">Start Solo Run</button>
       </div>
 
       <p class="form-error" id="pick-error" role="alert" hidden></p>
@@ -301,7 +300,7 @@
   <!-- Countdown Stage -->
   <section id="view-countdown" class="centered-stage" hidden>
     <div class="card card-countdown countdown-card">
-      <h1 class="stage-kicker" id="countdown-kicker" tabindex="-1">Coin Flip Result</h1>
+      <h1 class="stage-kicker" id="countdown-kicker" tabindex="-1">Coin Flip</h1>
       <div class="route-reveal">
         <div class="route-stop">
           <span class="route-label">Start</span>
@@ -416,7 +415,7 @@
           id="rival-telemetry"
           class="rival-telemetry"
           role="region"
-          aria-label="Opposing team progress"
+          aria-label="Other team progress"
           hidden
         >
           <span class="team-badge team-b-bg" id="rival-badge">Team B</span>
@@ -450,11 +449,11 @@
     <div id="winner-banner" class="winner-banner" role="status" aria-live="polite" hidden>
       <div class="winner-banner-text" id="winner-banner-text"></div>
       <div class="winner-banner-actions" id="runner-up-actions" hidden>
-        <button type="button" class="btn btn-primary btn-sm" id="btn-keep-playing">Keep Playing to Finish</button>
-        <button type="button" class="btn btn-secondary btn-sm" id="btn-go-reveal">End &amp; View Full Reveal</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-keep-playing">Keep Playing</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-go-reveal">Show Results</button>
       </div>
       <div class="winner-banner-actions" id="continuing-actions" hidden>
-        <button type="button" class="btn btn-secondary btn-sm" id="btn-stop-and-reveal">Stop &amp; View Full Reveal</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-stop-and-reveal">Stop &amp; Show Results</button>
       </div>
     </div>
 
@@ -525,7 +524,7 @@
         <div class="link-nav-header">
           <div class="link-nav-heading-group">
             <span class="link-nav-title">Page Links</span>
-            <span class="link-nav-count-pill" id="link-nav-summary" title="Outgoing destinations">0</span>
+            <span class="link-nav-count-pill" id="link-nav-summary" title="Links on this page">0</span>
           </div>
           <div class="link-nav-header-actions">
             <button
@@ -621,7 +620,7 @@
       <header class="reveal-header card" id="reveal-header">
         <div class="reveal-confetti" id="reveal-confetti" aria-hidden="true" hidden></div>
         <div class="reveal-header-copy">
-          <div class="stage-kicker">Match Complete — Full Unblurred Reveal</div>
+          <div class="stage-kicker">Match Complete</div>
           <div class="reveal-headline-row">
             <span class="reveal-trophy" id="reveal-trophy" aria-hidden="true" hidden>🏆</span>
             <h1 id="reveal-headline" tabindex="-1">Results</h1>
@@ -640,7 +639,7 @@
       <section
         class="reveal-trees-grid"
         id="reveal-trees-grid"
-        aria-label="Side-by-side unblurred trace trees"
+        aria-label="Team paths"
       ></section>
     </div>
   </section>
@@ -649,8 +648,8 @@
   <section id="view-ended" class="centered-stage" hidden>
     <div class="card card-narrow stack-md">
       <div class="stage-kicker">Match Ended</div>
-      <h1 id="ended-stage-heading" tabindex="-1">Game Over</h1>
-      <p id="ended-reason">The host disconnected and the room was closed.</p>
+      <h1 id="ended-stage-heading" tabindex="-1">Room Closed</h1>
+      <p id="ended-reason">The host left and the room was closed.</p>
       <a href="/" class="btn btn-primary">Return Home</a>
     </div>
   </section>

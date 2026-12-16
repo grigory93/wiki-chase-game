@@ -44,6 +44,11 @@ def test_http_health_create_room_search_and_random() -> None:
         assert home.status_code == 200
         assert "CC BY-SA 4.0" in home.text
         assert "https://creativecommons.org/licenses/by-sa/4.0/" in home.text
+        assert "one blue link at a time" not in home.text
+        assert "Tactical Wikipedia Link Racing" not in home.text
+        assert "Head-to-Head Wikipedia Link Racing" not in home.text
+        assert "Team race" in home.text
+        assert "Solo run" in home.text
 
         created = client.post("/api/rooms", json={"mode": "two_team"})
         assert created.status_code == 201

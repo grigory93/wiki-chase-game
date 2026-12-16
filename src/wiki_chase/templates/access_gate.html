@@ -15,7 +15,6 @@
         <span class="brand-mark" aria-hidden="true">W</span>
         <div>
           <h1>Wiki Chase</h1>
-          <p class="brand-subtitle">Head-to-Head Wikipedia Link Racing</p>
         </div>
       </div>
       <span class="brand-pill">Invite Only</span>
@@ -27,11 +26,11 @@
       <div class="card card-narrow stack-md">
         {% if mode == "room_not_found" %}
         <div>
-          <div class="stage-kicker">Invite Link{% if room_code %} <code class="room-code-pill">{{ room_code }}</code>{% endif %}</div>
+          <div class="stage-kicker">Room{% if room_code %} <code class="room-code-pill">{{ room_code }}</code>{% endif %}</div>
           <h2>Room Not Found</h2>
           <p class="helper-text">
-            This game room does not exist or has already ended. Ask your host for an active invite link,
-            or enter the host access code below to start a new game.
+            This room doesn't exist or has already ended. Ask your host for a new link,
+            or enter the host code below to start a room.
           </p>
         </div>
         {% else %}
@@ -39,8 +38,8 @@
           <div class="stage-kicker">Private Access</div>
           <h2>Enter Access Code</h2>
           <p class="helper-text">
-            Wiki Chase is invite-only. Enter the host access code to create a game, or open a live
-            <code>/room/&lt;CODE&gt;</code> invite link from your host to join directly.
+            Wiki Chase is invite-only. Enter the host code to create a room, or open an invite link
+            from your host to join directly.
           </p>
         </div>
         {% endif %}
@@ -59,7 +58,7 @@
               placeholder="Enter access code"
             />
           </div>
-          <button type="submit" class="btn btn-primary">Unlock Wiki Chase</button>
+          <button type="submit" class="btn btn-primary">Continue</button>
           {% if error_message %}
           <p class="form-error" id="access-gate-error" role="alert">{{ error_message }}</p>
           {% else %}

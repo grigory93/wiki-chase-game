@@ -340,7 +340,7 @@ function handleServerMessage(msg) {
       routePreviewPopover.close();
       closeDriverHandoffMenu();
       document.getElementById("ended-reason").textContent =
-        msg.reason || "Host disconnected. Game over.";
+        msg.reason || "The host left and the room was closed.";
       showView("ended");
       break;
     case "error":
@@ -459,8 +459,8 @@ function createPlayerChip(player, { isDriver = false } = {}) {
 function renderLobby(state) {
   const isAssign = state.phase === "TEAM_ASSIGNMENT";
   document.getElementById("lobby-phase-label").textContent = isAssign
-    ? "Team Assignment"
-    : "Lobby — Waiting for Players";
+    ? "Teams"
+    : "Lobby";
   document.getElementById("lobby-player-count").textContent = String(state.players.length);
 
   const rosterList = document.getElementById("lobby-player-list");
@@ -601,14 +601,14 @@ function renderPagePick(state) {
   pills.textContent = "";
 
   if (isSolo) {
-    document.getElementById("pick-kicker").textContent = "Solo Time-Trial Setup";
-    document.getElementById("pick-heading").textContent = "Choose Start & Target Articles";
+    document.getElementById("pick-kicker").textContent = "Solo Run";
+    document.getElementById("pick-heading").textContent = "Pick Start & Target articles";
     return;
   }
 
   document.getElementById("pick-kicker").textContent =
-    `Secret Page Selection · ${state.teams[state.self.team_id]?.name || ""}`;
-  document.getElementById("pick-heading").textContent = "Secretly Pick 1 Wikipedia Article";
+    state.teams[state.self.team_id]?.name || "Page Selection";
+  document.getElementById("pick-heading").textContent = "Pick a secret article";
 
   for (const tid of ["A", "B"]) {
     const team = state.teams[tid];
@@ -652,7 +652,7 @@ function renderPagePick(state) {
   const lockedBanner = document.getElementById("pick-locked-banner");
   if (ownTeam?.picked_display_title) {
     lockedBanner.textContent =
-      `Locked in: "${ownTeam.picked_display_title}". Waiting for opponent…`;
+      `Locked in: "${ownTeam.picked_display_title}". Waiting for the other team…`;
     lockedBanner.hidden = false;
     pickPreviews.syncLockedTeamPick(ownTeam.picked_display_title, {
       canPick,
@@ -666,8 +666,8 @@ function renderPagePick(state) {
 function renderCountdown(state) {
   const isSolo = state.mode === "solo";
   document.getElementById("countdown-kicker").textContent = isSolo
-    ? "Solo Time-Trial Route"
-    : "Coin Flip Result";
+    ? "Solo Run"
+    : "Coin Flip";
   countdownPreviews.render(state.start_title, state.target_title);
   updateCountdownDisplay();
 }
@@ -805,12 +805,12 @@ function renderRivalTelemetry(ownTeam, oppTeamId, oppTeam, isSolo) {
     currentPageEl.hidden = true;
   }
 
-  const rbWord = oppTeam.rollback_count === 1 ? "rollback" : "rollbacks";
+  const backWord = oppTeam.rollback_count === 1 ? "time back" : "times back";
   const paceSpoken = paceText === "—" ? "no moves yet" : `pace ${paceText}`;
   const pageSpoken = disclosedTitle ? `, currently on ${disclosedTitle}` : "";
   rivalEl.setAttribute(
     "aria-label",
-    `${oppTeam.name}: ${hopsText}, ${oppTeam.total_moves} ${moveWord}, ${oppTeam.rollback_count} ${rbWord}, ${paceSpoken}${pageSpoken}`
+    `${oppTeam.name}: ${hopsText}, ${oppTeam.total_moves} ${moveWord}, ${oppTeam.rollback_count} ${backWord}, ${paceSpoken}${pageSpoken}`
   );
 }
 
@@ -900,7 +900,7 @@ function renderRaceHud(state) {
     winnerText.textContent =
       state.phase === "WINNER_DECLARED"
         ? `${winnerTeam.name} reached "${state.target_title}" in ${formatMs(winnerTeam.finished_at_ms)} (${winnerTeam.active_hops} ${winHopWord}, ${winnerTeam.total_moves} ${winMoveWord})!`
-        : `${winnerTeam.name} won! Runner-up is continuing to finish (winner's path stays hidden until Reveal).`;
+        : `${winnerTeam.name} won! The other team is still finishing—paths unlock when they're done.`;
     runnerUpActions.hidden = !(state.phase === "WINNER_DECLARED" && isRunnerUpDriver);
     continuingActions.hidden = !(state.phase === "FINISHED_CONTINUE" && isRunnerUpDriver);
   } else {
@@ -993,7 +993,7 @@ function renderReveal(state, { animateCelebration = false } = {}) {
   if (state.winner_team_id && state.teams[state.winner_team_id]) {
     headline.textContent = `${state.teams[state.winner_team_id].name} Wins!`;
   } else {
-    headline.textContent = "Time Expired — Match Results";
+    headline.textContent = "Time's up — Results";
   }
   routeSummary.textContent = `Route: ${state.start_title || "?"} → ${state.target_title || "?"}`;
   playAgainBtn.hidden = !state.self.is_host;
@@ -1183,12 +1183,12 @@ async function fetchRandomTitle(targetInput, comboboxHandle, buttonEl, previewSl
   const hadFocus = document.activeElement === buttonEl;
   buttonEl.disabled = true;
   const orig = buttonEl.textContent;
-  buttonEl.textContent = "Drawing…";
+  buttonEl.textContent = "Picking…";
   try {
     const resp = await fetch("/api/wiki/random");
     const data = await resp.json();
     if (!resp.ok) {
-      errEl.textContent = data?.error?.message || "Failed to fetch random article.";
+      errEl.textContent = data?.error?.message || "Couldn't load a random article.";
       errEl.hidden = false;
       return;
     }
@@ -1201,7 +1201,7 @@ async function fetchRandomTitle(targetInput, comboboxHandle, buttonEl, previewSl
       announcer.textContent = `Selected random article: ${data.title}`;
     }
   } catch {
-    errEl.textContent = "Network error fetching random article.";
+    errEl.textContent = "Couldn't reach the server for a random article.";
     errEl.hidden = false;
   } finally {
     buttonEl.disabled = !roomState || (roomState.mode !== "solo" && !roomState.self?.is_driver);
@@ -1429,7 +1429,7 @@ document.getElementById("btn-lock-pick").addEventListener("click", () => {
   const title = document.getElementById("pick-search-input").value.trim();
   const errEl = document.getElementById("pick-error");
   if (!title) {
-    errEl.textContent = "Please choose or draw a Wikipedia article first.";
+    errEl.textContent = "Pick an article or click Random first.";
     errEl.hidden = false;
     return;
   }
@@ -1461,7 +1461,7 @@ document.getElementById("btn-solo-start").addEventListener("click", () => {
   const targetTitle = document.getElementById("solo-target-input").value.trim();
   const errEl = document.getElementById("pick-error");
   if (!startTitle || !targetTitle) {
-    errEl.textContent = "Please select both a Starting article and a Target article.";
+    errEl.textContent = "Pick both a Start and a Target article.";
     errEl.hidden = false;
     return;
   }

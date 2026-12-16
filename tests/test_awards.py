@@ -71,9 +71,11 @@ def test_compute_awards_returns_winner_rabbit_hole_and_detours() -> None:
 
     assert set(by_key.keys()) == {"winner", "biggest_rabbit_hole", "most_detours"}
     assert by_key["winner"].team_ids == [TeamId.A]
+    assert "1 hop" in by_key["winner"].detail
     assert by_key["biggest_rabbit_hole"].team_ids == [TeamId.B]
-    assert "2" in by_key["biggest_rabbit_hole"].detail
+    assert by_key["biggest_rabbit_hole"].detail == "Team B went 2 pages down a dead end."
     assert by_key["most_detours"].team_ids == [TeamId.B]
+    assert by_key["most_detours"].detail == "Team B went back 2 times."
 
 
 def test_compute_awards_omits_rollback_awards_when_zero_rollbacks_and_handles_ties() -> None:
@@ -108,4 +110,8 @@ def test_compute_awards_omits_rollback_awards_when_zero_rollbacks_and_handles_ti
     by_key = {a.key: a for a in tied}
     assert "winner" not in by_key
     assert by_key["biggest_rabbit_hole"].team_ids == [TeamId.A, TeamId.B]
+    assert by_key["biggest_rabbit_hole"].detail == (
+        "Team A & Team B went 1 page down a dead end (tie)."
+    )
     assert by_key["most_detours"].team_ids == [TeamId.A, TeamId.B]
+    assert by_key["most_detours"].detail == "Team A & Team B went back 1 time (tie)."

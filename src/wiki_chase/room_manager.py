@@ -798,7 +798,7 @@ class RoomManager:
                 DramaAlert(
                     kind="move",
                     team_id=team.team_id,
-                    message=f"{team.name} moved to a new article.",
+                    message=f"{team.name} moved to a new page.",
                 )
             )
 
@@ -816,7 +816,7 @@ class RoomManager:
                     DramaAlert(
                         kind="paths_crossed",
                         team_id=team.team_id,
-                        message="Paths Crossed! Both teams have visited this article.",
+                        message="Paths crossed! Both teams hit the same page.",
                     )
                 )
 
@@ -825,7 +825,7 @@ class RoomManager:
                     DramaAlert(
                         kind="match_point",
                         team_id=team.team_id,
-                        message=f"Match Point! {team.name} is 1 click away from the Target!",
+                        message=f"Match point — {team.name} is 1 click away!",
                     )
                 )
 
@@ -941,7 +941,7 @@ class RoomManager:
                 DramaAlert(
                     kind="rollback",
                     team_id=team.team_id,
-                    message=f"{team.name} rolled back {steps} {step_word}!",
+                    message=f"{team.name} went back {steps} {step_word}.",
                     steps=steps,
                 )
             )
@@ -950,7 +950,7 @@ class RoomManager:
                     DramaAlert(
                         kind="match_point",
                         team_id=team.team_id,
-                        message=f"Match Point! {team.name} is 1 click away from the Target!",
+                        message=f"Match point — {team.name} is 1 click away!",
                     )
                 )
 

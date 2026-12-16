@@ -111,7 +111,7 @@ function buildNodeInspectInfo(node, { isCrossed, canClickRollback, canOpenWiki }
 
   let hint = "";
   if (canClickRollback) {
-    hint = "Click to roll back";
+    hint = "Click to go back";
   } else if (canOpenWiki && knownTitle) {
     hint = "Click to open on Wikipedia ↗";
   }
@@ -133,7 +133,7 @@ function renderInspectorBar(inspectorEl, info) {
   if (!info) {
     const idle = document.createElement("span");
     idle.className = "trace-inspector-idle";
-    idle.textContent = "Hover or focus a node for full article name and timing";
+    idle.textContent = "Hover or focus a page for details";
     inspectorEl.appendChild(idle);
     return;
   }
@@ -609,8 +609,8 @@ export function renderTraceSvg(
     class: "trace-svg",
     role: "group",
     "aria-label": isInteractive
-      ? "Your team branching trace (select an earlier article to roll back)"
-      : `Branching Wikipedia trace: ${activeDepth} active ${hopWord}, ${deadCount} ${detourWord}`,
+      ? "Your team trace (select an earlier page to go back)"
+      : `Team trace: ${activeDepth} ${hopWord}, ${deadCount} ${detourWord}`,
   };
   const svg = createSvgEl("svg", svgAttrs);
 
@@ -711,12 +711,12 @@ export function renderTraceSvg(
       : isActive
         ? "Current article"
         : isDead
-          ? "Rolled-back detour"
+          ? "Dead end"
           : node.depth === 0
             ? "Start article"
             : "Path article";
     const tooltipText = canClickRollback
-      ? `Roll back to ${knownTitle}`
+      ? `Go back to ${knownTitle}`
       : canClickOpen
         ? `${knownTitle} — ${stateLabel} (open on Wikipedia)`
         : `${knownTitle} — ${stateLabel}`;
@@ -747,7 +747,7 @@ export function renderTraceSvg(
     if (canClickRollback) {
       groupAttrs.role = "button";
       groupAttrs.tabindex = "0";
-      groupAttrs["aria-label"] = `Roll back to ${knownTitle} (${srMeta})`;
+      groupAttrs["aria-label"] = `Go back to ${knownTitle} (${srMeta})`;
     } else if (canClickOpen) {
       groupAttrs.role = "link";
       groupAttrs.tabindex = "0";
@@ -1101,7 +1101,7 @@ export function renderRevealView(
 
     const kicker = document.createElement("div");
     kicker.className = "award-kicker";
-    kicker.textContent = `${awardIcons[award.key] || "★"} Match Award`;
+    kicker.textContent = `${awardIcons[award.key] || "★"} Award`;
 
     const heading = document.createElement("h2");
     heading.textContent = award.title;
@@ -1142,10 +1142,13 @@ export function renderRevealView(
       team.finished_at_ms != null
         ? `Finished in ${formatMs(team.finished_at_ms)}`
         : "Did not reach target";
+    const hopWord = team.active_hops === 1 ? "hop" : "hops";
+    const moveWord = team.total_moves === 1 ? "move" : "moves";
+    const deadWord = team.dead_end_count === 1 ? "dead end" : "dead ends";
     stats.textContent =
-      `${timeLabel} · ${team.active_hops} active hops · ` +
-      `${team.total_moves} total moves · ${team.rollback_count} rollbacks · ` +
-      `${team.dead_end_count} dead-end nodes`;
+      `${timeLabel} · ${team.active_hops} ${hopWord} · ` +
+      `${team.total_moves} ${moveWord} · ${team.rollback_count} back · ` +
+      `${team.dead_end_count} ${deadWord}`;
 
     const scrollWrap = document.createElement("div");
     scrollWrap.className = "trace-scroll-wrap";
