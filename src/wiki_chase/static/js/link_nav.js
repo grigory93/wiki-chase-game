@@ -365,8 +365,8 @@ export class LinkNavigator {
     this._syncPanelVisibility();
     this._syncBulkToggleButtons();
     if (this.summaryEl) {
-      this.summaryEl.title = "0 outgoing destinations";
-      setVisualAndSrText(this.summaryEl, "0", "0 outgoing destinations");
+      this.summaryEl.title = "0 links";
+      setVisualAndSrText(this.summaryEl, "0", "0 links");
     }
     if (this.bodyEl) {
       this.bodyEl.textContent = "";
@@ -387,13 +387,13 @@ export class LinkNavigator {
     this.activeSectionId = null;
     this.bodyEl.textContent = "";
 
-    const destWord = uniqueLinkCount === 1 ? "destination" : "destinations";
+    const linkWord = uniqueLinkCount === 1 ? "link" : "links";
     const secCount = sections.length;
     const secWord = secCount === 1 ? "section" : "sections";
     const summaryLabel =
       secCount > 0
-        ? `${uniqueLinkCount} ${destWord} across ${secCount} ${secWord}`
-        : "0 outgoing destinations";
+        ? `${uniqueLinkCount} ${linkWord} across ${secCount} ${secWord}`
+        : "0 links";
     if (this.summaryEl) {
       this.summaryEl.title = summaryLabel;
       setVisualAndSrText(this.summaryEl, String(uniqueLinkCount), summaryLabel);
@@ -402,7 +402,7 @@ export class LinkNavigator {
     if (!sections || sections.length === 0) {
       const empty = document.createElement("p");
       empty.className = "link-nav-empty";
-      empty.textContent = "No outgoing Wikipedia links on this article.";
+      empty.textContent = "No Wikipedia links on this page.";
       this.bodyEl.appendChild(empty);
       this._syncBulkToggleButtons();
       return;
@@ -525,7 +525,7 @@ export class LinkNavigator {
     const locateBtn = document.createElement("button");
     locateBtn.type = "button";
     locateBtn.className = "link-nav-locate-btn";
-    locateBtn.title = "Locate and highlight in article";
+    locateBtn.title = "Find in article";
 
     const labelSpan = document.createElement("span");
     labelSpan.className = "link-nav-label";
@@ -564,7 +564,7 @@ export class LinkNavigator {
     hopBtn.className = "link-nav-hop-btn";
     const hopTarget = item.target_title || item.label;
     hopBtn.setAttribute("aria-label", `Hop to ${hopTarget}`);
-    hopBtn.title = `Hop immediately to ${hopTarget}`;
+    hopBtn.title = `Hop to ${hopTarget}`;
     hopBtn.hidden = !driverActive;
     hopBtn.disabled = this._permState.isBusy;
     const hopText = document.createElement("span");
@@ -684,7 +684,7 @@ export class LinkNavigator {
       }
 
       if (counts.visited > 0) {
-        secRec.badgeVisitedEl.title = `${counts.visited} visited on active path`;
+        secRec.badgeVisitedEl.title = `${counts.visited} visited`;
         setVisualAndSrText(
           secRec.badgeVisitedEl,
           `↺ ${counts.visited}`,
@@ -697,7 +697,8 @@ export class LinkNavigator {
       }
 
       if (counts.dead > 0) {
-        secRec.badgeDeadEl.title = `${counts.dead} rolled-back dead ends`;
+        const deadWord = counts.dead === 1 ? "dead end" : "dead ends";
+        secRec.badgeDeadEl.title = `${counts.dead} ${deadWord}`;
         setVisualAndSrText(
           secRec.badgeDeadEl,
           `✕ ${counts.dead}`,

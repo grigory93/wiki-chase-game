@@ -538,7 +538,7 @@ export class RoutePreviewPopoverController {
       this._fetchController = null;
     }
 
-    const kicker = kind === "target" ? "Target Article" : "Starting Article";
+    const kicker = kind === "target" ? "Target" : "Start";
     const cached = previewCache.get(normalizeKey(title));
     renderPreviewMediaAndCopy(this.popoverEl, cached || null, {
       fallbackTitle: title,

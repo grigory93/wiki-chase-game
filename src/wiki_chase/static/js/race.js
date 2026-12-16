@@ -399,8 +399,8 @@ export class RaceViewController {
       link.classList.toggle("is-suggested", isSuggested);
 
       const notes = [];
-      if (isVisited) notes.push("Visited on active path");
-      else if (isDead) notes.push("Rolled-back dead end");
+      if (isVisited) notes.push("Visited");
+      else if (isDead) notes.push("Dead end");
       if (isSuggested) notes.push(`Suggested by ${suggestion.suggested_by}`);
 
       if (notes.length > 0) {
@@ -452,7 +452,7 @@ export class RaceViewController {
       typeof msg.unique_link_count === "number"
         ? msg.unique_link_count
         : (msg.link_sections || []).reduce((acc, s) => acc + (s.links?.length || 0), 0);
-    const destWord = uniqueCount === 1 ? "destination" : "destinations";
+    const linkWord = uniqueCount === 1 ? "link" : "links";
 
     // Server-sanitized HTML allowlisted by BeautifulSoup on the backend
     this.ownBodyEl.innerHTML = msg.html || "";
@@ -474,7 +474,7 @@ export class RaceViewController {
     this._syncInteractiveControls();
 
     if (this.liveAnnouncerEl) {
-      this.liveAnnouncerEl.textContent = `Loaded ${articleTitle}, ${uniqueCount} ${destWord}.`;
+      this.liveAnnouncerEl.textContent = `Loaded ${articleTitle}, ${uniqueCount} ${linkWord}.`;
     }
     if (shouldMoveFocusToTitle && document.body.dataset.view === "race") {
       this.ownTitleEl?.focus({ preventScroll: true });
@@ -702,7 +702,7 @@ export class RaceViewController {
 
     const labelMap = {
       move: "Moved",
-      rollback: steps > 0 ? `Rolled back ${steps}` : "Rolled back",
+      rollback: steps > 0 ? `Back ${steps}` : "Went back",
       paths_crossed: "Paths Crossed",
       match_point: "Match Point!",
     };
@@ -726,13 +726,7 @@ export class RaceViewController {
   showDramaAlert(alert) {
     const toast = document.createElement("div");
     toast.className = `drama-toast kind-${alert.kind}`;
-    const prefixMap = {
-      move: "Move · ",
-      rollback: "Rollback · ",
-      paths_crossed: "Paths Crossed · ",
-      match_point: "Match Point · ",
-    };
-    toast.textContent = `${prefixMap[alert.kind] || ""}${alert.message}`;
+    toast.textContent = alert.message || "";
     this.toastStackEl.appendChild(toast);
 
     if (alert.team_id === this.oppTeamId || alert.kind === "paths_crossed") {

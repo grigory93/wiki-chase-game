@@ -56,14 +56,14 @@ createForm?.addEventListener("submit", async (event) => {
     });
     const data = await resp.json();
     if (!resp.ok) {
-      showError(createError, data?.error?.message || "Failed to create room.");
+      showError(createError, data?.error?.message || "Couldn't create the room.");
       return;
     }
     getOrCreateTabToken();
     sessionStorage.setItem(`wiki_chase_nick_${data.room_code}`, nickname);
     window.location.href = data.join_url;
   } catch {
-    showError(createError, "Network error while creating room.");
+    showError(createError, "Couldn't reach the server. Try again.");
   } finally {
     createBtn.disabled = false;
     createBtn.textContent = "Create Room";
@@ -83,7 +83,7 @@ joinForm?.addEventListener("submit", (event) => {
   const nickname = nickInput.value.trim();
 
   if (!code) {
-    showError(joinError, "Please enter a valid room code.", codeInput);
+    showError(joinError, "Enter a valid room code.", codeInput);
     return;
   }
   if (!nickname) {
