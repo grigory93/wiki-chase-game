@@ -64,11 +64,11 @@ Simplify and humanize all player-facing copy across Wiki Chase using a **Split-R
 
 ## Success Criteria
 
-- [ ] No marketing taglines (`one blue link at a time`, `Tactical Wikipedia Link Racing`, `Head-to-Head Wikipedia Link Racing`, `Full Unblurred Reveal`) remain in templates or JS.
-- [ ] No developer jargon (`dead-end nodes`, `rollback count`, `abandoned dead-end branch`, `outgoing destinations`, `rolled back`) remains in player-visible copy.
-- [ ] Live drama toasts never repeat their own prefix (`Paths Crossed · Paths Crossed!`, `Match Point · Match Point!`).
-- [ ] Core terms (`Driver`, `hops`, `Trace`, `moves`, `back`), first-timer guidance, and Wikipedia attribution are preserved.
-- [ ] Full test suite (`.venv/bin/pytest -q`) and linter (`.venv/bin/ruff check src tests`) pass cleanly.
+- [x] No marketing taglines (`one blue link at a time`, `Tactical Wikipedia Link Racing`, `Head-to-Head Wikipedia Link Racing`, `Full Unblurred Reveal`) remain in templates or JS.
+- [x] No developer jargon (`dead-end nodes`, `rollback count`, `abandoned dead-end branch`, `outgoing destinations`, `rolled back`) remains in player-visible copy.
+- [x] Live drama toasts never repeat their own prefix (`Paths Crossed · Paths Crossed!`, `Match Point · Match Point!`).
+- [x] Core terms (`Driver`, `hops`, `Trace`, `moves`, `back`), first-timer guidance, and Wikipedia attribution are preserved.
+- [x] Full test suite (`.venv/bin/pytest -q`) and linter (`.venv/bin/ruff check src tests`) pass cleanly.
 
 ## Out of Scope (Deferred)
 
