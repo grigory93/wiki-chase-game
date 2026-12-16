@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Wiki Chase — Tactical Wikipedia Link Racing</title>
+  <title>Wiki Chase</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="{{ asset_base }}/css/styles.css" />
 </head>
@@ -15,25 +15,18 @@
         <span class="brand-mark" aria-hidden="true">W</span>
         <div>
           <h1>Wiki Chase</h1>
-          <p class="brand-subtitle">Head-to-Head Wikipedia Link Racing</p>
         </div>
       </div>
-      <span class="brand-pill">Live English Wikipedia</span>
     </div>
   </header>
 
   <main id="landing-main" class="landing-main">
-    <section class="intro-block" aria-labelledby="hero-heading">
-      <h2 id="hero-heading">Navigate from Start to Target—one blue link at a time.</h2>
-    </section>
-
     <div class="landing-grid">
       <section class="card" aria-labelledby="create-heading">
-        <div class="stage-kicker">New Match</div>
         <h2 id="create-heading">Create a Room</h2>
         <form id="create-room-form" class="stack-md">
           <div class="field">
-            <label for="create-nickname">Your Nickname</label>
+            <label for="create-nickname">Nickname</label>
             <input
               id="create-nickname"
               name="nickname"
@@ -47,19 +40,19 @@
           </div>
 
           <fieldset class="field radio-fieldset stack-sm">
-            <legend>Game Mode</legend>
+            <legend>Mode</legend>
             <label class="radio-option">
               <input type="radio" name="mode" value="two_team" checked />
               <span>
-                <strong>2-Team Race</strong>
-                <small>Head-to-head team race on live Wikipedia</small>
+                <strong>Team race</strong>
+                <small>Two teams race from Start to Target</small>
               </span>
             </label>
             <label class="radio-option">
               <input type="radio" name="mode" value="solo" />
               <span>
-                <strong>Solo Time-Trial</strong>
-                <small>Race the clock solo from Start to Target</small>
+                <strong>Solo run</strong>
+                <small>Beat the clock on your own</small>
               </span>
             </label>
           </fieldset>
@@ -80,8 +73,7 @@
       </section>
 
       <section class="card" aria-labelledby="join-heading">
-        <div class="stage-kicker">Have an Invite?</div>
-        <h2 id="join-heading">Join an Existing Room</h2>
+        <h2 id="join-heading">Join a Room</h2>
         <form id="join-room-form" class="stack-md">
           <div class="field">
             <label for="join-code">Room Code</label>
@@ -99,7 +91,7 @@
           </div>
 
           <div class="field">
-            <label for="join-nickname">Your Nickname</label>
+            <label for="join-nickname">Nickname</label>
             <input
               id="join-nickname"
               name="nickname"
