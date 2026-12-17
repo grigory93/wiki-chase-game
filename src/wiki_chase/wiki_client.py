@@ -38,8 +38,6 @@ def _retry_delay_seconds(
     base_backoff: float,
     response: httpx.Response | None = None,
 ) -> float:
-    if base_backoff <= 0:
-        return 0.0
     if response is not None:
         retry_after = response.headers.get("retry-after", "").strip()
         if retry_after:
@@ -49,6 +47,8 @@ def _retry_delay_seconds(
                     return min(parsed, _MAX_RETRY_DELAY_SECONDS)
             except ValueError:
                 pass
+    if base_backoff <= 0:
+        return 0.0
     return min(base_backoff * (2**attempt), _MAX_RETRY_DELAY_SECONDS)
 
 
@@ -487,7 +487,7 @@ class MediaWikiClient:
                 candidates_tried += 1
                 try:
                     return await self.validate_article(candidate_title)
-                except WikiClientError:
+                except (WikiEligibilityError, WikiNotFoundError):
                     continue
             if candidates_tried >= max_candidates:
                 break
