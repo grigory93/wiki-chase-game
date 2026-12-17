@@ -41,6 +41,21 @@ This document tracks known edge cases, open product decisions, technical notes, 
 - V1 keeps all room state in process memory and deploys to Cloud Run with `--max-instances=1` (zero external database).
 - Future iteration (only if concurrent load outgrows a single instance): move room state and pub/sub fan-out to Redis / Memorystore, and optionally add persistent match history or leaderboards.
 
+### 8. Adversarial Elements in the Game
+- Optional Host Room toggle for 2-Team Race (pure Wikipedia graph/info rules, no arcade/UI disruptions; effects remain hidden until a Driver attempts to hop with a free bounce and silent release on rollback; `Start` and `Target` are always immune).
+- **Active-Path Page Claim (MVP):** Intermediate articles on a team's active path are blocked for the opposing team and silently unblock on rollback (or match finish), with a directed-edge (`A → B`) variant as a lighter fallback.
+- **Picked-Clean Hub Wake:** Articles a team has already passed through remain enterable for the trailing team, with their `Quick Facts` infobox shortcuts disabled.
+- **Secret Pre-Race Bridge Veto:** Short beat after `Start → Target` reveal where each Driver secretly bans one predicted intermediate article for the rival.
+- **Movable Seal Pin:** One active outgoing-link seal token per team to block a chosen link without visiting it; moving the pin silently unseals the previous link.
+
+
+### 9. Attack / Counter-attack Game Mode
+Introduce an option for new mode of the game: each team still picks a wiki page, but then they race in opposite directions - each team races from the site it picked to the other team's site.
+
+When we create a Game Room we pick 2-Team Play with such option enabled (disabled by default).
+
+### 10. Race to the Middle
+Instead of each team racing from the same page to a target, make the teams race from different starting pages. As before, each team picks a page and that page will be either a starting page for the opposite team or a target - the selection is based on chance. The 3d page is randomly chosen by the game itself. Now, that I formulated the rules I think they introduce some assymetric side-effects that may disadvantage one team against another: thus this logic should be re-visited and refined.
 ---
 
 ## Shipped / Promoted to Specs
