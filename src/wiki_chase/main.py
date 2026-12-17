@@ -22,6 +22,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.websockets import WebSocketDisconnected, WebSocketState
 
 from wiki_chase.access_gate import AccessGateConfig, install_access_gate
 from wiki_chase.config import Settings
@@ -130,12 +131,23 @@ def _normalize_client_ip(raw_ip: str) -> str:
 
 def _extract_client_ip(request: Request) -> str:
     """Extract client IP safely (using rightmost forwarded hop when behind Cloud Run GFE)."""
-    forwarded = request.headers.get("x-forwarded-for")
+    forwarded = ", ".join(request.headers.getlist("x-forwarded-for"))
     if forwarded:
         parts = [part.strip() for part in forwarded.split(",") if part.strip()]
         if parts:
             return _normalize_client_ip(parts[-1])
     raw_host = request.client.host if request.client else "unknown"
+    return _normalize_client_ip(raw_host)
+
+
+def _extract_ws_client_ip(websocket: WebSocket) -> str:
+    """Extract WebSocket client IP safely (coalescing multiple X-Forwarded-For headers)."""
+    forwarded = ", ".join(websocket.headers.getlist("x-forwarded-for"))
+    if forwarded:
+        parts = [part.strip() for part in forwarded.split(",") if part.strip()]
+        if parts:
+            return _normalize_client_ip(parts[-1])
+    raw_host = websocket.client.host if websocket.client else "unknown"
     return _normalize_client_ip(raw_host)
 
 
@@ -345,6 +357,10 @@ def create_app(
     random_rate_limiter = _SimpleRateLimiter(max_requests=20, window_seconds=60.0)
     pick_rate_limiter = _SimpleRateLimiter(max_requests=20, window_seconds=60.0)
     action_rate_limiter = _SimpleRateLimiter(max_requests=60, window_seconds=10.0)
+    ws_connect_rate_limiter = _SimpleRateLimiter(
+        max_requests=cfg.ws_connect_rate_limit_per_minute,
+        window_seconds=60.0,
+    )
 
     # FastAPI lifespan for clean startup/shutdown of background tasks & HTTP client
     # Source: https://fastapi.tiangolo.com/advanced/events/
@@ -419,7 +435,7 @@ def create_app(
             response.headers["Cache-Control"] = "no-cache"
         forwarded_proto = [
             p.strip().lower()
-            for p in request.headers.get("x-forwarded-proto", "").split(",")
+            for p in ", ".join(request.headers.getlist("x-forwarded-proto")).split(",")
             if p.strip()
         ]
         if request.url.scheme == "https" or (forwarded_proto and forwarded_proto[-1] == "https"):
@@ -542,33 +558,46 @@ def create_app(
             await websocket.close(code=1008)
             return
 
-        acquired = await ws_manager.acquire_unjoined_socket(
-            code,
-            websocket,
-            max_per_room=cfg.max_ws_connections_per_room,
-            max_unjoined_per_room=cfg.max_ws_unjoined_per_room,
-            max_unjoined_global=cfg.max_ws_unjoined_global,
-        )
-        if not acquired:
+        if not ws_connect_rate_limiter.allow(_extract_ws_client_ip(websocket)):
             await websocket.close(code=1008)
             return
 
+        async def _safe_close_ws(close_code: int = 1008) -> None:
+            if websocket.application_state != WebSocketState.DISCONNECTED:
+                try:
+                    await websocket.close(code=close_code)
+                except (WebSocketDisconnect, WebSocketDisconnected, RuntimeError):
+                    pass
+
         player_id: str | None = None
-        join_deadline = time.monotonic() + cfg.ws_join_timeout_seconds
-        prejoin_errors = 0
-
-        async def _emit_ws_error(err_code: str, err_msg: str) -> bool:
-            """Send structured error; return True when an unjoined socket hits the strike cap."""
-            nonlocal prejoin_errors
-            await ws_manager.send_error(websocket, err_code, err_msg)
-            if player_id is None:
-                prejoin_errors += 1
-                if prejoin_errors >= cfg.max_ws_prejoin_errors:
-                    await websocket.close(code=1008)
-                    return True
-            return False
-
         try:
+            acquired = await ws_manager.acquire_unjoined_socket(
+                code,
+                websocket,
+                max_per_room=cfg.max_ws_connections_per_room,
+                max_unjoined_per_room=cfg.max_ws_unjoined_per_room,
+                max_unjoined_global=cfg.max_ws_unjoined_global,
+            )
+            if not acquired:
+                await _safe_close_ws(1008)
+                return
+
+            join_deadline = time.monotonic() + cfg.ws_join_timeout_seconds
+            prejoin_errors = 0
+
+            async def _emit_ws_error(err_code: str, err_msg: str) -> bool:
+                """Send error frame; return True when an unjoined socket hits the strike cap."""
+                nonlocal prejoin_errors
+                await ws_manager.send_error(websocket, err_code, err_msg)
+                if player_id is None:
+                    prejoin_errors += 1
+                    if prejoin_errors >= cfg.max_ws_prejoin_errors:
+                        await _safe_close_ws(1008)
+                        return True
+                return False
+
+            if websocket.application_state == WebSocketState.DISCONNECTED:
+                return
             await websocket.accept()
             while True:
                 try:
@@ -585,7 +614,7 @@ def create_app(
                     await ws_manager.send_error(
                         websocket, "JOIN_TIMEOUT", "Timed out waiting for room join."
                     )
-                    await websocket.close(code=1008)
+                    await _safe_close_ws(1008)
                     return
                 except KeyError:
                     if await _emit_ws_error("INVALID_MESSAGE", "Text JSON frames are required."):
@@ -622,6 +651,12 @@ def create_app(
                                 websocket, "ALREADY_JOINED", "Already joined this room."
                             )
                             continue
+                        if (
+                            websocket.application_state != WebSocketState.CONNECTED
+                            or websocket.client_state == WebSocketState.DISCONNECTED
+                            or not ws_manager.is_active_unjoined(code, websocket)
+                        ):
+                            return
                         nickname = str(raw.get("nickname") or "")
                         token = str(raw.get("client_token") or "")
                         player, is_late_join = room_manager.join_room_with_meta(
@@ -668,7 +703,7 @@ def create_app(
                                 await ws_manager.send_resync_to_player(room, player)
                         except RoomError:
                             pass
-                except WebSocketDisconnect:
+                except (WebSocketDisconnect, WebSocketDisconnected):
                     raise
                 except Exception:
                     # One bad message must not drop the socket (which would end the room
@@ -679,7 +714,7 @@ def create_app(
                     ):
                         return
 
-        except WebSocketDisconnect:
+        except (WebSocketDisconnect, WebSocketDisconnected):
             pass
         except Exception:
             logger.exception("Unexpected WebSocket error in room %s", code)

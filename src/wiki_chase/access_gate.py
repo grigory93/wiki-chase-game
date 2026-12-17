@@ -62,6 +62,7 @@ class AccessGateConfig:
     secret_cache_ttl_seconds: float = 5.0
     secret_refresh_cooldown_seconds: float = 2.0
     max_failed_attempts_per_ip: int = 10
+    max_failed_attempts_per_coarse_subnet: int = 20
     failed_attempt_window_seconds: float = 300.0
     global_max_failed_attempts: int = 100
     global_failure_window_seconds: float = 60.0
@@ -133,13 +134,13 @@ def _extract_client_key_from_headers(
 
 
 def _extract_client_key(request: Request) -> str:
-    headers = {"x-forwarded-for": request.headers.get("x-forwarded-for", "")}
+    headers = {"x-forwarded-for": ", ".join(request.headers.getlist("x-forwarded-for"))}
     client_host = request.client.host if request.client else None
     return _extract_client_key_from_headers(headers, client_host)
 
 
 def _extract_client_and_surge_keys(request: Request) -> tuple[str, str]:
-    headers = {"x-forwarded-for": request.headers.get("x-forwarded-for", "")}
+    headers = {"x-forwarded-for": ", ".join(request.headers.getlist("x-forwarded-for"))}
     client_host = request.client.host if request.client else None
     raw_ip = _extract_raw_client_ip(headers, client_host)
     return _normalize_ip_key(raw_ip), _normalize_surge_subnet_key(raw_ip)
@@ -148,7 +149,7 @@ def _extract_client_and_surge_keys(request: Request) -> tuple[str, str]:
 def _is_https_request(request: Request) -> bool:
     if request.url.scheme == "https":
         return True
-    proto = request.headers.get("x-forwarded-proto", "")
+    proto = ", ".join(request.headers.getlist("x-forwarded-proto"))
     if not proto:
         return False
     parts = [part.strip().lower() for part in proto.split(",") if part.strip()]
@@ -211,7 +212,7 @@ def _passcodes_match(submitted: str, active: str) -> bool:
 
 
 class _FailureRateLimiter:
-    """Bounded sliding-window failure limiter that never evicts active lockouts early."""
+    """Bounded sliding-window failure limiter prioritizing sub-threshold eviction before FIFO."""
 
     def __init__(
         self,
@@ -232,6 +233,14 @@ class _FailureRateLimiter:
     def _trim(self, bucket: deque[float], now: float, window: float) -> None:
         while bucket and (now - bucket[0]) > window:
             bucket.popleft()
+
+    def recent_global_failures(self) -> int:
+        """Return count of unexpired global failure events."""
+        if self._global_max <= 0:
+            return 0
+        now = time.monotonic()
+        self._trim(self._global_hits, now, self._global_window)
+        return len(self._global_hits)
 
     def global_retry_after_seconds(self) -> int:
         """Return seconds until global failure rate drops below global_max, or 0 if inactive."""
@@ -297,11 +306,13 @@ class _FailureRateLimiter:
         return self.ip_retry_after_seconds(key)
 
     def _prune(self, now: float) -> None:
-        expired = [
-            k for k, b in list(self._buckets.items()) if not b or (now - b[-1]) > self._window
-        ]
-        for k in expired:
-            self._buckets.pop(k, None)
+        while self._buckets:
+            oldest_key = next(iter(self._buckets))
+            oldest_bucket = self._buckets[oldest_key]
+            if not oldest_bucket or (now - oldest_bucket[-1]) > self._window:
+                self._buckets.popitem(last=False)
+            else:
+                break
 
         if len(self._buckets) < self._max_keys:
             return
@@ -439,13 +450,22 @@ class _PasscodeAccessGate:
             global_max=config.global_max_failed_attempts,
             global_window_seconds=config.global_failure_window_seconds,
         )
-        # Coarse-subnet (/24 IPv4, /48 IPv6) 1-strike limiter enforced ONLY during global surges:
+        # Baseline coarse-subnet (/24 IPv4, /48 IPv6) ceiling enforced at all times to cap
+        # sub-threshold pacing across 65,536 /64s inside a single VPS IPv6 /48 allocation.
+        self._coarse_subnet_limiter = _FailureRateLimiter(
+            max_failures=config.max_failed_attempts_per_coarse_subnet,
+            window_seconds=config.failed_attempt_window_seconds,
+            max_keys=65536,
+        )
+        # Coarse-subnet (/24 IPv4, /48 IPv6) 1-strike limiter enforced during global surges:
         # prevents single-VPS /48 rotation & botnets while never locking out clean host subnets.
         self._surge_subnet_limiter = _FailureRateLimiter(
             max_failures=1,
             window_seconds=config.global_failure_window_seconds,
+            max_keys=65536,
         )
         self._in_flight_surge_subnets: set[str] = set()
+        self._in_flight_verifications: int = 0
         self._room_404_limiter = _FailureRateLimiter(
             max_failures=config.max_room_404_per_ip,
             window_seconds=config.room_404_window_seconds,
@@ -462,9 +482,12 @@ class _PasscodeAccessGate:
         if ws_match is None:
             return False
 
-        raw_headers = {
-            k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])
-        }
+        xff_values = [
+            v.decode("latin-1")
+            for k, v in scope.get("headers", [])
+            if k.decode("latin-1").lower() == "x-forwarded-for"
+        ]
+        raw_headers = {"x-forwarded-for": ", ".join(xff_values)}
         client = scope.get("client")
         client_host = client[0] if client else None
         client_key = _extract_client_key_from_headers(raw_headers, client_host)
@@ -669,16 +692,28 @@ class _PasscodeAccessGate:
     ) -> Response:
         client_key, surge_subnet = _extract_client_and_surge_keys(request)
         ip_locked_for = self._unlock_limiter.ip_retry_after_seconds(client_key)
-        if ip_locked_for > 0:
+        coarse_locked_for = self._coarse_subnet_limiter.ip_retry_after_seconds(surge_subnet)
+        hard_locked_for = max(ip_locked_for, coarse_locked_for)
+        if hard_locked_for > 0:
             msg = "Too many invalid access code attempts. Please try again later."
             if as_json:
-                return self._api_error(429, "RATE_LIMITED", msg, retry_after=ip_locked_for)
+                return self._api_error(429, "RATE_LIMITED", msg, retry_after=hard_locked_for)
             return self._render_gate(
-                request, status_code=429, error_message=msg, retry_after=ip_locked_for
+                request, status_code=429, error_message=msg, retry_after=hard_locked_for
             )
 
         global_surge_for = self._unlock_limiter.global_retry_after_seconds()
-        if global_surge_for > 0:
+        effective_surge = global_surge_for > 0 or (
+            self._config.global_max_failed_attempts > 0
+            and (self._unlock_limiter.recent_global_failures() + self._in_flight_verifications)
+            >= self._config.global_max_failed_attempts
+        )
+        if effective_surge:
+            retry_window = (
+                global_surge_for
+                if global_surge_for > 0
+                else max(1, int(self._config.global_failure_window_seconds))
+            )
             subnet_locked = self._surge_subnet_limiter.ip_retry_after_seconds(surge_subnet) > 0
             if (
                 self._unlock_limiter.has_recent_failure(client_key)
@@ -687,18 +722,24 @@ class _PasscodeAccessGate:
             ):
                 msg = "Too many invalid access code attempts. Please try again later."
                 if as_json:
-                    return self._api_error(429, "RATE_LIMITED", msg, retry_after=global_surge_for)
+                    return self._api_error(429, "RATE_LIMITED", msg, retry_after=retry_window)
                 return self._render_gate(
-                    request, status_code=429, error_message=msg, retry_after=global_surge_for
+                    request, status_code=429, error_message=msg, retry_after=retry_window
                 )
 
             self._in_flight_surge_subnets.add(surge_subnet)
+            self._in_flight_verifications += 1
             try:
                 matched, active_code = await self._verify_passcode(submitted_code.strip())
             finally:
+                self._in_flight_verifications -= 1
                 self._in_flight_surge_subnets.discard(surge_subnet)
         else:
-            matched, active_code = await self._verify_passcode(submitted_code.strip())
+            self._in_flight_verifications += 1
+            try:
+                matched, active_code = await self._verify_passcode(submitted_code.strip())
+            finally:
+                self._in_flight_verifications -= 1
 
         if active_code is None:
             msg = "Access gate is temporarily unavailable."
@@ -708,9 +749,14 @@ class _PasscodeAccessGate:
 
         if not matched:
             ip_retry = self._unlock_limiter.record_failure(client_key)
+            coarse_retry = self._coarse_subnet_limiter.record_failure(surge_subnet)
             subnet_retry = self._surge_subnet_limiter.record_failure(surge_subnet)
             global_retry = self._unlock_limiter.global_retry_after_seconds()
-            retry_after = max(ip_retry, max(global_retry, subnet_retry) if global_retry > 0 else 0)
+            retry_after = max(
+                ip_retry,
+                coarse_retry,
+                max(global_retry, subnet_retry) if global_retry > 0 else 0,
+            )
             if retry_after > 0:
                 msg = "Too many invalid access code attempts. Please try again later."
                 if as_json:

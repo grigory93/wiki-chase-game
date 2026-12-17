@@ -74,7 +74,7 @@ flowchart LR
 | `lint-and-test` | Lint & formatting | `uv run ruff check src tests` & `uv run ruff format --check src tests` | Enforces code style and security lint rules (`S`) |
 | `lint-and-test` | Test suite | `uv run pytest -v` | Validates all unit and integration tests |
 | `lint-and-test` | Dependency CVE audit | `uv run pip-audit --skip-editable` | Flags vulnerable Python dependencies |
-| `docker-build` | GCP config validation | Python YAML/JSON parse of `cloudbuild.yaml`, `binauthz-policy.yaml`, `ar-cleanup-policy.json`, `alert-policies.json` | Prevents broken pipeline/policy configs |
+| `docker-build` | GCP & CI/CD config validation | Python YAML/JSON parse of `cloudbuild.yaml`, `binauthz-policy.yaml`, `dependabot.yml`, `ci.yml`, `cd.yml`, `ar-cleanup-policy.json`, `alert-policies.json` | Prevents broken pipeline/policy configs |
 | `docker-build` | Container build test | `docker build --tag wiki-chase-game:ci .` | Verifies multi-stage `Dockerfile` builds cleanly |
 
 ---
@@ -90,7 +90,7 @@ flowchart LR
 
 **Concurrency & Supply-Chain Safety:**
 - All third-party GitHub Actions in `ci.yml` and `cd.yml` are pinned to verified 40-character Git commit SHAs and tracked weekly via [`.github/dependabot.yml`](../.github/dependabot.yml).
-- `concurrency.group: gcp-cd-${{ github.ref }}` with `cancel-in-progress: false` serializes deployments per ref so two deploys never race on Cloud Run traffic updates.
+- `concurrency.group: gcp-cd-deploy` with `cancel-in-progress: false` serializes deployments across `main` pushes, `v*` tags, and `workflow_dispatch` runs so two deploys never race on Cloud Run traffic updates.
 - `permissions: { contents: read, id-token: write }` enables short-lived OIDC tokens for `google-github-actions/auth` (verified against repository, `refs/heads/main` / `refs/tags/v*`, and `.github/workflows/cd.yml` in the GCP WIF CEL condition) with zero static credentials.
 - `deploy-prod` runs under GitHub Environment `production`, supporting optional environment protection rules and manual reviewer gates.
 
@@ -176,14 +176,15 @@ PROD_URL="$(./scripts/gcp/deploy-env.sh --env prod --image "${DIGEST_URI}")"
 
 ### 5. Automated Post-Deploy Smoke Verification (`scripts/gcp/smoke-test.sh`)
 
-Every automated and manual deployment executes six live checks against the deployed Cloud Run URL before the rollout is considered successful:
+Every automated and manual deployment executes live end-to-end checks against the deployed Cloud Run URL before the rollout is considered successful:
 
 1. **Health Endpoint:** `GET /health` returns HTTP `200` with `{"status":"ok"}`.
-2. **Landing Page & Security Headers:** `GET /` returns HTTP `200` and asserts `Content-Security-Policy`, `Strict-Transport-Security` (on HTTPS), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, and `Permissions-Policy`.
-3. **Immutable Static Assets:** Extracts a content-hashed `/assets/<hash>/...` URL from `/` and verifies HTTP `200` with `Cache-Control` containing `immutable`.
-4. **Room Creation API:** `POST /api/rooms` (`{"mode":"solo"}`) returns HTTP `201` with a valid room code.
-5. **Upstream Wikimedia Connectivity:** `GET /api/wiki/search?q=Python&limit=3` returns HTTP `200` with non-empty results (verifying outbound egress and compliant User-Agent).
-6. **Live WebSocket Upgrade & Join:** Opens a TLS RFC 6455 `wss://<host>/ws/<room_code>` connection, sends a `join` frame, and verifies the server responds with an authoritative `room_state` frame.
+2. **Access Gate, Fragment Script & Query-Unlock Block (when `WIKI_CHASE_ACCESS_CODE` is set):** Verifies unauthenticated `GET /` (`401`) and `POST /api/rooms` (`401`), immutable `200` delivery of hashed `access_gate.js`, JSON + Firefox-style form `POST /access/unlock`, and HTTP `400` rejection of legacy `GET /?code=...`.
+3. **Landing Page & Security Headers:** `GET /` returns HTTP `200` and asserts `Content-Security-Policy`, `Strict-Transport-Security` (on HTTPS), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, and `Permissions-Policy`.
+4. **Immutable Static Assets:** Extracts a content-hashed `/assets/<hash>/...` URL from `/` and verifies HTTP `200` with `Cache-Control` containing `immutable`.
+5. **Room Creation & Guest Invite Cookie:** `POST /api/rooms` (`{"mode":"solo"}`) returns HTTP `201`, and unauthenticated guest access to `/room/<CODE>` grants room-scoped `/api/wiki/*` access while blocking host `POST /api/rooms` (`403`).
+6. **Upstream Wikimedia Connectivity:** `GET /api/wiki/search?q=Python&limit=3` returns HTTP `200` with non-empty results (verifying outbound egress and compliant User-Agent).
+7. **Live WebSocket Upgrade & Join:** Opens a TLS RFC 6455 `wss://<host>/ws/<room_code>` connection, sends a `join` frame, and verifies the server responds with an authoritative `room_state` frame.
 
 ---
 

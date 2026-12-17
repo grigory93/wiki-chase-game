@@ -184,7 +184,7 @@
       "created-with-google-skill": "cloud-run-alert-configuration"
     },
     "documentation": {
-      "content": "Cloud Run billable instance time surged >3x above the 1h baseline on wiki-chase-game (economic/FinOps anomaly). Check for sustained keep-alive WebSockets or abusive traffic preventing scale-to-zero.",
+      "content": "Cloud Run billable instance time surged >3x above the 1h baseline (>5 billable instance-s/s) on wiki-chase-game. Guards against unintended max_instances scaling drift (>=6 instances); single-instance scale-to-zero spend is bounded monthly by google_billing_budget.project_finops.",
       "mimeType": "text/markdown"
     }
   },
@@ -373,7 +373,7 @@
       "created-with-google-skill": "cloud-run-alert-configuration"
     },
     "documentation": {
-      "content": "Cloud Run billable instance time surged >3x above the 1h baseline on wiki-chase-game-staging (economic/FinOps anomaly). Check for sustained keep-alive connections preventing Staging from scaling to zero.",
+      "content": "Cloud Run billable instance time surged >3x above the 1h baseline (>5 billable instance-s/s) on wiki-chase-game-staging. Guards against unintended max_instances scaling drift (>=6 instances); single-instance scale-to-zero spend is bounded monthly by google_billing_budget.project_finops.",
       "mimeType": "text/markdown"
     }
   }

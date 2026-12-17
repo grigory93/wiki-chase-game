@@ -53,6 +53,7 @@ class Settings(BaseSettings):
     max_ws_unjoined_per_room: int = Field(default=8, ge=1, le=50)
     max_ws_unjoined_global: int = Field(default=24, ge=2, le=100)
     max_ws_prejoin_errors: int = Field(default=3, ge=1, le=20)
+    ws_connect_rate_limit_per_minute: int = Field(default=60, ge=5, le=600)
     enable_openapi_docs: bool = Field(default=False)
 
     # Optional isolated access gate (disabled when both are empty)

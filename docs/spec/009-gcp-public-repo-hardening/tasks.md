@@ -32,7 +32,7 @@ Source plan: [plan.md](./plan.md)
 - [x] **Task 4: Grief-Resistant Global Unlock Surge Gate & Zero-Log Fragment Unlock (`/#code=...`)**
   - **Acceptance:**
     - `AccessGateConfig` and `Settings` add `allow_query_code_unlock: bool = False` (default off; `GET /?code=...` returns `400` HTML gate with `no-store` and clear guidance, while `allow_query_code_unlock=True` preserves opt-in legacy redirect).
-    - `_FailureRateLimiter` separates per-IP lockout (`10` / `300s`, `max_keys=10000`) from global surge (`100` / `60s`): during global surge, any IP with `>= 1` recent failure gets immediate `429`, while clean IPs (`0` failures) pass through a bounded serialized gate (`max 4` waiters, `global_surge_delay_seconds=0.15`) so valid host/CI passcodes unlock (`200`/`303`) and wrong guesses record failure + return `429`.
+    - `_FailureRateLimiter` separates per-IP/`/64` lockout (`10` / `300s`, `max_keys=10000`) and baseline coarse-subnet lockout (`20` / `300s` per IPv4 `/24` or IPv6 `/48`, `max_keys=65536`) from global surge (`100` / `60s`): during global surge, enforce 1-strike `/24` & `/48` coarse-subnet lockout + synchronous `_in_flight_surge_subnets` deduplication while clean-subnet hosts and CI runners verify directly against cached in-memory SHA-256 (`200`/`303`).
     - `src/wiki_chase/static/js/access_gate.js` + `access_gate.html` support `/#code=<ENCODED>` fragment auto-unlock via `history.replaceState` + `POST /access/unlock` under strict CSP (`script-src 'self'`, zero inline styles/scripts).
     - `scripts/gcp/access-code.sh` emits `/#code=<ENCODED>` links; `scripts/gcp/smoke-test.sh` asserts `GET /?code=probe` returns `400` and hashed `access_gate.js` returns `200` immutable.
   - **Verify:** RED → GREEN `.venv/bin/pytest tests/test_access_gate.py tests/test_security.py tests/test_api_and_ws.py -v` and Node unit tests for `extractFragmentAccessCode`.
@@ -71,7 +71,7 @@ Source plan: [plan.md](./plan.md)
   - **Files:** `infra/terraform/{variables,monitoring,outputs,README}.tf/md`, `infra/gcp/monitoring/alert-policies.json`, `scripts/gcp/bootstrap.sh`, `docs/adr/002-public-repo-gcp-hardening.md`, `docs/CLOUD_DESIGN.md`, `docs/CICD_DEPLOYMENT.md`, `docs/runbooks/gcp-deployment-and-operations.md`, `README.md`
 
 ### Checkpoint 3: Pre-PR Multi-Axis Review & Live CI Gate
-- [ ] **Task 8: Fresh-Context Security & Code Reviews, Push Branch, Verify GitHub Actions CI & Open PR**
+- [x] **Task 8: Fresh-Context Security & Code Reviews, Push Branch, Verify GitHub Actions CI & Open PR**
   - **Acceptance:**
     - `security-auditor` and `code-reviewer` subagents review the full diff against `main`; all Critical/Required findings resolved and spec/tasks marked complete.
     - Branch `feat/gcp-public-repo-hardening` pushed to `origin`, Pull Request opened against `main` via `gh pr create`, and live GitHub Actions `CI` workflow (`lint-and-test` + `docker-build`) verified `SUCCESS`.

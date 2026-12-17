@@ -71,8 +71,13 @@ resource "google_billing_budget" "project_finops" {
   dynamic "all_updates_rule" {
     for_each = length(local.effective_notification_channels) > 0 ? [1] : []
     content {
-      monitoring_notification_channels = local.effective_notification_channels
-      disable_default_iam_recipients   = false
+      # Cloud Billing Budgets API accepts at most 5 Monitoring notification channels.
+      monitoring_notification_channels = slice(
+        local.effective_notification_channels,
+        0,
+        min(5, length(local.effective_notification_channels))
+      )
+      disable_default_iam_recipients = false
     }
   }
 

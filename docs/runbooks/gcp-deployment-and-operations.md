@@ -67,7 +67,7 @@ Both Staging and Production are protected by the isolated passcode access gate (
 ### Automated (GitHub Actions Keyless WIF)
 Merging to `main` (or pushing a `v*` tag, or triggering **CD (Google Cloud Run)** via `workflow_dispatch`) executes:
 1. **Verified Cloud Build & SBOM** (`scripts/gcp/build.sh`) — runs secret scan, `ruff`, `pytest`, `pip-audit`, Docker build, Artifact Registry push with SLSA provenance (`VERIFIED`), and SPDX 2.3 SBOM export.
-2. **Staging Deploy & Smoke Test** (`scripts/gcp/deploy-env.sh --env staging` + `scripts/gcp/smoke-test.sh`) — verifies `/healthz`, `/`, security headers, immutable `/assets/*`, `POST /api/rooms`, live Wikimedia search, and WebSocket room join.
+2. **Staging Deploy & Smoke Test** (`scripts/gcp/deploy-env.sh --env staging` + `scripts/gcp/smoke-test.sh`) — verifies `/health`, access gate & `?code=` block, `/`, security headers, immutable `/assets/*`, `POST /api/rooms`, live Wikimedia search, and WebSocket room join.
 3. **Production Deploy & Smoke Test** (`scripts/gcp/deploy-env.sh --env prod` + `scripts/gcp/smoke-test.sh`) — promotes the exact `@sha256:<HEX>` digest with `--binary-authorization=default`.
 
 ### Manual Release from Workstation

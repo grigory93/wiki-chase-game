@@ -142,10 +142,24 @@ RUNTIME_SA="$(sa_email "${GCP_RUNTIME_SA_NAME}")"
 BUILDER_SA="$(sa_email "${GCP_BUILDER_SA_NAME}")"
 DEPLOYER_SA="$(sa_email "${GCP_DEPLOYER_SA_NAME}")"
 
+cloud_run_service_exists() {
+  local svc_name="$1"
+  local err_out
+  if err_out="$(gcloud run services describe "${svc_name}" --region="${GCP_REGION}" --project="${GCP_PROJECT_ID}" --quiet 2>&1 >/dev/null)"; then
+    return 0
+  fi
+  if grep -Eiq 'NOT_FOUND|Cannot find service|could not be found' <<< "${err_out}"; then
+    return 1
+  fi
+  log_error "Failed checking Cloud Run service '${svc_name}': ${err_out}"
+  exit 1
+}
+
 log_info "Configuring least-privilege IAM roles..."
 EXISTING_PROJECT_IAM="$(
   gcloud projects get-iam-policy "${GCP_PROJECT_ID}" \
     --flatten="bindings[].members" \
+    --filter="bindings.condition=None" \
     --format="value[separator='|'](bindings.role,bindings.members)" \
     --quiet
 )"
@@ -175,10 +189,9 @@ for role in \
   grant_project_role "serviceAccount:${DEPLOYER_SA}" "${role}"
 done
 
-STAGING_SERVICE="$(service_name_for_env staging)"
-PROD_SERVICE="$(service_name_for_env prod)"
-if gcloud run services describe "${STAGING_SERVICE}" --region="${GCP_REGION}" --project="${GCP_PROJECT_ID}" --quiet >/dev/null 2>&1 \
-  && gcloud run services describe "${PROD_SERVICE}" --region="${GCP_REGION}" --project="${GCP_PROJECT_ID}" --quiet >/dev/null 2>&1; then
+STAGING_SERVICE="wiki-chase-game-staging"
+PROD_SERVICE="wiki-chase-game"
+if cloud_run_service_exists "${STAGING_SERVICE}" && cloud_run_service_exists "${PROD_SERVICE}"; then
   log_info "Scoping Cloud Run roles/run.admin strictly to ${STAGING_SERVICE} and ${PROD_SERVICE}..."
   for svc in "${STAGING_SERVICE}" "${PROD_SERVICE}"; do
     gcloud run services add-iam-policy-binding "${svc}" \
@@ -352,7 +365,7 @@ while True:
         disp = policy.get("displayName", "")
         res_name = policy.get("name", "")
         if disp and res_name:
-            existing[disp] = res_name
+            existing.setdefault(disp, []).append(res_name)
     page_token = data.get("nextPageToken", "")
     if not page_token:
         break
@@ -362,12 +375,16 @@ with open(policies_path, encoding="utf-8") as fh:
 
 for policy in desired_policies:
     name = policy["displayName"]
-    payload = dict(policy)
+    base_payload = dict(policy)
     if channels:
-        payload["notificationChannels"] = channels
+        base_payload["notificationChannels"] = channels
     if name in existing:
-        resource_name = existing[name]
-        payload["name"] = resource_name
+        resource_names = existing[name]
+        if len(resource_names) > 1:
+            print(
+                f"[WARN] Multiple alert policies share displayName {name!r} ({len(resource_names)}); updating all.",
+                file=sys.stderr,
+            )
         update_fields = [
             "conditions",
             "combiner",
@@ -379,24 +396,33 @@ for policy in desired_policies:
         if channels:
             update_fields.append("notificationChannels")
         mask = ",".join(update_fields)
-        patch_url = f"https://monitoring.googleapis.com/v3/{resource_name}?updateMask={mask}"
-        patch_req = urllib.request.Request(
-            patch_url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers=headers,
-            method="PATCH",
-        )
-        try:
-            with urllib.request.urlopen(patch_req, timeout=30) as resp:
-                updated = json.load(resp)
-                print(f"[INFO] Updated alert policy: {updated.get(\"displayName\")}", file=sys.stderr)
-        except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")
-            print(f"[ERROR] Failed updating alert policy {name}: HTTP {exc.code} {err_body}", file=sys.stderr)
-            sys.exit(1)
+        for resource_name in resource_names:
+            payload = dict(base_payload)
+            payload["name"] = resource_name
+            patch_url = f"https://monitoring.googleapis.com/v3/{resource_name}?updateMask={mask}"
+            patch_req = urllib.request.Request(
+                patch_url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers=headers,
+                method="PATCH",
+            )
+            try:
+                with urllib.request.urlopen(patch_req, timeout=30) as resp:
+                    updated = json.load(resp)
+                    print(
+                        f"[INFO] Updated alert policy: {updated.get(\"displayName\")} ({resource_name})",
+                        file=sys.stderr,
+                    )
+            except urllib.error.HTTPError as exc:
+                err_body = exc.read().decode("utf-8", errors="replace")
+                print(
+                    f"[ERROR] Failed updating alert policy {name}: HTTP {exc.code} {err_body}",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
         continue
 
-    body = json.dumps(payload).encode("utf-8")
+    body = json.dumps(base_payload).encode("utf-8")
     create_req = urllib.request.Request(base_url, data=body, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(create_req, timeout=30) as resp:

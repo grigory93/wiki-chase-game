@@ -224,17 +224,15 @@ class RoomConnectionManager:
         self._tasks: dict[str, list[asyncio.Task[None]]] = {}
         self._last_scroll_at: dict[str, float] = {}
 
-    async def _evict_unjoined_socket(self, evicted_ws: WebSocket, evicted_code: str) -> None:
-        self._unjoined_global.pop(evicted_ws, None)
-        room_bucket = self._unjoined_by_room.get(evicted_code)
-        if room_bucket is not None:
-            room_bucket.pop(evicted_ws, None)
-            if not room_bucket:
-                self._unjoined_by_room.pop(evicted_code, None)
+    async def _close_evicted_socket(self, evicted_ws: WebSocket, evicted_code: str) -> None:
         try:
             await evicted_ws.close(code=1008)
         except Exception:  # noqa: BLE001
             logger.debug("Ignored error closing evicted unjoined WebSocket in %s", evicted_code)
+
+    def is_active_unjoined(self, room_code: str, websocket: WebSocket) -> bool:
+        """Return True while a handshaking socket still holds its unjoined slot."""
+        return websocket in self._unjoined_by_room.get(room_code.upper(), ())
 
     async def acquire_unjoined_socket(
         self,
@@ -245,35 +243,52 @@ class RoomConnectionManager:
         max_unjoined_per_room: int,
         max_unjoined_global: int,
     ) -> bool:
-        """Admit a handshaking socket, evicting oldest unjoined sockets before rejecting."""
+        """Admit a handshaking socket atomically, evicting oldest unjoined sockets first."""
         code = room_code.upper()
         joined_count = len(self._connections.get(code, {}))
-        room_unjoined = self._unjoined_by_room.setdefault(code, OrderedDict())
+        room_unjoined = self._unjoined_by_room.get(code)
+        current_room_unjoined = len(room_unjoined) if room_unjoined else 0
 
-        if joined_count >= max_per_room and not room_unjoined:
-            self._unjoined_by_room.pop(code, None)
+        if joined_count >= max_per_room and current_room_unjoined == 0:
             return False
 
-        while room_unjoined and (
-            len(room_unjoined) >= max_unjoined_per_room
-            or (joined_count + len(room_unjoined)) >= max_per_room
-        ):
-            oldest_ws = next(iter(room_unjoined))
-            await self._evict_unjoined_socket(oldest_ws, code)
-            room_unjoined = self._unjoined_by_room.setdefault(code, OrderedDict())
-
-        if (joined_count + len(room_unjoined)) >= max_per_room:
+        to_evict: list[tuple[WebSocket, str]] = []
+        if room_unjoined:
+            while room_unjoined and (
+                len(room_unjoined) >= max_unjoined_per_room
+                or (joined_count + len(room_unjoined)) >= max_per_room
+            ):
+                oldest_ws, _ = room_unjoined.popitem(last=False)
+                self._unjoined_global.pop(oldest_ws, None)
+                to_evict.append((oldest_ws, code))
             if not room_unjoined:
                 self._unjoined_by_room.pop(code, None)
+                room_unjoined = None
+
+        current_room_unjoined = len(room_unjoined) if room_unjoined else 0
+        if (joined_count + current_room_unjoined) >= max_per_room:
+            for evicted_ws, evicted_code in to_evict:
+                await self._close_evicted_socket(evicted_ws, evicted_code)
             return False
 
         while self._unjoined_global and len(self._unjoined_global) >= max_unjoined_global:
-            oldest_global_ws, oldest_code = next(iter(self._unjoined_global.items()))
-            await self._evict_unjoined_socket(oldest_global_ws, oldest_code)
-            room_unjoined = self._unjoined_by_room.setdefault(code, OrderedDict())
+            oldest_global_ws, oldest_code = self._unjoined_global.popitem(last=False)
+            other_bucket = self._unjoined_by_room.get(oldest_code)
+            if other_bucket is not None:
+                other_bucket.pop(oldest_global_ws, None)
+                if not other_bucket:
+                    self._unjoined_by_room.pop(oldest_code, None)
+                    if oldest_code == code:
+                        room_unjoined = None
+            to_evict.append((oldest_global_ws, oldest_code))
 
+        if room_unjoined is None:
+            room_unjoined = self._unjoined_by_room.setdefault(code, OrderedDict())
         room_unjoined[websocket] = None
         self._unjoined_global[websocket] = code
+
+        for evicted_ws, evicted_code in to_evict:
+            await self._close_evicted_socket(evicted_ws, evicted_code)
         return True
 
     def release_unjoined_socket(self, room_code: str, websocket: WebSocket) -> None:

@@ -218,11 +218,15 @@ if access_code:
         ff_status = ff_exc.code
     assert ff_status == 303, f"Firefox-style form POST expected 303, got {ff_status}"
 
-    # Verify log-leaking query-string ?code= unlock is disabled by default (checked after unlock
-    # so even if legacy allow_query_code_unlock is ever enabled, host_opener is already unlocked)
+    # Verify log-leaking query-string ?code= unlock is disabled by default (HTTP 400 unless
+    # WIKI_CHASE_ALLOW_QUERY_CODE_UNLOCK=true is explicitly set in the smoke-test environment).
     probe_opener, _ = make_opener()
     s_query_probe, _, _ = http_request(probe_opener, "/?code=query-unlock-disabled-probe")
-    assert s_query_probe in (400, 401), f"Expected GET /?code=probe -> 400, got {s_query_probe}"
+    allow_query_opt_in = os.environ.get("WIKI_CHASE_ALLOW_QUERY_CODE_UNLOCK", "").strip().lower()
+    expected_query_status = 401 if allow_query_opt_in in ("1", "true", "yes") else 400
+    assert s_query_probe == expected_query_status, (
+        f"Expected GET /?code=probe -> {expected_query_status}, got {s_query_probe}"
+    )
     print("[PASS] POST /access/unlock (JSON & Firefox form), access_gate.js & ?code= block verified")
 
 # 3. Unlocked landing page & strict security headers

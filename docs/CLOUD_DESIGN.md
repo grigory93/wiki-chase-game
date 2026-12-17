@@ -49,7 +49,7 @@ flowchart TB
 
         subgraph Telemetry["Observability"]
             Logs["Cloud Logging"]
-            Mon["Cloud Monitoring (5 PromQL Alerts + Prod Uptime Check)"]
+            Mon["Cloud Monitoring (14 PromQL Alerts + Prod Uptime Check)"]
         end
     end
 
@@ -91,7 +91,7 @@ flowchart TB
 | **Binary Authorization** | Attestor `built-by-cloud-build` + Project Policy (`ENFORCED_BLOCK_AND_AUDIT_LOG`) | **LIVE & ENFORCED** |
 | **Cloud Run (Staging)** | `wiki-chase-game-staging` (`wiki-chase-game-staging-00002-dtl`) | **LIVE** (`https://wiki-chase-game-staging-mpjw2pogiq-uc.a.run.app`) |
 | **Cloud Run (Prod)** | `wiki-chase-game` (`wiki-chase-game-00001-gw7`, `--binary-authorization=default`) | **LIVE** (`https://wiki-chase-game-mpjw2pogiq-uc.a.run.app`) |
-| **Cloud Monitoring** | 5 PromQL alert policies + HTTPS uptime check `wiki-chase-game-health-uptime` | **LIVE** |
+| **Cloud Monitoring** | 14 PromQL alert policies (7 × prod & staging) + HTTPS uptime check `wiki-chase-game-health-uptime` | **LIVE** (5 active; 14 synced on next `bootstrap.sh` run) |
 | **GitHub Actions Variables** | 6 repository variables (`GCP_PROJECT_ID`, `GCP_REGION`, `GCP_AR_REPO`, `GCP_WIF_PROVIDER`, `GCP_DEPLOY_SA`, `WIKI_CHASE_WIKI_USER_AGENT`) | **LIVE** |
 
 > For the step-by-step CI/CD pipeline, promotion flow, deployment scripts, smoke tests, and rollback procedures, see [`docs/CICD_DEPLOYMENT.md`](./CICD_DEPLOYMENT.md).
@@ -191,9 +191,9 @@ The architecture strictly avoids the default Compute Engine service account (`68
 | `wiki-chase-deployer` | CI/CD orchestrator (GitHub WIF) | `roles/cloudbuild.builds.editor`<br>`roles/run.viewer`<br>`roles/artifactregistry.reader`<br>`roles/containeranalysis.occurrences.viewer`<br>`roles/logging.viewer`<br>`roles/serviceusage.serviceUsageConsumer` | Service-scoped `roles/run.admin` strictly on `wiki-chase-game-staging` & `wiki-chase-game`<br>`roles/secretmanager.secretAccessor` on `wiki-chase-access-code`<br>`roles/storage.objectAdmin` & `roles/storage.legacyBucketReader` on `gs://wiki-2-teams-game-cb-source`<br>`roles/iam.workloadIdentityUser` granted to GitHub WIF `principalSet` |
 
 #### Separation-of-Duties Guardrails
-- `wiki-chase-runtime` cannot access any GCP APIs, buckets, or secrets.
-- `wiki-chase-builder` cannot deploy to Cloud Run or read other buckets.
-- `wiki-chase-deployer` cannot edit Binary Authorization policies (`roles/binaryauthorization.policyEditor`), IAM policies, or Cloud Monitoring alert configurations.
+- `wiki-chase-runtime` holds zero project-level IAM roles, zero GCS bucket access, and secret-level `roles/secretmanager.secretAccessor` strictly on `wiki-chase-access-code`.
+- `wiki-chase-builder` cannot deploy to Cloud Run, read secrets, or read other buckets.
+- `wiki-chase-deployer` cannot edit the project Binary Authorization policy (`roles/binaryauthorization.policyEditor`), IAM policies, or Cloud Monitoring alert configurations, and cannot create new Cloud Run services across the project (`roles/run.viewer` at project level; `roles/run.admin` strictly on `wiki-chase-game-staging` and `wiki-chase-game`). *(Note: without an Organization Policy `constraints/run.allowedBinaryAuthorizationPolicies` on standalone projects, service-level `roles/run.admin` can still toggle `--clear-binary-authorization` on `wiki-chase-game`; see [ADR 002](./adr/002-public-repo-gcp-hardening.md) for optional staging/prod deployer SA separation via `GCP_PROD_DEPLOY_SA`.)*
 
 #### Keyless GitHub Actions OIDC WIF (LIVE)
 - **Workload Identity Pool:** `projects/68475415985/locations/global/workloadIdentityPools/github-pool` (`ACTIVE`)
@@ -232,12 +232,12 @@ Provisioned in `wiki-2-teams-game` from [`infra/gcp/monitoring/alert-policies.js
 | **Traffic Surge Anomaly (>3x)** | `warning` | `run.googleapis.com/request_count` | 5m rate `> 3x` 1h baseline with `> 15 req/s` guard (`duration: 300s`) |
 | **FinOps Billable Instance Time Surge (>3x)** | `warning` | `run.googleapis.com/container/billable_instance_time` | 5m billable rate `> 3x` 1h baseline with `> 5s/s` guard (`duration: 300s`) |
 
-#### Extended SRE Alerting Suite (Terraform IaC)
-[`infra/terraform/monitoring.tf`](../infra/terraform/monitoring.tf) extends the live 5-policy baseline to a full 12-policy Cloud Run SRE suite, adding:
+#### Extended SRE Alerting & FinOps Budget Suite (Terraform IaC)
+[`infra/terraform/monitoring.tf`](../infra/terraform/monitoring.tf) extends the 14-policy direct-bootstrap baseline (7 policies × 2 services) to a full 24-policy dual-environment Cloud Run SRE suite (12 policies × 2 services) plus an optional Cloud Billing monthly FinOps budget (`google_billing_budget.project_finops`), adding:
 - Availability SLO Slow Burn (3d & 6h lookbacks, omitting `duration` per Cloud Monitoring >25h lookback rule)
 - P99 Latency SLO (`> 1000ms`)
 - Container Instance Ceiling Saturation Warning (`> 80%`) and Critical (`>= 95%`) against `max_instances = 1`
-- Traffic Drop (`> 80%` drop vs. 1h baseline), Traffic Surge (`> 3x` baseline), and FinOps Billable Instance Time Surge (`> 3x` baseline)
+- Traffic Drop (`> 80%` drop vs. 1h baseline)
 
 #### Uptime Monitoring (LIVE)
 - **Active Check:** `wiki-chase-game-health-uptime` targeting `wiki-chase-game-mpjw2pogiq-uc.a.run.app` (`HTTPS GET /health:443`, SSL validation enabled, `10s` timeout, `900s` / `15m` period chosen so scale-to-zero Cloud Run remains FinOps-efficient).
@@ -259,10 +259,10 @@ Provisioned in `wiki-2-teams-game` from [`infra/gcp/monitoring/alert-policies.js
 | **Terraform IaC Mirror** | [`infra/terraform/`](../infra/terraform/README.md) (`versions.tf`, `variables.tf`, `main.tf`, `monitoring.tf`, `outputs.tf`) | Declarative HCL (`hashicorp/google >= 7.20.0`, additive `google_project_iam_member`, GCS remote backend) ready for Terraform adoption |
 | **Operations & Decisions** | [`docs/runbooks/gcp-deployment-and-operations.md`](./runbooks/gcp-deployment-and-operations.md), [`docs/adr/001-gcp-cicd-cloud-run-architecture.md`](./adr/001-gcp-cicd-cloud-run-architecture.md), [`docs/adr/002-public-repo-gcp-hardening.md`](./adr/002-public-repo-gcp-hardening.md) | Launch checklist, SLO decision thresholds, LQL/PromQL queries, public-repo security hardening ADR, rollback runbook, teardown commands |
 
-#### Remaining Optional / Post-Deploy Items
-1. **GitHub Actions Variables:** Configure `GCP_PROJECT_ID`, `GCP_REGION`, `GCP_WIF_PROVIDER`, `GCP_DEPLOY_SA`, `GCP_AR_REPO`, and `WIKI_CHASE_WIKI_USER_AGENT` via `gh variable set` to activate automated keyless CD runs.
-2. **SPDX 2.3 SBOM & CVE Scanning:** Enable `containerscanning.googleapis.com` if automatic Artifact Analysis vulnerability scanning and `gcloud artifacts sbom export` are desired on every push.
-3. **Alert Notification Channels:** Bind email, Slack, or PagerDuty channel IDs via `GCP_ALERT_CHANNELS` or Terraform `var.notification_channels`.
+#### Remaining Optional / Post-Deploy Operator Actions
+1. **Sync Hardened WIF, Service-Scoped IAM & 14 Dual-Env Alerts:** Re-run `GCP_PROJECT_ID=wiki-2-teams-game GCP_REGION=us-central1 ./scripts/gcp/bootstrap.sh` once after merge to apply `providers update-oidc`, revoke legacy project-wide `roles/run.admin` in favor of service-scoped bindings, and provision the 9 new staging/FinOps alert policies.
+2. **GitHub Branch, Tag (`v*`) & Environment Protection Rules:** Enforce PR review + status-check protection on `main` and tag-protection rulesets on `v*`, and optionally configure required reviewers (and dedicated `GCP_PROD_DEPLOY_SA`) on GitHub Environment `production`.
+3. **Alert Channels & FinOps Billing Budget:** Bind email/Slack/PagerDuty channel IDs via `GCP_ALERT_CHANNELS` (or Terraform `alert_notification_email` / `billing_account_id`) and enable `containerscanning.googleapis.com` if automatic SPDX 2.3 SBOM export is desired on every push.
 
 #### Future GCP Architecture Extensions (V2 Backlog)
 - **Horizontal Scaling:** Add **Memorystore for Redis** + Direct VPC Egress to lift the Cloud Run `max_instances = 1` ceiling.

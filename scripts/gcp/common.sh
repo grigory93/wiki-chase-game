@@ -109,12 +109,22 @@ scan_for_secrets() {
       \( \
         -name '.env' \
         -o \( -name '.env.*' ! -name '.env.example' \) \
+        -o \( -name '*.env' ! -name '.env.example' \) \
+        -o -name '.envrc' \
         -o -name '*.tfstate' \
         -o -name '*.tfstate.*' \
         -o -name 'tfplan' \
+        -o -name '*.tfplan' \
         -o -name 'tfdestroy' \
+        -o -name '*.tfvars' \
+        -o -name '*.tfvars.json' \
+        -o -name '.terraformrc' \
+        -o -name 'terraform.rc' \
+        -o -name 'crash.log' \
+        -o -name 'crash.*.log' \
         -o -name '*.pem' \
         -o -name '*.key' \
+        -o -name '*credentials*.json' \
         -o -name '*service-account*.json' \
       \) -print
   )"
@@ -137,11 +147,11 @@ scan_for_secrets() {
       --exclude-dir=.terraform \
       --exclude=uv.lock \
       --exclude=skills-lock.json \
-      '("type"[[:space:]]*:[[:space:]]*"service[_]account"|BEGIN [A-Z0-9 ]*PRIVATE KEY|AIza[0-9A-Za-z_-]{35}|ya29\.[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{36}|github_pat_[0-9A-Za-z_]{20,})' \
-      "${REPO_ROOT}" || true
+      '("type"[[:space:]]*:[[:space:]]*"(service[_]account|authorized[_]user)"|BEGIN [A-Z0-9 ]*PRIVATE KEY|AIza[0-9A-Za-z_-]{35}|ya29\.[0-9A-Za-z_-]{20,}|gh[pousr]_[0-9A-Za-z]{36}|github_pat_[0-9A-Za-z_]{20,})' \
+      "${REPO_ROOT}" | cut -d: -f1,2 || true
   )"
   if [[ -n "${matches}" ]]; then
-    log_error "Potential hardcoded secret(s) detected:"
+    log_error "Potential hardcoded secret(s) detected (file:line only, values redacted):"
     printf '%s\n' "${matches}" >&2
     exit 1
   fi

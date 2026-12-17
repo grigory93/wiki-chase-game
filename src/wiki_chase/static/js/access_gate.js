@@ -5,6 +5,40 @@
  * GCP Secret Manager passcode out of Cloud Run Google Front End (GFE) request logs.
  */
 
+function findCodeParam(params) {
+  for (const [key, val] of params.entries()) {
+    if (key.toLowerCase() === "code") {
+      return val;
+    }
+  }
+  return null;
+}
+
+function stripCodeParam(rawPart, prefix) {
+  if (typeof rawPart !== "string" || rawPart.length <= 1) {
+    return { stripped: false, value: rawPart || "" };
+  }
+  const body = rawPart.startsWith(prefix) ? rawPart.slice(1) : rawPart;
+  if (!body.includes("=")) {
+    return { stripped: false, value: rawPart };
+  }
+  const params = new URLSearchParams(body);
+  const keysToDelete = [];
+  for (const key of params.keys()) {
+    if (key.toLowerCase() === "code") {
+      keysToDelete.push(key);
+    }
+  }
+  if (keysToDelete.length === 0) {
+    return { stripped: false, value: rawPart };
+  }
+  for (const key of keysToDelete) {
+    params.delete(key);
+  }
+  const serialized = params.toString();
+  return { stripped: true, value: serialized ? `${prefix}${serialized}` : "" };
+}
+
 export function hasCodeFragment(rawHash) {
   if (typeof rawHash !== "string" || rawHash.length <= 1) {
     return false;
@@ -13,8 +47,7 @@ export function hasCodeFragment(rawHash) {
   if (!body.includes("=")) {
     return false;
   }
-  const params = new URLSearchParams(body);
-  return params.has("code");
+  return findCodeParam(new URLSearchParams(body)) !== null;
 }
 
 export function extractFragmentAccessCode(rawHash) {
@@ -22,22 +55,26 @@ export function extractFragmentAccessCode(rawHash) {
     return null;
   }
   const body = rawHash.startsWith("#") ? rawHash.slice(1) : rawHash;
-  const params = new URLSearchParams(body);
-  const rawCode = (params.get("code") || "").trim();
+  const rawCode = (findCodeParam(new URLSearchParams(body)) || "").trim();
   return rawCode || null;
 }
 
-async function runBrowserFragmentUnlock() {
-  const hash = window.location.hash;
-  if (!hasCodeFragment(hash)) {
-    return;
+export async function runBrowserFragmentUnlock() {
+  const hash = window.location.hash || "";
+  const search = window.location.search || "";
+  const codeFromHash = extractFragmentAccessCode(hash);
+  const cleanedSearch = stripCodeParam(search, "?");
+  const cleanedHash = stripCodeParam(hash, "#");
+
+  if (cleanedSearch.stripped || cleanedHash.stripped) {
+    window.history.replaceState(
+      null,
+      "",
+      `${window.location.pathname}${cleanedSearch.value}${cleanedHash.value}`
+    );
   }
 
-  const code = extractFragmentAccessCode(hash);
-  // Immediately scrub #code=... from the address bar and browser history on every gate mode
-  window.history.replaceState(null, "", window.location.pathname + window.location.search);
-
-  if (!code) {
+  if (!codeFromHash) {
     return;
   }
   // Only auto-submit on the root passcode prompt (never on /room/<DEAD>#code=... 404 pages)
@@ -58,6 +95,7 @@ async function runBrowserFragmentUnlock() {
     errorEl.hidden = true;
   }
 
+  let didRedirect = false;
   try {
     const resp = await fetch("/access/unlock", {
       method: "POST",
@@ -66,9 +104,10 @@ async function runBrowserFragmentUnlock() {
         Accept: "application/json",
       },
       credentials: "same-origin",
-      body: JSON.stringify({ code }),
+      body: JSON.stringify({ code: codeFromHash }),
     });
     if (resp.ok) {
+      didRedirect = true;
       window.location.replace("/");
       return;
     }
@@ -92,7 +131,7 @@ async function runBrowserFragmentUnlock() {
       errorEl.hidden = false;
     }
   } finally {
-    if (submitBtn) {
+    if (!didRedirect && submitBtn) {
       submitBtn.disabled = false;
       submitBtn.textContent = "Continue";
     }

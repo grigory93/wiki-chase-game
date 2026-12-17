@@ -1,7 +1,7 @@
 # Spec: Public-Repository GCP Security, Supply-Chain & Abuse Hardening — V1
 
 **Iteration:** `009-gcp-public-repo-hardening`  
-**Status:** in_progress  
+**Status:** implemented  
 **Confirmed Intent:** [docs/intent/gcp-public-repo-hardening.md](../../intent/gcp-public-repo-hardening.md)  
 **Base Specs:** [003-gcp-cicd-deploy/SPEC.md](../003-gcp-cicd-deploy/SPEC.md), [004-passcode-access-gate/SPEC.md](../004-passcode-access-gate/SPEC.md)  
 **Branch:** `feat/gcp-public-repo-hardening`
@@ -207,10 +207,10 @@ docs/
 
 ## 9. Success Criteria
 
-- [ ] All tasks in `docs/spec/009-gcp-public-repo-hardening/tasks.md` implemented and verified via TDD.
-- [ ] `.venv/bin/ruff check src tests`, `.venv/bin/ruff format --check src tests`, `.venv/bin/pytest -v`, `bash -n deploy.sh scripts/gcp/*.sh`, and `scan_for_secrets` pass with zero errors.
-- [ ] Fresh-context `security-auditor` and `code-reviewer` subagent reviews completed with all Critical and Required findings reconciled and resolved.
-- [ ] Clean atomic commits pushed to `origin/feat/gcp-public-repo-hardening`, Pull Request opened against `main`, and remote GitHub Actions `CI` workflow verified green (`SUCCESS`).
+- [x] All tasks in `docs/spec/009-gcp-public-repo-hardening/tasks.md` implemented and verified via TDD.
+- [x] `.venv/bin/ruff check src tests`, `.venv/bin/ruff format --check src tests`, `.venv/bin/pytest -v`, `bash -n deploy.sh scripts/gcp/*.sh`, and `scan_for_secrets` pass with zero errors.
+- [x] Fresh-context `security-auditor` and `code-reviewer` subagent reviews completed with all Critical and Required findings reconciled and resolved.
+- [x] Clean atomic commits pushed to `origin/feat/gcp-public-repo-hardening`, Pull Request opened against `main`, and remote GitHub Actions `CI` workflow verified green (`SUCCESS`).
 
 ---
 

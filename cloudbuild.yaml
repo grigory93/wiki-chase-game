@@ -15,34 +15,53 @@ steps:
       - pipefail
       - -c
       - |
-        if find . \
-          \( -path './.git' -o -path './.venv' -o -path './.agents' -o -name '__pycache__' -o -name '.terraform' \) -prune -o \
-          \( \
-            -name '.env' \
-            -o \( -name '.env.*' ! -name '.env.example' \) \
-            -o -name '*.tfstate' \
-            -o -name '*.tfstate.*' \
-            -o -name 'tfplan' \
-            -o -name 'tfdestroy' \
-            -o -name '*.pem' \
-            -o -name '*.key' \
-            -o -name '*service-account*.json' \
-          \) -print | grep -q .; then
-          echo "ERROR: Forbidden .env, key, or Terraform state/plan file found in build context." >&2
+        forbidden_files="$(
+          find . \
+            \( -path './.git' -o -path './.venv' -o -path './.agents' -o -name '__pycache__' -o -name '.terraform' \) -prune -o \
+            \( \
+              -name '.env' \
+              -o \( -name '.env.*' ! -name '.env.example' \) \
+              -o \( -name '*.env' ! -name '.env.example' \) \
+              -o -name '.envrc' \
+              -o -name '*.tfstate' \
+              -o -name '*.tfstate.*' \
+              -o -name 'tfplan' \
+              -o -name '*.tfplan' \
+              -o -name 'tfdestroy' \
+              -o -name '*.tfvars' \
+              -o -name '*.tfvars.json' \
+              -o -name '.terraformrc' \
+              -o -name 'terraform.rc' \
+              -o -name 'crash.log' \
+              -o -name 'crash.*.log' \
+              -o -name '*.pem' \
+              -o -name '*.key' \
+              -o -name '*credentials*.json' \
+              -o -name '*service-account*.json' \
+            \) -print
+        )"
+        if [[ -n "${forbidden_files}" ]]; then
+          echo "ERROR: Forbidden .env, key, credential, or Terraform state/plan file(s) found:" >&2
+          printf '%s\n' "${forbidden_files}" >&2
           exit 1
         fi
-        if grep -rnE \
-          --exclude-dir=.git \
-          --exclude-dir=.venv \
-          --exclude-dir=.agents \
-          --exclude-dir=.terraform \
-          --exclude-dir=.pytest_cache \
-          --exclude-dir=.ruff_cache \
-          --exclude-dir=__pycache__ \
-          --exclude=uv.lock \
-          --exclude=skills-lock.json \
-          '("type"[[:space:]]*:[[:space:]]*"service[_]account"|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|AIza[0-9A-Za-z_-]{35}|ya29\.[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{36}|github_pat_[0-9A-Za-z_]{20,})' .; then
-          echo "ERROR: Potential hardcoded secret detected in build context." >&2
+        secret_matches="$(
+          grep -rnE \
+            --exclude-dir=.git \
+            --exclude-dir=.venv \
+            --exclude-dir=.agents \
+            --exclude-dir=.terraform \
+            --exclude-dir=.pytest_cache \
+            --exclude-dir=.ruff_cache \
+            --exclude-dir=.mypy_cache \
+            --exclude-dir=__pycache__ \
+            --exclude=uv.lock \
+            --exclude=skills-lock.json \
+            '("type"[[:space:]]*:[[:space:]]*"(service[_]account|authorized[_]user)"|BEGIN [A-Z0-9 ]*PRIVATE KEY|AIza[0-9A-Za-z_-]{35}|ya29\.[0-9A-Za-z_-]{20,}|gh[pousr]_[0-9A-Za-z]{36}|github_pat_[0-9A-Za-z_]{20,})' . | cut -d: -f1,2 || true
+        )"
+        if [[ -n "${secret_matches}" ]]; then
+          echo "ERROR: Potential hardcoded secret detected in build context (file:line):" >&2
+          printf '%s\n' "${secret_matches}" >&2
           exit 1
         fi
         echo "Secret scan passed."

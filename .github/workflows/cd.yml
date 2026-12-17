@@ -20,7 +20,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: gcp-cd-${{ github.ref }}
+  group: gcp-cd-deploy
   cancel-in-progress: false
 
 env:
@@ -38,6 +38,8 @@ jobs:
       image_digest: ${{ steps.build.outputs.image_digest }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Authenticate to Google Cloud (Keyless WIF)
         uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
@@ -63,6 +65,8 @@ jobs:
       staging_url: ${{ steps.deploy.outputs.service_url }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Authenticate to Google Cloud (Keyless WIF)
         uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
@@ -75,15 +79,19 @@ jobs:
 
       - name: Deploy immutable digest to Staging Cloud Run
         id: deploy
+        env:
+          IMAGE_DIGEST: ${{ needs.build-and-attest.outputs.image_digest }}
         run: |
-          SERVICE_URL="$(./scripts/gcp/deploy-env.sh --env staging --image "${{ needs.build-and-attest.outputs.image_digest }}")"
+          SERVICE_URL="$(./scripts/gcp/deploy-env.sh --env staging --image "${IMAGE_DIGEST}")"
           echo "service_url=${SERVICE_URL}" >> "${GITHUB_OUTPUT}"
 
       - name: Run Staging smoke test (Access gate + HTTP + REST API + WebSocket)
+        env:
+          TARGET_URL: ${{ steps.deploy.outputs.service_url }}
         run: |
           ACCESS_CODE="$(gcloud secrets versions access latest --secret=wiki-chase-access-code --project="${GCP_PROJECT_ID}" --quiet)"
           echo "::add-mask::${ACCESS_CODE}"
-          WIKI_CHASE_ACCESS_CODE="${ACCESS_CODE}" ./scripts/gcp/smoke-test.sh "${{ steps.deploy.outputs.service_url }}"
+          WIKI_CHASE_ACCESS_CODE="${ACCESS_CODE}" ./scripts/gcp/smoke-test.sh "${TARGET_URL}"
 
   deploy-prod:
     name: Deploy Production (BinAuthz) & Smoke Test
@@ -95,24 +103,30 @@ jobs:
       inputs.target == 'staging-and-prod'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Authenticate to Google Cloud (Keyless WIF)
         uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_DEPLOY_SA }}
+          service_account: ${{ vars.GCP_PROD_DEPLOY_SA || vars.GCP_DEPLOY_SA }}
 
       - name: Set up Cloud SDK
         uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
 
       - name: Deploy verified immutable digest to Production Cloud Run
         id: deploy
+        env:
+          IMAGE_DIGEST: ${{ needs.build-and-attest.outputs.image_digest }}
         run: |
-          SERVICE_URL="$(./scripts/gcp/deploy-env.sh --env prod --image "${{ needs.build-and-attest.outputs.image_digest }}" --skip-uptime)"
+          SERVICE_URL="$(./scripts/gcp/deploy-env.sh --env prod --image "${IMAGE_DIGEST}" --skip-uptime)"
           echo "service_url=${SERVICE_URL}" >> "${GITHUB_OUTPUT}"
 
       - name: Run Production smoke test (Access gate + HTTP + REST API + WebSocket)
+        env:
+          TARGET_URL: ${{ steps.deploy.outputs.service_url }}
         run: |
           ACCESS_CODE="$(gcloud secrets versions access latest --secret=wiki-chase-access-code --project="${GCP_PROJECT_ID}" --quiet)"
           echo "::add-mask::${ACCESS_CODE}"
-          WIKI_CHASE_ACCESS_CODE="${ACCESS_CODE}" ./scripts/gcp/smoke-test.sh "${{ steps.deploy.outputs.service_url }}"
+          WIKI_CHASE_ACCESS_CODE="${ACCESS_CODE}" ./scripts/gcp/smoke-test.sh "${TARGET_URL}"

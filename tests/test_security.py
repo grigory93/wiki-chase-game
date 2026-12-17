@@ -361,16 +361,50 @@ def test_frontend_js_modules_have_valid_es_syntax() -> None:
     gate_js_url = (js_dir / "access_gate.js").as_uri()
     gate_script = (
         'import assert from "node:assert/strict";'
-        f"import {{ extractFragmentAccessCode, hasCodeFragment }} from {json.dumps(gate_js_url)};"
+        f"import {{ extractFragmentAccessCode, hasCodeFragment, runBrowserFragmentUnlock }} "
+        f"from {json.dumps(gate_js_url)};"
         'assert.equal(hasCodeFragment("#gate-main"), false);'
         'assert.equal(extractFragmentAccessCode("#gate-main"), null);'
         'assert.equal(hasCodeFragment(""), false);'
         'assert.equal(extractFragmentAccessCode("#code=my%2Bsecret-123"), "my+secret-123");'
+        'assert.equal(extractFragmentAccessCode("#CODE=UpperCase-1"), "UpperCase-1");'
         'assert.equal(extractFragmentAccessCode("#foo=1&code=pass%20phrase"), "pass phrase");'
         'assert.equal(hasCodeFragment("#code="), true);'
         'assert.equal(extractFragmentAccessCode("#code="), null);'
         'assert.equal(hasCodeFragment("#code=%E0%A4%A"), true);'
         'assert.equal(typeof extractFragmentAccessCode("#code=%E0%A4%A"), "string");'
+        # Mock DOM test for runBrowserFragmentUnlock()
+        "let replacedUrl = null; let redirectedTo = null; let fetchCalls = 0;"
+        'const btn = { disabled: false, textContent: "Continue" };'
+        'const err = { hidden: true, textContent: "" };'
+        "globalThis.window = {"
+        '  location: { pathname: "/", search: "?code=legacy&keep=1", hash: "#CODE=valid-pass",'
+        "    replace: (u) => { redirectedTo = u; } },"
+        "  history: { replaceState: (_s, _t, u) => { replacedUrl = u; } },"
+        "};"
+        "globalThis.document = {"
+        '  body: { dataset: { gateMode: "passcode" } },'
+        '  getElementById: (id) => (id === "access-unlock-btn" ? btn '
+        ': id === "access-gate-error" ? err : null),'
+        "};"
+        "globalThis.fetch = async (_u, opts) => {"
+        "  fetchCalls += 1;"
+        '  assert.equal(JSON.parse(opts.body).code, "valid-pass");'
+        "  return { ok: true, json: async () => ({ unlocked: true }) };"
+        "};"
+        "await runBrowserFragmentUnlock();"
+        'assert.equal(replacedUrl, "/?keep=1");'
+        "assert.equal(fetchCalls, 1);"
+        'assert.equal(redirectedTo, "/");'
+        "assert.equal(btn.disabled, true);"
+        # Non-passcode 404 gate scrubs URL without calling fetch
+        "fetchCalls = 0; replacedUrl = null;"
+        'globalThis.window.location = { pathname: "/room/DEAD99", search: "", '
+        'hash: "#code=secret", replace: () => {} };'
+        'globalThis.document.body.dataset.gateMode = "room_not_found";'
+        "await runBrowserFragmentUnlock();"
+        'assert.equal(replacedUrl, "/room/DEAD99");'
+        "assert.equal(fetchCalls, 0);"
     )
     gate_proc = subprocess.run(  # noqa: S603
         [node_bin, "--input-type=module", "-e", gate_script],
@@ -398,9 +432,14 @@ def test_ignore_files_and_secret_scanner_block_terraform_state_and_tokens(
         "*.tfstate",
         "*.tfstate.*",
         "tfplan",
+        "*.tfplan",
         "tfdestroy",
         "*.tfvars",
         "*.tfvars.json",
+        "crash.log",
+        "crash.*.log",
+        ".envrc",
+        "*.env",
         "*.pem",
         "*.key",
         "*credentials*.json",
@@ -455,14 +494,29 @@ def test_ignore_files_and_secret_scanner_block_terraform_state_and_tokens(
     oauth_dir.mkdir()
     fake_oauth = "".join(["ya", "29.", "a0AfH6SM", "x" * 28])
     (oauth_dir / "leak.txt").write_text(f"TOKEN={fake_oauth}\n", encoding="utf-8")
-    assert run_scan(oauth_dir).returncode != 0
+    oauth_res = run_scan(oauth_dir)
+    assert oauth_res.returncode != 0
+    assert fake_oauth not in oauth_res.stderr, "Secret scanner must redact matched token values"
 
-    # Fine-grained GitHub PAT with underscore separator
+    # Fine-grained GitHub PAT with underscore separator + OAuth gho_ + ADC authorized_user JSON
     pat_dir = tmp_path / "pat_case"
     pat_dir.mkdir()
     fake_pat = "".join(["github", "_pat_", "A" * 22, "_", "b" * 59])
     (pat_dir / "leak.txt").write_text(f"GH={fake_pat}\n", encoding="utf-8")
-    assert run_scan(pat_dir).returncode != 0
+    pat_res = run_scan(pat_dir)
+    assert pat_res.returncode != 0
+    assert fake_pat not in pat_res.stderr
+
+    adc_dir = tmp_path / "adc_case"
+    adc_dir.mkdir()
+    adc_json = "".join(['{"type": "', "authorized", "_user", '"}'])
+    (adc_dir / "adc.txt").write_text(adc_json + "\n", encoding="utf-8")
+    assert run_scan(adc_dir).returncode != 0
+
+    tfvars_dir = tmp_path / "tfvars_case"
+    tfvars_dir.mkdir()
+    (tfvars_dir / "prod.tfvars").write_text('billing_account_id = "123"\n', encoding="utf-8")
+    assert run_scan(tfvars_dir).returncode != 0
 
 
 def test_ws_active_room_precheck_join_timeout_strike_limit_and_unjoined_eviction() -> None:
@@ -589,6 +643,30 @@ def test_ws_active_room_precheck_join_timeout_strike_limit_and_unjoined_eviction
             g5.send_json({"type": "join", "nickname": "HostC", "client_token": "tok-c"})
             assert g5.receive_json()["type"] == "room_state"
 
+    # 6. Per-IP WebSocket handshake rate limit blocks rapid connection floods before pool eviction
+    rl_app = create_app(
+        settings=Settings(
+            countdown_seconds=0,
+            min_outgoing_links=1,
+            min_incoming_links=1,
+            ws_connect_rate_limit_per_minute=5,
+        ),
+        wiki_client=FakeWikiClient(),
+    )
+    with TestClient(rl_app) as rl_client:
+        rl_code = rl_client.post("/api/rooms", json={"mode": "solo"}).json()["room_code"]
+        for _ in range(5):
+            with rl_client.websocket_connect(
+                f"/ws/{rl_code}", headers={"x-forwarded-for": "198.51.100.77"}
+            ):
+                pass
+        with pytest.raises(WebSocketDisconnect) as rl_exc:
+            with rl_client.websocket_connect(
+                f"/ws/{rl_code}", headers={"x-forwarded-for": "198.51.100.77"}
+            ):
+                pass
+        assert rl_exc.value.code == 1008
+
 
 def test_cicd_workflows_sha_pinned_and_terraform_wif_iam_hardened() -> None:
     """Public-repo CI/CD actions must be SHA-pinned and WIF/Cloud Run IAM tightly scoped."""
@@ -599,7 +677,7 @@ def test_cicd_workflows_sha_pinned_and_terraform_wif_iam_hardened() -> None:
 
     repo_root = Path(__file__).resolve().parents[1]
     workflows_dir = repo_root / ".github" / "workflows"
-    workflow_files = sorted(workflows_dir.glob("*.yml"))
+    workflow_files = sorted([*workflows_dir.glob("*.yml"), *workflows_dir.glob("*.yaml")])
     assert len(workflow_files) >= 2
 
     sha_pin_re = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$")
@@ -612,26 +690,40 @@ def test_cicd_workflows_sha_pinned_and_terraform_wif_iam_hardened() -> None:
         triggers = wf.get("on") or wf.get(True) or {}
         assert "pull_request_target" not in triggers
 
-        if wf_path.name == "ci.yml":
-            top_perms = wf.get("permissions") or {}
-            assert top_perms.get("id-token") is None
+        top_perms = wf.get("permissions")
+        assert top_perms != "write-all"
+        assert top_perms is None or isinstance(top_perms, dict)
+        for job in (wf.get("jobs") or {}).values():
+            job_perms = job.get("permissions")
+            assert job_perms != "write-all"
+            assert job_perms is None or isinstance(job_perms, dict)
+
+        if wf_path.name != "cd.yml":
+            assert (top_perms or {}).get("id-token") is None
             for job in (wf.get("jobs") or {}).values():
-                job_perms = job.get("permissions") or {}
-                assert job_perms.get("id-token") is None
+                assert (job.get("permissions") or {}).get("id-token") is None
 
         if wf_path.name == "cd.yml":
+            assert (wf.get("concurrency") or {}).get("group") == "gcp-cd-deploy"
             deploy_prod = (wf.get("jobs") or {}).get("deploy-prod") or {}
             env_cfg = deploy_prod.get("environment")
             env_name = env_cfg.get("name") if isinstance(env_cfg, dict) else env_cfg
             assert env_name == "production", "cd.yml deploy-prod must gate on production env"
 
         for job_name, job in (wf.get("jobs") or {}).items():
+            job_uses = job.get("uses")
+            if job_uses is not None and not str(job_uses).startswith("./"):
+                assert sha_pin_re.match(str(job_uses)), (
+                    f"Unpinned reusable workflow in {wf_path.name} ({job_name}): {job_uses}"
+                )
             for step in job.get("steps") or []:
                 uses = step.get("uses")
                 if uses is not None:
                     assert sha_pin_re.match(uses), (
                         f"Unpinned GitHub Action in {wf_path.name} ({job_name}): {uses}"
                     )
+                    if str(uses).startswith("actions/checkout@"):
+                        assert (step.get("with") or {}).get("persist-credentials") is False
 
     dependabot_path = repo_root / ".github" / "dependabot.yml"
     assert dependabot_path.is_file(), "Missing .github/dependabot.yml for SHA-pinned action updates"

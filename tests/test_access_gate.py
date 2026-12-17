@@ -600,10 +600,13 @@ def test_global_unlock_surge_blocks_botnet_and_ipv6_48_without_locking_out_clean
 @pytest.mark.asyncio
 async def test_concurrent_same_subnet_guesses_deduplicated_during_global_surge(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import asyncio
 
     import httpx
+
+    from wiki_chase.access_gate import _PasscodeAccessGate
 
     secret_file = tmp_path / "code"
     secret_file.write_text("surge-secret-2026\n", encoding="utf-8")
@@ -616,7 +619,7 @@ async def test_concurrent_same_subnet_guesses_deduplicated_during_global_surge(
     app = create_app(settings=settings, wiki_client=FakeWikiClient())
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="https://testserver") as aclient:
-        # Trigger global surge (100 failures across 12 /24 blocks)
+        # Trigger global surge (108 failures across 12 /24 blocks)
         for s_idx in range(1, 13):
             for att in range(1, 10):
                 await aclient.post(
@@ -625,17 +628,93 @@ async def test_concurrent_same_subnet_guesses_deduplicated_during_global_surge(
                     headers={"x-forwarded-for": f"198.{s_idx}.50.1"},
                 )
 
-        # Fire 5 simultaneous wrong guesses from 5 distinct /64s inside ONE /48 allocation;
-        # because mismatched file secret triggers asyncio.to_thread refresh, requests 2..5
-        # arrive while request 1 is in-flight and all 5 return 429 with zero escape.
-        responses = await asyncio.gather(
+        # Wrap _verify_passcode with an async barrier so Request 1 genuinely suspends mid-flight
+        # while Requests 2..5 from sibling /64s in the SAME /48 submit the VALID passcode.
+        # Without _in_flight_surge_subnets, Requests 2..5 would verify the valid passcode -> 200!
+        orig_verify = _PasscodeAccessGate._verify_passcode
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        verify_calls = 0
+
+        async def _controlled_verify(
+            self_gate: _PasscodeAccessGate, submitted: str
+        ) -> tuple[bool, str | None]:
+            nonlocal verify_calls
+            verify_calls += 1
+            entered.set()
+            await release.wait()
+            return await orig_verify(self_gate, submitted)
+
+        monkeypatch.setattr(_PasscodeAccessGate, "_verify_passcode", _controlled_verify)
+
+        task_1 = asyncio.create_task(
+            aclient.post(
+                "/access/unlock",
+                json={"code": "wrong-in-flight-1"},
+                headers={"x-forwarded-for": "2001:db8:aaaa:0001::1"},
+            )
+        )
+        await entered.wait()
+
+        # Requests 2..5 arrive from distinct /64s inside 2001:db8:aaaa::/48 WITH VALID PASSCODE
+        sibling_responses = await asyncio.gather(
             *[
                 aclient.post(
                     "/access/unlock",
-                    json={"code": f"concurrent-guess-{i}"},
+                    json={"code": "surge-secret-2026"},
                     headers={"x-forwarded-for": f"2001:db8:aaaa:{i:04x}::1"},
                 )
-                for i in range(1, 6)
+                for i in range(2, 6)
             ]
         )
-        assert all(r.status_code == 429 for r in responses)
+        release.set()
+        resp_1 = await task_1
+
+        assert verify_calls == 1
+        assert resp_1.status_code == 429
+        assert all(r.status_code == 429 for r in sibling_responses)
+
+
+def test_subthreshold_ipv6_48_pacing_and_multi_header_xff_coalescing() -> None:
+    with _make_app_client(access_code="real-pass-2026") as client:
+        # 1. Sub-threshold IPv6 /48 pacing (below global 100 surge, 1 attempt per /64):
+        # hits baseline _coarse_subnet_limiter on attempt 20 -> 429 across the entire /48.
+        for idx in range(1, 20):
+            r = client.post(
+                "/access/unlock",
+                json={"code": f"sub-guess-{idx}"},
+                headers={"x-forwarded-for": f"2001:db8:cafe:{idx:04x}::1"},
+            )
+            assert r.status_code == 401
+
+        twentieth = client.post(
+            "/access/unlock",
+            json={"code": "sub-guess-20"},
+            headers={"x-forwarded-for": "2001:db8:cafe:0020::1"},
+        )
+        assert twentieth.status_code == 429
+
+        blocked_valid_same_48 = client.post(
+            "/access/unlock",
+            json={"code": "real-pass-2026"},
+            headers={"x-forwarded-for": "2001:db8:cafe:ffff::1"},
+        )
+        assert blocked_valid_same_48.status_code == 429
+
+        # 2. Multi-header X-Forwarded-For spoofing: attacker sends forged first XFF header
+        # while proxy appends real client IP in a second XFF header tuple.
+        for idx in range(1, 11):
+            client.post(
+                "/access/unlock",
+                json={"code": f"xff-bad-{idx}"},
+                headers={"x-forwarded-for": "203.0.113.88"},
+            )
+        spoofed_multi_xff = client.post(
+            "/access/unlock",
+            json={"code": "real-pass-2026"},
+            headers=[
+                ("x-forwarded-for", "192.0.2.99"),
+                ("x-forwarded-for", "203.0.113.88"),
+            ],
+        )
+        assert spoofed_multi_xff.status_code == 429
