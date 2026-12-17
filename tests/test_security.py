@@ -463,3 +463,128 @@ def test_ignore_files_and_secret_scanner_block_terraform_state_and_tokens(
     fake_pat = "".join(["github", "_pat_", "A" * 22, "_", "b" * 59])
     (pat_dir / "leak.txt").write_text(f"GH={fake_pat}\n", encoding="utf-8")
     assert run_scan(pat_dir).returncode != 0
+
+
+def test_ws_active_room_precheck_join_timeout_strike_limit_and_unjoined_eviction() -> None:
+    import time
+
+    import pytest
+    from starlette.websockets import WebSocketDisconnect
+
+    settings = Settings(
+        countdown_seconds=0,
+        min_outgoing_links=1,
+        min_incoming_links=1,
+        ws_join_timeout_seconds=0.25,
+        max_ws_prejoin_errors=3,
+        max_ws_unjoined_per_room=2,
+        max_ws_unjoined_global=4,
+        max_ws_connections_per_room=3,
+    )
+    app = create_app(settings=settings, wiki_client=FakeWikiClient())
+
+    with TestClient(app) as client:
+        # 1. Non-existent room rejected before accept() even when access gate is disabled
+        with pytest.raises(WebSocketDisconnect) as bogus_exc:
+            with client.websocket_connect("/ws/FAKE99"):
+                pass
+        assert bogus_exc.value.code == 1008
+
+        code = client.post("/api/rooms", json={"mode": "two_team"}).json()["room_code"]
+        code2 = client.post("/api/rooms", json={"mode": "solo"}).json()["room_code"]
+
+        # 2. Idle unjoined socket times out after ws_join_timeout_seconds -> JOIN_TIMEOUT + 1008
+        t0 = time.monotonic()
+        with client.websocket_connect(f"/ws/{code}") as idle_ws:
+            timeout_msg = idle_ws.receive_json()
+            assert timeout_msg["type"] == "error"
+            assert timeout_msg["code"] == "JOIN_TIMEOUT"
+            with pytest.raises(WebSocketDisconnect) as timeout_close:
+                idle_ws.receive_json()
+            assert timeout_close.value.code == 1008
+        assert (time.monotonic() - t0) < 1.5
+
+        # 3. Binary frames & pre-join errors count toward max_ws_prejoin_errors (3 strikes -> 1008)
+        with client.websocket_connect(f"/ws/{code}") as strike_ws:
+            strike_ws.send_bytes(b"\x00\x01")
+            e1 = strike_ws.receive_json()
+            assert e1["code"] == "INVALID_MESSAGE"
+
+            strike_ws.send_json({"type": "navigate"})
+            e2 = strike_ws.receive_json()
+            assert e2["code"] == "NOT_JOINED"
+
+            strike_ws.send_text("{bad-json")
+            e3 = strike_ws.receive_json()
+            assert e3["code"] == "INVALID_MESSAGE"
+
+            with pytest.raises(WebSocketDisconnect) as strike_close:
+                strike_ws.receive_json()
+            assert strike_close.value.code == 1008
+
+        # 4. Unjoined flood cannot block real players or 4001 duplicate-tab takeover:
+        # oldest unjoined socket is evicted when max_ws_unjoined_per_room (2) is exceeded.
+        with (
+            client.websocket_connect(f"/ws/{code}") as unjoined_1,
+            client.websocket_connect(f"/ws/{code}") as unjoined_2,
+        ):
+            with client.websocket_connect(f"/ws/{code}") as real_p1:
+                # Connecting real_p1 evicted oldest unjoined_1 with 1008
+                with pytest.raises(WebSocketDisconnect) as evict_exc:
+                    unjoined_1.receive_json()
+                assert evict_exc.value.code == 1008
+
+                real_p1.send_json({"type": "join", "nickname": "Alice", "client_token": "tok-1"})
+                assert real_p1.receive_json()["type"] == "room_state"
+
+                # Duplicated tab for Alice still supersedes cleanly with 4001
+                with client.websocket_connect(f"/ws/{code}") as dup_p1:
+                    dup_p1.send_json({"type": "join", "nickname": "Alice", "client_token": "tok-1"})
+                    assert dup_p1.receive_json()["type"] == "room_state"
+                    with pytest.raises(WebSocketDisconnect) as sup_exc:
+                        real_p1.receive_json()
+                    assert sup_exc.value.code == 4001
+
+                    # Fill remaining joined slots up to max_ws_connections_per_room (3)
+                    with (
+                        client.websocket_connect(f"/ws/{code}") as p2,
+                        client.websocket_connect(f"/ws/{code}") as p3,
+                    ):
+                        p2.send_json({"type": "join", "nickname": "Bob", "client_token": "tok-2"})
+                        assert p2.receive_json()["type"] == "room_state"
+                        p3.send_json({"type": "join", "nickname": "Cara", "client_token": "tok-3"})
+                        assert p3.receive_json()["type"] == "room_state"
+
+                        # unjoined_2 was evicted to keep joined + unjoined <= 3; now 3 joined = cap
+                        with pytest.raises(WebSocketDisconnect):
+                            unjoined_2.receive_json()
+
+                        with pytest.raises(WebSocketDisconnect) as cap_exc:
+                            with client.websocket_connect(f"/ws/{code}"):
+                                pass
+                        assert cap_exc.value.code == 1008
+
+                        # Separate room code2 on the same instance remains completely unaffected!
+                        with client.websocket_connect(f"/ws/{code2}") as other_ws:
+                            other_ws.send_json(
+                                {"type": "join", "nickname": "Solo", "client_token": "tok-solo"}
+                            )
+                            assert other_ws.receive_json()["type"] == "room_state"
+
+        # 5. Global unjoined cap (4 across rooms) evicts oldest unjoined socket across rooms
+        r_a = client.post("/api/rooms", json={"mode": "two_team"}).json()["room_code"]
+        r_b = client.post("/api/rooms", json={"mode": "two_team"}).json()["room_code"]
+        r_c = client.post("/api/rooms", json={"mode": "two_team"}).json()["room_code"]
+        with (
+            client.websocket_connect(f"/ws/{r_a}") as g1,
+            client.websocket_connect(f"/ws/{r_a}") as _g2,
+            client.websocket_connect(f"/ws/{r_b}") as _g3,
+            client.websocket_connect(f"/ws/{r_b}") as _g4,
+            client.websocket_connect(f"/ws/{r_c}") as g5,
+        ):
+            # 5th global unjoined socket evicted g1 (oldest across all rooms) with 1008
+            with pytest.raises(WebSocketDisconnect) as global_evict:
+                g1.receive_json()
+            assert global_evict.value.code == 1008
+            g5.send_json({"type": "join", "nickname": "HostC", "client_token": "tok-c"})
+            assert g5.receive_json()["type"] == "room_state"

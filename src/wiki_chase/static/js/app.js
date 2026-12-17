@@ -253,6 +253,16 @@ function connectWebSocket(nickname) {
       showStatus("This game is open in another tab. Close this tab or reload to take over.");
       return;
     }
+    if (!roomState) {
+      ws = null;
+      const errEl = document.getElementById("room-join-error");
+      if (errEl && (errEl.hidden || !errEl.textContent)) {
+        errEl.textContent = "Room does not exist or could not be joined. Check the link and retry.";
+        errEl.hidden = false;
+        showView("join");
+      }
+      return;
+    }
     showStatus("Connection lost — reconnecting…");
     reconnectTimer = window.setTimeout(() => {
       reconnectDelayMs = Math.min(reconnectDelayMs * 1.6, 6000);
@@ -370,6 +380,9 @@ function handleError(msg) {
   const phase = roomState?.phase;
   if (!roomState || views.join.hidden === false) {
     const errEl = document.getElementById("room-join-error");
+    if (msg.code === "JOIN_TIMEOUT" && !errEl.hidden && errEl.textContent) {
+      return;
+    }
     errEl.textContent = msg.message;
     errEl.hidden = false;
     showView("join");

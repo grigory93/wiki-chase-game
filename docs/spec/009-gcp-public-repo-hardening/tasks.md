@@ -38,16 +38,16 @@ Source plan: [plan.md](./plan.md)
   - **Verify:** RED → GREEN `.venv/bin/pytest tests/test_access_gate.py tests/test_security.py tests/test_api_and_ws.py -v` and Node unit tests for `extractFragmentAccessCode`.
   - **Files:** `src/wiki_chase/config.py`, `src/wiki_chase/access_gate.py`, `src/wiki_chase/templates/access_gate.html`, `src/wiki_chase/static/js/access_gate.js`, `scripts/gcp/access-code.sh`, `scripts/gcp/smoke-test.sh`, `tests/test_access_gate.py`, `tests/test_api_and_ws.py`, `tests/test_security.py`
 
-- [ ] **Task 5: WebSocket Pre-Join Timeout, Strike Limit & Per-Room Concurrency Cap**
+- [x] **Task 5: WebSocket Pre-Join Timeout, Strike Limit & Per-Room Concurrency Cap**
   - **Acceptance:**
-    - `Settings` adds `ws_join_timeout_seconds` (`10.0`), `max_ws_connections_per_room` (`28`), and `max_ws_prejoin_errors` (`3`).
-    - `RoomConnectionManager` enforces `try_acquire_socket` / `release_socket` per room so excess connections above `max_ws_connections_per_room` close with `1008` without starving other rooms or the 100-slot Cloud Run ceiling.
-    - Unjoined WebSockets time out with `JOIN_TIMEOUT` + close `1008` after `ws_join_timeout_seconds` or after `max_ws_prejoin_errors` invalid pre-join frames.
+    - `Settings` adds `ws_join_timeout_seconds` (`10.0`), `max_ws_connections_per_room` (`28`), `max_ws_unjoined_per_room` (`8`), `max_ws_unjoined_global` (`24`), and `max_ws_prejoin_errors` (`3`).
+    - `RoomConnectionManager` enforces `acquire_unjoined_socket` / `release_unjoined_socket` with separate unjoined vs. joined pools so unjoined floods evict oldest unjoined sockets (`1008`) without starving 20-player rooms, `4001` duplicate-tab takeover, other rooms, or the 100-slot Cloud Run ceiling.
+    - Non-existent rooms are rejected pre-`accept()` (`1008`), and unjoined WebSockets time out with `JOIN_TIMEOUT` + close `1008` after `ws_join_timeout_seconds` or after `max_ws_prejoin_errors` invalid pre-join frames.
   - **Verify:** RED → GREEN `.venv/bin/pytest tests/test_security.py tests/test_api_and_ws.py tests/test_review_regressions.py -v`.
-  - **Files:** `src/wiki_chase/config.py`, `src/wiki_chase/ws_manager.py`, `src/wiki_chase/main.py`, `tests/test_security.py`
+  - **Files:** `src/wiki_chase/config.py`, `src/wiki_chase/ws_manager.py`, `src/wiki_chase/main.py`, `src/wiki_chase/static/js/app.js`, `tests/test_security.py`
 
 ### Checkpoint 2: Application Runtime Hardening
-- [ ] Full Python + Node test suite and Ruff lint/format checks pass cleanly.
+- [x] Full Python + Node test suite and Ruff lint/format checks pass cleanly.
 
 ---
 

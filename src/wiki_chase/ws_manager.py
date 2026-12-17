@@ -6,6 +6,7 @@ import asyncio
 import logging
 import math
 import time
+from collections import OrderedDict
 from typing import Any
 
 from fastapi import WebSocket
@@ -218,11 +219,75 @@ class RoomConnectionManager:
     def __init__(self, room_manager: RoomManager) -> None:
         self._rooms = room_manager
         self._connections: dict[str, dict[str, WebSocket]] = {}
+        self._unjoined_global: OrderedDict[WebSocket, str] = OrderedDict()
+        self._unjoined_by_room: dict[str, OrderedDict[WebSocket, None]] = {}
         self._tasks: dict[str, list[asyncio.Task[None]]] = {}
         self._last_scroll_at: dict[str, float] = {}
 
+    async def _evict_unjoined_socket(self, evicted_ws: WebSocket, evicted_code: str) -> None:
+        self._unjoined_global.pop(evicted_ws, None)
+        room_bucket = self._unjoined_by_room.get(evicted_code)
+        if room_bucket is not None:
+            room_bucket.pop(evicted_ws, None)
+            if not room_bucket:
+                self._unjoined_by_room.pop(evicted_code, None)
+        try:
+            await evicted_ws.close(code=1008)
+        except Exception:  # noqa: BLE001
+            logger.debug("Ignored error closing evicted unjoined WebSocket in %s", evicted_code)
+
+    async def acquire_unjoined_socket(
+        self,
+        room_code: str,
+        websocket: WebSocket,
+        *,
+        max_per_room: int,
+        max_unjoined_per_room: int,
+        max_unjoined_global: int,
+    ) -> bool:
+        """Admit a handshaking socket, evicting oldest unjoined sockets before rejecting."""
+        code = room_code.upper()
+        joined_count = len(self._connections.get(code, {}))
+        room_unjoined = self._unjoined_by_room.setdefault(code, OrderedDict())
+
+        if joined_count >= max_per_room and not room_unjoined:
+            self._unjoined_by_room.pop(code, None)
+            return False
+
+        while room_unjoined and (
+            len(room_unjoined) >= max_unjoined_per_room
+            or (joined_count + len(room_unjoined)) >= max_per_room
+        ):
+            oldest_ws = next(iter(room_unjoined))
+            await self._evict_unjoined_socket(oldest_ws, code)
+            room_unjoined = self._unjoined_by_room.setdefault(code, OrderedDict())
+
+        if (joined_count + len(room_unjoined)) >= max_per_room:
+            if not room_unjoined:
+                self._unjoined_by_room.pop(code, None)
+            return False
+
+        while self._unjoined_global and len(self._unjoined_global) >= max_unjoined_global:
+            oldest_global_ws, oldest_code = next(iter(self._unjoined_global.items()))
+            await self._evict_unjoined_socket(oldest_global_ws, oldest_code)
+            room_unjoined = self._unjoined_by_room.setdefault(code, OrderedDict())
+
+        room_unjoined[websocket] = None
+        self._unjoined_global[websocket] = code
+        return True
+
+    def release_unjoined_socket(self, room_code: str, websocket: WebSocket) -> None:
+        code = room_code.upper()
+        self._unjoined_global.pop(websocket, None)
+        room_bucket = self._unjoined_by_room.get(code)
+        if room_bucket is not None:
+            room_bucket.pop(websocket, None)
+            if not room_bucket:
+                self._unjoined_by_room.pop(code, None)
+
     async def register(self, room_code: str, player_id: str, websocket: WebSocket) -> None:
         code = room_code.upper()
+        self.release_unjoined_socket(code, websocket)
         room_conns = self._connections.setdefault(code, {})
         # Remove any stray binding of this websocket to another player_id
         for pid, existing_ws in list(room_conns.items()):
