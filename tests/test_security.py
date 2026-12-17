@@ -58,6 +58,7 @@ def test_versioned_assets_are_immutable_and_pages_revalidate() -> None:
             "race.js",
             "trace.js",
             "link_nav.js",
+            "target_matches.js",
             "previews.js",
             "session.js",
             "celebration.js",
@@ -328,3 +329,29 @@ def test_frontend_js_modules_have_valid_es_syntax() -> None:
         check=False,
     )
     assert unit_proc.returncode == 0, f"safeWikimediaThumbUrl check failed: {unit_proc.stderr}"
+
+    # Unit-check parseTargetWords (stop words, clitics, combining marks, fallback, dedup) in Node
+    matches_url = (js_dir / "target_matches.js").as_uri()
+    matches_script = (
+        'import assert from "node:assert/strict";'
+        f"import {{ parseTargetWords }} from {json.dumps(matches_url)};"
+        'assert.deepEqual(parseTargetWords("Closed-loop controller"), '
+        '["closed", "loop", "controller"]);'
+        'assert.deepEqual(parseTargetWords("Battle of the Bulge (1944)"), '
+        '["battle", "bulge", "1944"]);'
+        'assert.deepEqual(parseTargetWords("Newton\'s laws of motion"), '
+        '["newton", "laws", "motion"]);'
+        'assert.deepEqual(parseTargetWords("Rubik\u2019s Cube"), ["rubik", "cube"]);'
+        'assert.deepEqual(parseTargetWords("Vitamin C"), ["vitamin", "c"]);'
+        'assert.deepEqual(parseTargetWords("Cafe\u0301 society"), ["cafe\u0301", "society"]);'
+        'assert.deepEqual(parseTargetWords("It"), ["it"]);'
+        'assert.deepEqual(parseTargetWords("Loop-de-loop"), ["loop", "de"]);'
+        'assert.deepEqual(parseTargetWords("   "), []);'
+    )
+    matches_proc = subprocess.run(  # noqa: S603
+        [node_bin, "--input-type=module", "-e", matches_script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert matches_proc.returncode == 0, f"parseTargetWords check failed: {matches_proc.stderr}"

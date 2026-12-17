@@ -157,6 +157,7 @@ class TeamState(BaseModel):
     meeting_url: str | None = None
     notes: str | None = None
     driver_player_id: str | None = None
+    draft_pick_title: str | None = None
     picked_title: str | None = None
     picked_display_title: str | None = None
     picked_raw_norm: str | None = None

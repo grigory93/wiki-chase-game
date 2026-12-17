@@ -10,6 +10,7 @@
  */
 
 import { LinkNavigator } from "./link_nav.js";
+import { TargetMatchesController } from "./target_matches.js";
 import { clearTraceCache, formatMs, safeWikiUrl } from "./trace.js";
 
 const ALERT_PRIORITY = {
@@ -86,6 +87,19 @@ export class RaceViewController {
       onJumpSection: (sectionId) => this.jumpToSection(sectionId),
       scrollContainer: this.ownScrollEl,
       articleBody: this.ownBodyEl,
+    });
+
+    this.targetMatches = new TargetMatchesController({
+      scrollContainer: this.ownScrollEl,
+      articleBody: this.ownBodyEl,
+      liveAnnouncerEl: this.liveAnnouncerEl,
+      onWillJumpToMatch: () => {
+        this._pauseViewerScrollSync();
+        const wasMobileOpen =
+          this.linkNav._isMobileViewport() && this.linkNav.isMobileOpen;
+        this.linkNav.closeMobileDrawerIfOpen();
+        return wasMobileOpen;
+      },
     });
 
     this._bindEvents();
@@ -356,6 +370,8 @@ export class RaceViewController {
     this._setOppPill("Active", "");
     this.clearPaneError();
     this.linkNav.reset();
+    this.linkNav.setActiveTab("links");
+    this.targetMatches.reset();
 
     clearTraceCache(document.getElementById("minimap-own"));
     this._syncInteractiveControls();
@@ -429,7 +445,7 @@ export class RaceViewController {
         (activeEl === document.body ||
           focusInPingToast ||
           this.ownBodyEl.contains(activeEl) ||
-          this.linkNav.panelEl?.contains(activeEl) ||
+          this.linkNav.bodyEl?.contains(activeEl) ||
           minimapOwnEl?.contains(activeEl) ||
           activeEl === this.backBtn)
     );
@@ -471,6 +487,7 @@ export class RaceViewController {
       linkStates: this.currentLinkStates,
       suggestions: this.currentSuggestions,
     });
+    this.targetMatches.indexArticle();
     this._syncInteractiveControls();
 
     if (this.liveAnnouncerEl) {

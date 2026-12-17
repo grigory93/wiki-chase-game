@@ -81,6 +81,11 @@ export class LinkNavigator {
     this.expandAllBtn = document.getElementById("btn-expand-all-links");
     this.summaryEl = document.getElementById("link-nav-summary");
     this.bodyEl = document.getElementById("link-nav-body");
+    this.matchesBodyEl = document.getElementById("matches-nav-body");
+    this.tabLinksBtn = document.getElementById("tab-page-links");
+    this.tabMatchesBtn = document.getElementById("tab-matches");
+    this.sectionActionsEl = document.getElementById("link-nav-section-actions");
+    this.activeTab = "links";
     this.resizerEl = document.getElementById("link-nav-resizer");
     this.workspaceEl = document.getElementById("race-workspace");
     this._widthSheet = null;
@@ -197,6 +202,23 @@ export class LinkNavigator {
     }
   }
 
+  setActiveTab(tabName) {
+    const next = tabName === "matches" ? "matches" : "links";
+    this.activeTab = next;
+    const isLinks = next === "links";
+    if (this.tabLinksBtn) {
+      this.tabLinksBtn.setAttribute("aria-selected", String(isLinks));
+      this.tabLinksBtn.tabIndex = isLinks ? 0 : -1;
+    }
+    if (this.tabMatchesBtn) {
+      this.tabMatchesBtn.setAttribute("aria-selected", String(!isLinks));
+      this.tabMatchesBtn.tabIndex = !isLinks ? 0 : -1;
+    }
+    if (this.bodyEl) this.bodyEl.hidden = !isLinks;
+    if (this.matchesBodyEl) this.matchesBodyEl.hidden = isLinks;
+    if (this.sectionActionsEl) this.sectionActionsEl.hidden = !isLinks;
+  }
+
   _isMobileViewport() {
     return Boolean(this.mediaQuery?.matches);
   }
@@ -229,6 +251,28 @@ export class LinkNavigator {
     this.expandAllBtn?.addEventListener("click", () => {
       this.expandAll();
     });
+
+    const tabs = [this.tabLinksBtn, this.tabMatchesBtn].filter(Boolean);
+    for (const tab of tabs) {
+      tab.addEventListener("click", () => {
+        this.setActiveTab(tab === this.tabMatchesBtn ? "matches" : "links");
+      });
+      tab.addEventListener("keydown", (event) => {
+        if (tabs.length < 2) return;
+        const idx = tabs.indexOf(tab);
+        let nextIdx = null;
+        if (event.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+        else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        else if (event.key === "Home") nextIdx = 0;
+        else if (event.key === "End") nextIdx = tabs.length - 1;
+        if (nextIdx !== null) {
+          event.preventDefault();
+          const nextTab = tabs[nextIdx];
+          this.setActiveTab(nextTab === this.tabMatchesBtn ? "matches" : "links");
+          nextTab.focus();
+        }
+      });
+    }
 
     this.backdropEl?.addEventListener("click", () => {
       this._setMobileDrawerOpen(false, { restoreFocus: true });

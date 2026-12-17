@@ -203,6 +203,7 @@ async def _dispatch_ws_message(
         "host_reshuffle_teams",
         "host_rename_teams",
         "team_handoff_driver",
+        "pick_draft",
     }:
         if not action_limiter.allow(player_id):
             raise RoomError("RATE_LIMITED", "Too many rapid actions. Please slow down.")
@@ -227,6 +228,15 @@ async def _dispatch_ws_message(
         target_pid = str(raw.get("target_player_id") or "")[:64]
         room = room_manager.handoff_driver(code, player_id, target_pid)
         await ws_manager.broadcast_room_state(room)
+
+    elif msg_type == "pick_draft":
+        room, team_id, changed = room_manager.set_draft_pick(
+            code,
+            player_id,
+            str(raw.get("title") or "")[:512],
+        )
+        if changed:
+            await ws_manager.broadcast_team_room_state(room, team_id, exclude_player_id=player_id)
 
     elif msg_type == "pick_page":
         # Each pick costs upstream Wikipedia calls; throttle per player like the HTTP endpoints.

@@ -2117,23 +2117,6 @@ progress.hop-progress:indeterminate::-moz-progress-bar {
   border-bottom: 1px solid var(--border-default);
 }
 
-.link-nav-heading-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  min-width: 0;
-}
-
-.link-nav-title {
-  margin: 0;
-  font-size: 0.74rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-primary);
-  white-space: nowrap;
-}
-
 .link-nav-count-pill {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -3336,6 +3319,339 @@ progress.hop-progress:indeterminate::-moz-progress-bar {
     min-height: 16rem;
     max-height: 80dvh;
   }
+}
+
+/* ---------- UI Clarity: Header Player Pill, Self Chip & Driver Pick ---------- */
+.brand-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.brand-player-pill {
+  background: var(--chrome-elevated);
+  color: var(--chrome-text);
+  font-weight: 600;
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.player-chip.is-self {
+  border-color: var(--team-a);
+  background: color-mix(in srgb, var(--team-a) 7%, var(--bg-surface));
+}
+
+.tag-self {
+  background: color-mix(in srgb, var(--team-a) 14%, transparent);
+  color: var(--team-a);
+  border: 1px solid color-mix(in srgb, var(--team-a) 30%, transparent);
+}
+
+.pick-kicker-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin-bottom: 0.15rem;
+}
+
+.pick-driver-prompt {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+/* ---------- Sidebar Tabs (Page Links | Matches) ---------- */
+.sidebar-tabs {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 0.15rem;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.sidebar-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.sidebar-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex: none;
+  padding: 0.32rem 0.42rem 0.38rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.sidebar-tab:hover {
+  color: var(--text-primary);
+  background: var(--bg-subtle);
+}
+
+.sidebar-tab[aria-selected="true"] {
+  color: var(--text-primary);
+}
+
+.sidebar-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0.3rem 0;
+  border-block-end: 2.5px solid var(--team-a);
+}
+
+.sidebar-tab[aria-selected="true"] .link-nav-count-pill {
+  border-color: color-mix(in srgb, var(--team-a) 40%, var(--border-default));
+  color: var(--text-primary);
+}
+
+.link-nav-section-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.22rem;
+}
+
+/* ---------- Matches Tab Panel ---------- */
+.matches-nav-body {
+  padding: 0.55rem 0.6rem;
+}
+
+.matches-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  padding-bottom: 0.45rem;
+  margin-bottom: 0.45rem;
+  border-bottom: 1px solid var(--border-default);
+}
+
+.matches-target-label {
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.btn-text-subtle {
+  flex-shrink: 0;
+  padding: 0.14rem 0.4rem;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-text-subtle:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.matches-word-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.match-word-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+  padding: 0.3rem 0.4rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+}
+
+.match-word-row.is-zero,
+.match-word-row.is-off {
+  opacity: 0.68;
+}
+
+.match-word-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+  flex: 1 1 auto;
+  cursor: pointer;
+  user-select: none;
+}
+
+.match-word-checkbox {
+  width: 0.95rem;
+  height: 0.95rem;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--team-a);
+  cursor: pointer;
+}
+
+.match-swatch {
+  width: 0.72rem;
+  height: 0.72rem;
+  border-radius: 3px;
+  flex-shrink: 0;
+  border: 1px solid rgb(0 0 0 / 0.18);
+}
+
+.match-swatch-0 { background-color: #fde68a; }
+.match-swatch-1 { background-color: #bbf7d0; }
+.match-swatch-2 { background-color: #bae6fd; }
+.match-swatch-3 { background-color: #fbcfe8; }
+.match-swatch-4 { background-color: #ddd6fe; }
+.match-swatch-5 { background-color: #fed7aa; }
+
+.match-word-text {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.match-word-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.18rem;
+  flex-shrink: 0;
+}
+
+.match-word-count {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+  min-width: 1.5rem;
+  text-align: right;
+  padding-right: 0.15rem;
+}
+
+.match-jump-btn {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+
+.match-jump-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.matches-empty-note {
+  margin: 0.65rem 0.15rem 0;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+/* ---------- Target-Word Article Highlights (CSS Custom Highlight API + <mark> fallback) ---------- */
+::highlight(target-word-0) {
+  background-color: #fde68a;
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: #b45309;
+  text-decoration-thickness: 1.5px;
+}
+
+::highlight(target-word-1) {
+  background-color: #bbf7d0;
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: #15803d;
+  text-decoration-thickness: 1.5px;
+}
+
+::highlight(target-word-2) {
+  background-color: #bae6fd;
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: #0369a1;
+  text-decoration-thickness: 1.5px;
+}
+
+::highlight(target-word-3) {
+  background-color: #fbcfe8;
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: #be185d;
+  text-decoration-thickness: 1.5px;
+}
+
+::highlight(target-word-4) {
+  background-color: #ddd6fe;
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: #6d28d9;
+  text-decoration-thickness: 1.5px;
+}
+
+::highlight(target-word-5) {
+  background-color: #fed7aa;
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: #c2410c;
+  text-decoration-thickness: 1.5px;
+}
+
+::highlight(target-match-active) {
+  background-color: #1d4ed8;
+  color: #ffffff;
+  text-decoration: underline;
+  text-decoration-color: #ffffff;
+  text-decoration-thickness: 2px;
+}
+
+mark.target-word-mark {
+  color: inherit;
+  padding: 0 0.06em;
+  border-radius: 2px;
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-thickness: 1.5px;
+}
+
+mark.target-word-color-0 { background-color: #fde68a; text-decoration-color: #b45309; }
+mark.target-word-color-1 { background-color: #bbf7d0; text-decoration-color: #15803d; }
+mark.target-word-color-2 { background-color: #bae6fd; text-decoration-color: #0369a1; }
+mark.target-word-color-3 { background-color: #fbcfe8; text-decoration-color: #be185d; }
+mark.target-word-color-4 { background-color: #ddd6fe; text-decoration-color: #6d28d9; }
+mark.target-word-color-5 { background-color: #fed7aa; text-decoration-color: #c2410c; }
+
+mark.target-word-mark.is-disabled-match {
+  background-color: transparent;
+  color: inherit;
+  text-decoration: none;
+  padding: 0;
+}
+
+mark.target-word-mark.is-active-match {
+  background-color: #1d4ed8;
+  color: #ffffff;
+  text-decoration-color: #ffffff;
 }
 
 @media (prefers-reduced-motion: reduce) {

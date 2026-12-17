@@ -59,6 +59,10 @@ def test_http_health_create_room_search_and_random() -> None:
         room_page = client.get(data["join_url"])
         assert room_page.status_code == 200
         assert "CC BY-SA 4.0" in room_page.text
+        assert 'id="header-player-pill"' in room_page.text
+        assert 'id="pick-driver-badge"' in room_page.text
+        assert 'id="tab-matches"' in room_page.text
+        assert 'id="matches-nav-body"' in room_page.text
 
         search = client.get("/api/wiki/search", params={"q": "ban"})
         assert search.status_code == 200
@@ -205,6 +209,24 @@ def test_html_templates_dom_contract_aria_and_js_element_id_parity() -> None:
     assert room_soup.select_one("#reveal-crossings-summary") is not None
     resizer = room_soup.select_one("#link-nav-resizer")
     assert resizer is not None and resizer.get("role") == "separator"
+
+    # WAI-ARIA tablist / tab / tabpanel contract on sidebar views (Page Links | Matches)
+    tablist = room_soup.select_one("#link-nav-panel .sidebar-tabs")
+    assert tablist is not None and tablist.get("role") == "tablist"
+    tab_links = room_soup.find(id="tab-page-links")
+    tab_matches = room_soup.find(id="tab-matches")
+    panel_links = room_soup.find(id="link-nav-body")
+    panel_matches = room_soup.find(id="matches-nav-body")
+    assert tab_links is not None and tab_links.get("role") == "tab"
+    assert tab_links.get("aria-selected") == "true"
+    assert tab_matches is not None and tab_matches.get("role") == "tab"
+    assert tab_matches.get("aria-selected") == "false"
+    assert panel_links is not None and panel_links.get("role") == "tabpanel"
+    assert panel_links.get("aria-labelledby") == "tab-page-links"
+    assert not panel_links.has_attr("hidden")
+    assert panel_matches is not None and panel_matches.get("role") == "tabpanel"
+    assert panel_matches.get("aria-labelledby") == "tab-matches"
+    assert panel_matches.has_attr("hidden")
     # Assets load from a content-hashed path so browsers never mix fresh HTML with stale JS
     for soup in (landing_soup, room_soup):
         scripts = [s.get("src", "") for s in soup.find_all("script")]
@@ -1033,3 +1055,142 @@ def test_ws_viewer_suggest_link_team_privacy_and_stale_noop() -> None:
                 lambda m: m["type"] == "own_article" and m["node_id"] != opp_art["node_id"],
             )
             assert not any(m["type"] == "teammate_link_ping" for m in opp_msgs)
+
+
+def test_driver_draft_pick_is_team_private_and_clears_on_lock() -> None:
+    """Driver draft picks broadcast to teammates only, reject viewers, and clear on lock."""
+    with _make_client() as client:
+        code = client.post("/api/rooms", json={"mode": "two_team"}).json()["room_code"]
+        with (
+            client.websocket_connect(f"/ws/{code}") as ws1,
+            client.websocket_connect(f"/ws/{code}") as ws2,
+            client.websocket_connect(f"/ws/{code}") as ws3,
+            client.websocket_connect(f"/ws/{code}") as ws4,
+        ):
+            ws1.send_json({"type": "join", "nickname": "Alice", "client_token": "dp-1"})
+            _drain_until(ws1, lambda m: m["type"] == "room_state")
+            ws2.send_json({"type": "join", "nickname": "Bob", "client_token": "dp-2"})
+            _drain_until(ws2, lambda m: m["type"] == "room_state")
+            ws3.send_json({"type": "join", "nickname": "Cara", "client_token": "dp-3"})
+            _drain_until(ws3, lambda m: m["type"] == "room_state")
+            ws4.send_json({"type": "join", "nickname": "Dan", "client_token": "dp-4"})
+            for sock in (ws1, ws2, ws3, ws4):
+                _drain_until(sock, lambda m: m["type"] == "room_state" and len(m["players"]) == 4)
+
+            ws1.send_json({"type": "host_assign_teams"})
+            for sock in (ws1, ws2, ws3, ws4):
+                _drain_until(sock, lambda m: m["phase"] == "TEAM_ASSIGNMENT")
+
+            ws1.send_json({"type": "host_confirm_teams"})
+            st1 = _drain_until(ws1, lambda m: m["phase"] == "PAGE_PICK")[-1]
+            st2 = _drain_until(ws2, lambda m: m["phase"] == "PAGE_PICK")[-1]
+            st3 = _drain_until(ws3, lambda m: m["phase"] == "PAGE_PICK")[-1]
+            st4 = _drain_until(ws4, lambda m: m["phase"] == "PAGE_PICK")[-1]
+
+            sockets = [
+                (ws1, st1["self"], "dp-1"),
+                (ws2, st2["self"], "dp-2"),
+                (ws3, st3["self"], "dp-3"),
+                (ws4, st4["self"], "dp-4"),
+            ]
+            team_a = [(w, s, t) for w, s, t in sockets if s["team_id"] == "A"]
+            team_b = [(w, s, t) for w, s, t in sockets if s["team_id"] == "B"]
+            # Pick the 2-player team without the Host so reconnecting its Viewer never ends the room
+            duo, opp = (
+                (team_a, team_b)
+                if all(not s["is_host"] for _, s, _ in team_a)
+                else (team_b, team_a)
+            )
+            duo_drv_ws, duo_drv_self, _ = next((w, s, t) for w, s, t in duo if s["is_driver"])
+            duo_view_ws, duo_view_self, duo_view_tok = next(
+                (w, s, t) for w, s, t in duo if not s["is_driver"]
+            )
+            assert duo_view_self["is_host"] is False
+            opp_drv_ws, opp_drv_self, _ = next((w, s, t) for w, s, t in opp if s["is_driver"])
+            duo_tid = duo_drv_self["team_id"]
+            opp_tid = opp_drv_self["team_id"]
+
+            # Viewer cannot send pick_draft
+            duo_view_ws.send_json({"type": "pick_draft", "title": "Banana"})
+            err = duo_view_ws.receive_json()
+            assert err["type"] == "error"
+            assert err["code"] == "NOT_DRIVER"
+
+            # Driver broadcasts draft pick -> teammate Viewer receives it in room_state
+            duo_drv_ws.send_json({"type": "pick_draft", "title": "  Closed-loop   controller  "})
+            view_state = _drain_until(
+                duo_view_ws,
+                lambda m: (
+                    m["type"] == "room_state"
+                    and m["teams"][duo_tid]["draft_pick_title"] == "Closed-loop controller"
+                ),
+            )[-1]
+            assert view_state["teams"][opp_tid]["draft_pick_title"] is None
+
+            # Reconnecting non-host teammate immediately sees current draft_pick_title
+            with client.websocket_connect(f"/ws/{code}") as reconnect_ws:
+                reconnect_ws.send_json(
+                    {
+                        "type": "join",
+                        "nickname": "ReconnectIgnored",
+                        "client_token": duo_view_tok,
+                    }
+                )
+                resynced = _drain_until(reconnect_ws, lambda m: m["type"] == "room_state")[-1]
+                assert resynced["teams"][duo_tid]["draft_pick_title"] == "Closed-loop controller"
+                opp_during_draft = _drain_until(opp_drv_ws, lambda m: m["type"] == "room_state")[-1]
+                assert opp_during_draft["teams"][duo_tid]["draft_pick_title"] is None
+
+            # Reconnect back on duo_view_ws2 for subsequent checks
+            with client.websocket_connect(f"/ws/{code}") as duo_view_ws2:
+                duo_view_ws2.send_json(
+                    {"type": "join", "nickname": "Rejoin", "client_token": duo_view_tok}
+                )
+                _drain_until(duo_view_ws2, lambda m: m["type"] == "room_state")
+
+                # Whitespace-only draft clears draft_pick_title to None
+                duo_drv_ws.send_json({"type": "pick_draft", "title": "   "})
+                cleared = _drain_until(
+                    duo_view_ws2,
+                    lambda m: (
+                        m["type"] == "room_state"
+                        and m["teams"][duo_tid]["draft_pick_title"] is None
+                    ),
+                )[-1]
+                assert cleared["teams"][duo_tid]["draft_pick_title"] is None
+
+                # Set another draft, then lock in duo BEFORE rival locks in
+                duo_drv_ws.send_json({"type": "pick_draft", "title": "Newton's laws"})
+                _drain_until(
+                    duo_view_ws2,
+                    lambda m: (
+                        m["type"] == "room_state"
+                        and m["teams"][duo_tid]["draft_pick_title"] == "Newton's laws"
+                    ),
+                )
+
+                duo_drv_ws.send_json({"type": "pick_page", "title": "Roger Federer"})
+                locked_view = _drain_until(
+                    duo_view_ws2,
+                    lambda m: m["type"] == "room_state" and m["teams"][duo_tid]["has_picked"],
+                )[-1]
+                assert locked_view["phase"] == "PAGE_PICK"
+                assert locked_view["teams"][duo_tid]["draft_pick_title"] is None
+
+                # Post-lock pick_draft must be ignored (cannot resurrect draft_pick_title)
+                duo_drv_ws.send_json({"type": "pick_draft", "title": "Stale After Lock"})
+                with client.websocket_connect(f"/ws/{code}") as probe_ws:
+                    probe_ws.send_json(
+                        {"type": "join", "nickname": "Probe", "client_token": duo_view_tok}
+                    )
+                    probed = _drain_until(probe_ws, lambda m: m["type"] == "room_state")[-1]
+                    assert probed["teams"][duo_tid]["has_picked"] is True
+                    assert probed["teams"][duo_tid]["draft_pick_title"] is None
+
+                # Rival team locks in -> race starts with zero draft leak
+                opp_drv_ws.send_json({"type": "pick_page", "title": "Banana"})
+                opp_state = _drain_until(
+                    opp_drv_ws,
+                    lambda m: m["type"] == "room_state" and m["phase"] == "RACING",
+                )[-1]
+                assert opp_state["teams"][duo_tid]["draft_pick_title"] is None
