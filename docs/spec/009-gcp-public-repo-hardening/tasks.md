@@ -9,12 +9,12 @@ Source plan: [plan.md](./plan.md)
   - **Verify:** `git status --short` clean after commit.
   - **Files:** `docs/intent/gcp-public-repo-hardening.md`, `docs/spec/009-gcp-public-repo-hardening/*`, `docs/spec/README.md`
 
-- [ ] **Task 2: In-Flight Adversarial Doubt Review of Security Architecture (`doubt-driven-development`)**
+- [x] **Task 2: In-Flight Adversarial Doubt Review of Security Architecture (`doubt-driven-development`)**
   - **Acceptance:** Fresh-context `security-auditor` reviews the proposed contracts for global surge anti-griefing, `/#code=...` fragment unlock, WebSocket pre-join timeout/cap, and WIF/service-scoped Cloud Run IAM; all actionable findings reconciled into the implementation before code commits stand.
   - **Verify:** Doubt findings classified (`contract misread` / `valid + actionable` / `trade-off` / `noise`) and incorporated.
   - **Files:** `docs/spec/009-gcp-public-repo-hardening/{SPEC.md,plan.md}` (if updated)
 
-- [ ] **Task 3: Harden Ignore Files & Pre-Flight Secret Scanning**
+- [x] **Task 3: Harden Ignore Files & Pre-Flight Secret Scanning**
   - **Acceptance:**
     - `.gitignore` and `.dockerignore` exclude Terraform local state/plans (`.terraform/`, `*.tfstate*`, `tfplan`, `tfdestroy`, `*.tfvars*`) and credential/key files (`*.pem`, `*.key`, `*credentials*.json`, `*service-account*.json`).
     - `scripts/gcp/common.sh` (`scan_for_secrets`) and `cloudbuild.yaml` (`secret-scan`) reject leaked Terraform state/plan files, `.pem`/`.key` files, Google OAuth tokens (`ya29.*`), and GitHub PATs (`ghp_*`, `github_pat_*`).
@@ -23,7 +23,7 @@ Source plan: [plan.md](./plan.md)
   - **Files:** `.gitignore`, `.dockerignore`, `scripts/gcp/common.sh`, `cloudbuild.yaml`, `tests/test_security.py`
 
 ### Checkpoint 1: Foundation
-- [ ] All existing + new hygiene tests pass; `scan_for_secrets` passes cleanly on the workspace.
+- [x] All existing + new hygiene tests pass; `scan_for_secrets` passes cleanly on the workspace.
 
 ---
 

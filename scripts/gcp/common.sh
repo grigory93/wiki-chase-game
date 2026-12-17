@@ -93,15 +93,34 @@ validate_digest_uri() {
 
 scan_for_secrets() {
   log_info "Running pre-flight secret scan on ${REPO_ROOT}..."
-  local env_files
-  env_files="$(
-    find "${REPO_ROOT}" -maxdepth 3 \
-      \( -path "${REPO_ROOT}/.git" -o -path "${REPO_ROOT}/.venv" -o -path "${REPO_ROOT}/.agents" \) -prune -o \
-      \( -name '.env' -o \( -name '.env.*' ! -name '.env.example' \) \) -print
+  local forbidden_files
+  forbidden_files="$(
+    find "${REPO_ROOT}" \
+      \( \
+        -path "${REPO_ROOT}/.git" \
+        -o -path "${REPO_ROOT}/.venv" \
+        -o -path "${REPO_ROOT}/.agents" \
+        -o -path "${REPO_ROOT}/.pytest_cache" \
+        -o -path "${REPO_ROOT}/.ruff_cache" \
+        -o -path "${REPO_ROOT}/.mypy_cache" \
+        -o -name '__pycache__' \
+        -o -name '.terraform' \
+      \) -prune -o \
+      \( \
+        -name '.env' \
+        -o \( -name '.env.*' ! -name '.env.example' \) \
+        -o -name '*.tfstate' \
+        -o -name '*.tfstate.*' \
+        -o -name 'tfplan' \
+        -o -name 'tfdestroy' \
+        -o -name '*.pem' \
+        -o -name '*.key' \
+        -o -name '*service-account*.json' \
+      \) -print
   )"
-  if [[ -n "${env_files}" ]]; then
-    log_error "Unexpected .env file(s) detected:"
-    printf '%s\n' "${env_files}" >&2
+  if [[ -n "${forbidden_files}" ]]; then
+    log_error "Forbidden secret, key, or Terraform state/plan file(s) detected:"
+    printf '%s\n' "${forbidden_files}" >&2
     exit 1
   fi
 
@@ -113,10 +132,12 @@ scan_for_secrets() {
       --exclude-dir=.agents \
       --exclude-dir=.pytest_cache \
       --exclude-dir=.ruff_cache \
+      --exclude-dir=.mypy_cache \
+      --exclude-dir=__pycache__ \
       --exclude-dir=.terraform \
       --exclude=uv.lock \
       --exclude=skills-lock.json \
-      '("type"[[:space:]]*:[[:space:]]*"service_account"|BEGIN [A-Z0-9 ]*PRIVATE KEY|AIza[0-9A-Za-z_-]{35}|ghp_[0-9A-Za-z]{36})' \
+      '("type"[[:space:]]*:[[:space:]]*"service[_]account"|BEGIN [A-Z0-9 ]*PRIVATE KEY|AIza[0-9A-Za-z_-]{35}|ya29\.[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{36}|github_pat_[0-9A-Za-z_]{20,})' \
       "${REPO_ROOT}" || true
   )"
   if [[ -n "${matches}" ]]; then

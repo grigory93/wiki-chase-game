@@ -15,12 +15,33 @@ steps:
       - pipefail
       - -c
       - |
-        if find . -maxdepth 3 \( -name '.env' -o \( -name '.env.*' ! -name '.env.example' \) \) | grep -q .; then
-          echo "ERROR: Unexpected .env file found in build context." >&2
+        if find . \
+          \( -path './.git' -o -path './.venv' -o -path './.agents' -o -name '__pycache__' -o -name '.terraform' \) -prune -o \
+          \( \
+            -name '.env' \
+            -o \( -name '.env.*' ! -name '.env.example' \) \
+            -o -name '*.tfstate' \
+            -o -name '*.tfstate.*' \
+            -o -name 'tfplan' \
+            -o -name 'tfdestroy' \
+            -o -name '*.pem' \
+            -o -name '*.key' \
+            -o -name '*service-account*.json' \
+          \) -print | grep -q .; then
+          echo "ERROR: Forbidden .env, key, or Terraform state/plan file found in build context." >&2
           exit 1
         fi
-        if grep -rnE --exclude-dir=.git --exclude=uv.lock \
-          '("type"[[:space:]]*:[[:space:]]*"service[_]account"|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|AIza[0-9A-Za-z_-]{35}|ghp_[0-9A-Za-z]{36})' .; then
+        if grep -rnE \
+          --exclude-dir=.git \
+          --exclude-dir=.venv \
+          --exclude-dir=.agents \
+          --exclude-dir=.terraform \
+          --exclude-dir=.pytest_cache \
+          --exclude-dir=.ruff_cache \
+          --exclude-dir=__pycache__ \
+          --exclude=uv.lock \
+          --exclude=skills-lock.json \
+          '("type"[[:space:]]*:[[:space:]]*"service[_]account"|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|AIza[0-9A-Za-z_-]{35}|ya29\.[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{36}|github_pat_[0-9A-Za-z_]{20,})' .; then
           echo "ERROR: Potential hardcoded secret detected in build context." >&2
           exit 1
         fi

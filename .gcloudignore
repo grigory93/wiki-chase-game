@@ -23,6 +23,10 @@ __pycache__/
 *.tfstate.*
 tfplan
 tfdestroy
+*.tfvars
+*.tfvars.json
+.terraformrc
+terraform.rc
 .DS_Store
 docs/
 infra/

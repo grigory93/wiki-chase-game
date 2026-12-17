@@ -31,8 +31,8 @@ Remediate all actionable findings from the public-repository GCP security & clou
 ## 3. Detailed Requirements & Behavioral Contracts
 
 ### 3.1 Repository, Docker & Cloud Build Secret Hygiene
-- **`.gitignore` & `.dockerignore`:** Exclude Terraform local state and plan artifacts (`.terraform/`, `*.tfstate`, `*.tfstate.*`, `tfplan`, `tfdestroy`, `*.tfvars`, `*.tfvars.json`, `.terraformrc`, `terraform.rc`), private keys and credential JSONs (`*.pem`, `*.key`, `*credentials*.json`, `*service-account*.json`). `.dockerignore` additionally excludes `infra/`, `scripts/`, and `cloudbuild.yaml` from container build contexts.
-- **`scan_for_secrets` (`scripts/gcp/common.sh` & `cloudbuild.yaml`):** Reject any untracked/tracked `.env` / `.env.*` (except `.env.example`), `*.tfstate*`, `tfplan`, `tfdestroy`, `*.pem`, `*.key`, service account JSONs, private key headers, Google API keys (`AIza...`), Google OAuth access tokens (`ya29.[0-9A-Za-z_-]{20,}`), and GitHub PATs (`ghp_...`, `github_pat_...`).
+- **`.gitignore`, `.dockerignore` & `.gcloudignore`:** Exclude Terraform local state, workspace directories, variable files, and plan artifacts (`.terraform/`, `*.tfstate`, `*.tfstate.*`, `tfplan`, `tfdestroy`, `*.tfvars`, `*.tfvars.json`, `.terraformrc`, `terraform.rc`), plus private keys and credential JSONs (`*.pem`, `*.key`, `*credentials*.json`, `*service-account*.json`). `.dockerignore` additionally excludes `infra/`, `scripts/`, and `cloudbuild.yaml` from container build contexts.
+- **`scan_for_secrets` (`scripts/gcp/common.sh` & `cloudbuild.yaml`):** Without any `-maxdepth` truncation (pruning `.git`, `.venv`, `.agents`, `.terraform`, `.pytest_cache`, `.ruff_cache`, `.mypy_cache`), reject any `.env` / `.env.*` (except `.env.example`), `*.tfstate`, `*.tfstate.*`, `tfplan`, `tfdestroy`, `*.pem`, `*.key`, service account JSONs, private key headers, Google API keys (`AIza...`), Google OAuth access tokens (`ya29.[0-9A-Za-z_-]{20,}`), classic GitHub PATs (`ghp_[0-9A-Za-z]{36}`), and fine-grained GitHub PATs (`github_pat_[0-9A-Za-z_]{20,}`).
 
 ### 3.2 CI/CD Supply-Chain Pinning, Zero-Trust WIF & Service-Scoped Cloud Run IAM
 - **Immutable Action SHA Pinning:** Pin every `uses:` step in `.github/workflows/ci.yml` and `.github/workflows/cd.yml` to its verified 40-character commit SHA with trailing version comment:
@@ -43,58 +43,64 @@ Remediate all actionable findings from the public-repository GCP security & clou
 - **Automated Supply-Chain Policy Test & Dependabot:**
   - Add `.github/dependabot.yml` covering `github-actions`, `uv`, and `docker` on a weekly schedule.
   - Enforce in `tests/test_security.py` (and `ci.yml`) that all workflow `uses:` references match `@[0-9a-f]{40}`, `ci.yml` never requests `id-token: write`, and no workflow uses `pull_request_target`.
-- **Production GitHub Environment Gate:** Configure `environment: production` on `deploy-prod` in `.github/workflows/cd.yml` so repository admins can attach required reviewers or deployment branch policies without workflow edits.
+- **Production GitHub Environment Gate:** Configure `environment: production` on `deploy-prod` in `.github/workflows/cd.yml` so repository admins can attach required reviewers or wait timers between Staging verification and Production promotion. *(Trade-off documented in ADR 002: because `build-and-attest`, `deploy-staging`, and `deploy-prod` share `vars.GCP_DEPLOY_SA` for zero-config compatibility with the live repository, `environment: production` gates job execution rather than isolating separate staging/prod GCP deployer identities.)*
 - **Zero-Trust WIF `attribute_condition`:**
   - Map `attribute.workflow_ref = assertion.workflow_ref` alongside `google.subject`, `attribute.actor`, `attribute.repository`, and `attribute.ref`.
-  - Enforce CEL condition in both `infra/terraform/main.tf` and `scripts/gcp/bootstrap.sh`:
+  - Enforce CEL condition in both `infra/terraform/main.tf` and `scripts/gcp/bootstrap.sh` restricting OIDC exchange strictly to `.github/workflows/cd.yml` on `main` or `v*` release tags:
     ```cel
-    assertion.repository == '<OWNER/REPO>' && (assertion.ref == 'refs/heads/main' || assertion.ref.startsWith('refs/tags/v'))
+    assertion.repository == '<OWNER/REPO>' && (assertion.ref == 'refs/heads/main' || assertion.ref.startsWith('refs/tags/v')) && assertion.workflow_ref.startsWith('<OWNER/REPO>/.github/workflows/cd.yml@')
     ```
   - Update `scripts/gcp/bootstrap.sh` so re-running against an existing WIF provider executes `gcloud iam workload-identity-pools providers update-oidc` to apply the hardened attribute mapping and CEL condition idempotently.
 - **Least-Privilege Service-Scoped Cloud Run Deployer IAM:**
   - Replace project-wide `roles/run.admin` on `wiki-chase-deployer` in `infra/terraform/main.tf` with project-level read-only `roles/run.viewer` plus `google_cloud_run_v2_service_iam_member` bindings granting `roles/run.admin` **strictly** on `wiki-chase-game-staging` and `wiki-chase-game` (preventing creation of rogue unmonitored Cloud Run services, jobs, or worker pools).
-  - Mirror this in `scripts/gcp/bootstrap.sh`: grant project-level `roles/run.viewer`; when both `wiki-chase-game-staging` and `wiki-chase-game` exist, bind service-level `roles/run.admin` on each and remove project-level `roles/run.admin` from `wiki-chase-deployer` (preserving project-level `roles/run.admin` only during initial greenfield bootstrap before the two services exist).
+  - Mirror this idempotently in `scripts/gcp/bootstrap.sh`: fail fast if `gcloud projects get-iam-policy` fails, match bindings with whole-line `grep -Fxq`, grant project-level `roles/run.viewer`, and when both `wiki-chase-game-staging` and `wiki-chase-game` exist, bind service-level `roles/run.admin` on each and remove project-level `roles/run.admin` only if currently present in `EXISTING_PROJECT_IAM`.
 
 ### 3.3 Access Gate Griefing Mitigation & Zero-Log Fragment Unlock (`/#code=...`)
-- **Architectural Isolation Invariant:** `src/wiki_chase/access_gate.py` MUST continue to have zero imports from any `wiki_chase.*` module (enforced by AST test).
+- **Architectural Isolation Invariant:** `src/wiki_chase/access_gate.py` MUST continue to have zero imports from any `wiki_chase.*` module (enforced by AST test), with `create_app()` in `src/wiki_chase/main.py` explicitly forwarding `allow_query_code_unlock=cfg.allow_query_code_unlock` into `AccessGateConfig`.
 - **Zero-Log Fragment Unlock (`/#code=<ENCODED>`):**
   - `scripts/gcp/access-code.sh` outputs `https://<SERVICE_URL>/#code=<URL_ENCODED_CODE>` instead of `/?code=...`.
-  - `src/wiki_chase/templates/access_gate.html` loads `<script type="module" src="{{ asset_base }}/js/access_gate.js"></script>`.
-  - `src/wiki_chase/static/js/access_gate.js` exports `extractFragmentAccessCode(hash)` and, when `#code=...` is present on page load (`mode !== "room_not_found"` or any gate view with `#access-unlock-form`):
-    1. Immediately scrubs the fragment from the URL bar and history via `window.history.replaceState(null, "", window.location.pathname + window.location.search)`.
-    2. Submits `POST /access/unlock` (`Content-Type: application/json`, `Accept: application/json`, `credentials: "same-origin"`, body `{"code": extractedCode}`).
-    3. On HTTP `200`, navigates via `window.location.replace("/")`; on error (`401`/`429`/`503`), surfaces the returned error message in `#access-gate-error` (`hidden = false`) and re-enables the submit button.
+  - `src/wiki_chase/templates/access_gate.html` adds `data-gate-mode="{{ mode }}"` on `<body>` and loads `<script type="module" src="{{ asset_base }}/js/access_gate.js"></script>`.
+  - Both `src/wiki_chase/static/js/access_gate.js` and `src/wiki_chase/static/js/landing.js` immediately scrub any `#code=...` fragment (including malformed percent-encodings without throwing `URIError`) from `window.location.hash` via `window.history.replaceState` so already-authenticated hosts re-opening a bookmarked `/#code=...` URL on `index.html` never leave secrets in their address bar or browser history.
+  - `access_gate.js` exports `extractFragmentAccessCode(hash)` and auto-submits `POST /access/unlock` (`Content-Type: application/json`, `Accept: application/json`, `credentials: "same-origin"`, body `{"code": extractedCode}`) **only** when `document.body.dataset.gateMode === "passcode"` and `window.location.pathname === "/"` (preventing `/room/DEAD99#code=wrong` from burning an authenticated host's IP strike counter). On HTTP `200`, it navigates via `window.location.replace("/")`; on error (`401`/`429`/`503`), it surfaces the returned error message in `#access-gate-error` (`hidden = false`) and re-enables the submit button.
 - **Query-String `GET /?code=...` Disabled by Default:**
   - Add `allow_query_code_unlock: bool = False` to `AccessGateConfig` and `Settings` (`WIKI_CHASE_ALLOW_QUERY_CODE_UNLOCK`).
-  - When `allow_query_code_unlock` is `False` (default), any `GET /?code=...` request does **not** verify or grant a cookie; it renders `access_gate.html` with HTTP `400`, `Cache-Control: no-store`, and an explicit error message instructing the user to enter the code in the form or use a `/#code=...` unlock link.
+  - Cross-site subresource `GET /?code=...` checks (`_is_allowed_magic_link_get` → `403`) continue to run first.
+  - When `allow_query_code_unlock` is `False` (default), top-level `GET /?code=...` does **not** verify, record a brute-force failure, or grant a cookie; it renders `access_gate.html` with HTTP `400`, `Cache-Control: no-store`, and an explicit error message instructing the user to enter the code in the form or use a `/#code=...` unlock link.
   - When `allow_query_code_unlock` is `True`, legacy `GET /?code=...` verification and `303 /` redirect behavior continues to work.
-- **Grief-Resistant Global Unlock Surge Protection:**
-  - Expand `_FailureRateLimiter` default `max_keys` from `2000` to `10000` and separate `ip_retry_after_seconds(key)`, `global_retry_after_seconds()`, and `has_recent_failure(key)`.
+- **Grief-Resistant Global Unlock Surge Protection (Zero Queue-Starvation):**
+  - Expand `_FailureRateLimiter` default `max_keys` from `2000` to `10000`, compute `Retry-After` accurately from index `-self._max` / `-self._global_max`, and separate `ip_retry_after_seconds(key)`, `global_retry_after_seconds()`, and `has_recent_failure(key)`.
   - Per-IP / IPv6-`/64` lockout (`10` failed attempts in `300s`) remains a hard pre-check rejecting all attempts (even with the valid passcode) from that IP/`/64` with HTTP `429` + `Retry-After`.
+  - Track coarse-subnet surge keys (`_normalize_surge_subnet_key`: IPv4 `/24` and native IPv6 `/48`, unwrapping IPv4-mapped IPv6 to IPv4 `/24`) in a dedicated `_surge_subnet_limiter` (`max_failures=1`, `window_seconds=config.global_failure_window_seconds`, `max_keys=10000`) plus synchronous `_in_flight_surge_subnets: set[str]` deduplication.
   - When global failures across all IPs reach `global_max_failed_attempts` (`100` in `60s`):
-    - Any IP/`/64` with `>= 1` recent failure (`has_recent_failure(client_key)`) is immediately rejected with HTTP `429` + `Retry-After` before verification (**one-strike-per-IP** during active global surge).
-    - Clean IPs (`0` recent failures) pass through a bounded serialized surge verifier (max `4` concurrent waiters; `global_surge_delay_seconds: float = 0.15` pacing under an `asyncio.Lock` — excess concurrent waiters beyond `4` receive HTTP `429` immediately). If the submitted passcode is **valid**, the clean-IP host (or CI `smoke-test.sh`) unlocks normally (`200` / `303` + host cookie); if **invalid**, the failure is recorded and HTTP `429` is returned immediately.
+    - Any request whose client key (`has_recent_failure(client_key)`), coarse subnet (`_surge_subnet_limiter.has_recent_failure(surge_subnet)`), or in-flight set (`surge_subnet in _in_flight_surge_subnets`) is already marked is immediately rejected with HTTP `429` (`Retry-After: global_surge_for`) before verification—giving **at most 1 concurrent attempt and 1 wrong strike per IPv4 `/24` or IPv6 `/48` allocation**!
+    - Clean `/24` or `/48` subnets (`0` recent failures, not in-flight) verify directly against the in-memory cached passcode (~2µs HMAC-SHA256, zero queue that an attacker could starve!) while holding `surge_subnet` in `_in_flight_surge_subnets`. If **valid**, the clean-subnet host or CI `smoke-test.sh` unlocks immediately (`200` / `303` + host cookie); if **invalid**, the failure is recorded in both `_unlock_limiter` and `_surge_subnet_limiter` and HTTP `429` (`Retry-After: global_surge_for`) is returned.
 
-### 3.4 WebSocket Pre-Join Timeout & Per-Room Concurrency Cap
+### 3.4 WebSocket Pre-Join Timeout, Unjoined Pool Bounds & Eviction
 - **Configuration (`Settings` in `src/wiki_chase/config.py`):**
   - `ws_join_timeout_seconds: float = Field(default=10.0, gt=0.0, le=120.0)`
-  - `max_ws_connections_per_room: int = Field(default=28, ge=2, le=100)`
+  - `max_ws_connections_per_room: int = Field(default=28, ge=3, le=100)`
+  - `max_ws_unjoined_per_room: int = Field(default=8, ge=1, le=50)`
+  - `max_ws_unjoined_global: int = Field(default=24, ge=2, le=100)`
   - `max_ws_prejoin_errors: int = Field(default=3, ge=1, le=20)`
-- **Per-Room Socket Cap (`RoomConnectionManager` in `src/wiki_chase/ws_manager.py`):**
-  - Track all accepted open sockets per normalized room code (`try_acquire_socket(room_code, websocket, max_per_room) -> bool` and `release_socket(room_code, websocket)` in `finally:`).
-  - When a room already has `max_ws_connections_per_room` open sockets, `websocket_endpoint` closes incoming sockets with code `1008` before `accept()` (or immediately on entry) so a single active room cannot starve the 100-connection Cloud Run container ceiling.
-- **Pre-Join Handshake Deadline & Strike Limit (`websocket_endpoint` in `src/wiki_chase/main.py`):**
-  - While `player_id is None`, `websocket.receive_text()` is wrapped in `asyncio.wait_for(..., timeout=cfg.ws_join_timeout_seconds)`. On `TimeoutError`, the server sends `{"type": "error", "code": "JOIN_TIMEOUT", "message": "Timed out waiting for room join."}` and closes the WebSocket with code `1008`.
-  - Pre-join error frames (malformed JSON, oversized frame, non-`join` message while `player_id is None`, or failed `join` `RoomError`) increment a per-socket `prejoin_errors` counter; once `prejoin_errors >= cfg.max_ws_prejoin_errors`, the server sends the error frame and closes the WebSocket with code `1008`.
+- **Active-Room Pre-Check & Separate Unjoined vs Joined Tracking (`main.py` & `ws_manager.py`):**
+  - In `websocket_endpoint`, reject invalid/non-active room codes (`not code or normalize_room_code(code) != code or not room_manager.has_active_room(code)`) with `await websocket.close(code=1008)` **before** `websocket.accept()`, even when the access gate is disabled (preventing 100 bogus `/ws/FAKE001..100` connections from exhausting Cloud Run concurrency).
+  - Track unjoined handshaking sockets (`_unjoined_sockets` global `OrderedDict` and per-room `OrderedDict`) separately from joined player sockets (`_connections`):
+    - When a new socket arrives and unjoined capacity (`max_ws_unjoined_per_room`, `max_ws_unjoined_global`, or `joined + unjoined >= max_ws_connections_per_room` while `unjoined > 0`) is full, **evict and close (`1008`) the oldest unjoined socket** to admit the new handshake—guaranteeing idle unjoined floods can never block a 20-player room or a `4001` duplicated-tab reconnect!
+    - Only if `joined_count >= max_ws_connections_per_room` (zero unjoined sockets to evict) is the incoming socket rejected with `1008` before `accept()`.
+    - Once `join` succeeds, `register()` atomically promotes the socket out of `_unjoined_sockets` into `_connections` (closing any superseded duplicate-tab socket with `4001`).
+- **Monotonic Pre-Join Deadline, Strike Limit & Client Reconnect Discipline (`main.py` & `app.js`):**
+  - Enforce a single monotonic deadline (`join_deadline = time.monotonic() + cfg.ws_join_timeout_seconds`) across the entire pre-join loop (`remaining = join_deadline - time.monotonic()`). On timeout, send `{"type": "error", "code": "JOIN_TIMEOUT", "message": "Timed out waiting for room join."}` and close with `1008`.
+  - Count **every** pre-join non-success branch—binary frames (`KeyError`), oversized messages, malformed JSON, non-object JSON, missing `type`, non-`join` messages (`NOT_JOINED`), and failed `join` `RoomError`s—toward `max_ws_prejoin_errors`, closing with `1008` once reached.
+  - Update `src/wiki_chase/static/js/app.js` so WebSocket `close` events while `roomState === null` (not yet joined) do **not** enter an infinite background auto-reconnect loop, and `JOIN_TIMEOUT` does not overwrite an already-visible `#room-join-error` message.
 
 ### 3.5 FinOps Budgets, Staging Monitoring & Documentation
-- **Dual-Environment Cloud Monitoring (`infra/terraform/variables.tf` & `infra/gcp/monitoring/alert-policies.json`):**
+- **Dual-Environment Per-Service Cloud Monitoring (`infra/terraform/variables.tf` & `infra/gcp/monitoring/alert-policies.json`):**
   - Add `"wiki-chase-game-staging" = { max_instances = 1 }` alongside `"wiki-chase-game" = { max_instances = 1 }` in `var.cloud_run_services` in `infra/terraform/variables.tf`.
-  - Expand `infra/gcp/monitoring/alert-policies.json` (provisioned by `scripts/gcp/bootstrap.sh`) from 5 to 7 policies—adding **Traffic Surge Anomaly (`> 3x` baseline)** and **FinOps Billable Instance Time Surge (`> 3x` baseline)**—and match both `wiki-chase-game` and `wiki-chase-game-staging` (`service_name=~"wiki-chase-game(-staging)?"`).
-  - Update `scripts/gcp/bootstrap.sh` alert provisioning to `PATCH` existing alert policies by `displayName` (instead of skipping updates) so re-running `bootstrap.sh` upgrades PromQL queries and notification channels idempotently.
-- **Notification Channel & Cloud Billing Budget IaC (`infra/terraform/variables.tf`, `infra/terraform/monitoring.tf`):**
+  - Expand `infra/gcp/monitoring/alert-policies.json` (provisioned by `scripts/gcp/bootstrap.sh`) to 7 per-service PromQL policies × 2 services (`wiki-chase-game` and `wiki-chase-game-staging` = 14 policies, matching Terraform's `for_each` `displayName`s and `userLabels.service` 1-for-1), adding **Traffic Surge Anomaly (`> 3x` baseline)** and **FinOps Billable Instance Time Surge (`> 3x` baseline)**.
+  - Update `scripts/gcp/bootstrap.sh` alert provisioning to `PATCH` existing alert policies using explicit `updateMask=conditions,combiner,enabled,alertStrategy,userLabels,documentation` (appending `,notificationChannels` **only** when `GCP_ALERT_CHANNELS` is non-empty so Console/Terraform channels are never wiped).
+- **Notification Channel & Cloud Billing Budget IaC (`infra/terraform/{versions,variables,monitoring}.tf`):**
   - Add optional `alert_notification_email: string = ""` to automatically provision a `google_monitoring_notification_channel` and attach it to all Cloud Monitoring alert policies alongside `var.notification_channels`.
-  - Add optional `billing_account_id: string = ""` and `monthly_budget_usd: number = 25` to provision `google_billing_budget.project_finops` (`hashicorp/google-beta` or `google_billing_budget` in `hashicorp/google >= 7.20.0`) with 50%, 90%, and 100% actual and forecasted spend alert rules scoped to `projects/${data.google_project.main.number}`.
+  - Add an aliased `google.billing` provider (`user_project_override = true`, `billing_project = var.project_id`) in `versions.tf` plus optional `billing_account_id: string = ""` and integer-validated `monthly_budget_usd: number = 25` to provision `google_billing_budget.project_finops` with 50%, 90%, and 100% actual and forecasted spend alert rules.
 - **ADR & Operational Documentation:**
   - Add `docs/adr/002-public-repo-gcp-hardening.md` recording the public-repo threat model and architectural hardening decisions.
   - Update `docs/CLOUD_DESIGN.md`, `docs/CICD_DEPLOYMENT.md`, `docs/runbooks/gcp-deployment-and-operations.md` (including the mandatory Cloud Logging Observability Analytics non-downgrade warning), and `README.md`.

@@ -355,3 +355,87 @@ def test_frontend_js_modules_have_valid_es_syntax() -> None:
         check=False,
     )
     assert matches_proc.returncode == 0, f"parseTargetWords check failed: {matches_proc.stderr}"
+
+
+def test_ignore_files_and_secret_scanner_block_terraform_state_and_tokens(
+    tmp_path: object,
+) -> None:
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    assert isinstance(tmp_path, Path)
+    repo_root = Path(__file__).resolve().parent.parent
+    bash_bin = shutil.which("bash")
+    assert bash_bin is not None
+
+    required_ignore_patterns = (
+        ".terraform/",
+        "*.tfstate",
+        "*.tfstate.*",
+        "tfplan",
+        "tfdestroy",
+        "*.tfvars",
+        "*.tfvars.json",
+        "*.pem",
+        "*.key",
+        "*credentials*.json",
+        "*service-account*.json",
+    )
+    for ignore_name in (".gitignore", ".dockerignore", ".gcloudignore"):
+        lines = {
+            line.strip()
+            for line in (repo_root / ignore_name).read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        }
+        for pattern in required_ignore_patterns:
+            assert pattern in lines, f"{ignore_name} is missing required pattern {pattern!r}"
+
+    common_sh = repo_root / "scripts" / "gcp" / "common.sh"
+
+    def run_scan(target_dir: Path) -> subprocess.CompletedProcess[str]:
+        cmd = (
+            f"source {json.dumps(str(common_sh))} "
+            f"&& REPO_ROOT={json.dumps(str(target_dir))} "
+            "&& scan_for_secrets"
+        )
+        return subprocess.run(  # noqa: S603
+            [bash_bin, "-c", cmd],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    clean_dir = tmp_path / "clean"
+    clean_dir.mkdir()
+    (clean_dir / ".env.example").write_text("FOO=bar\n", encoding="utf-8")
+    (clean_dir / "app.py").write_text("print('ok')\n", encoding="utf-8")
+    assert run_scan(clean_dir).returncode == 0
+
+    # Depth 5 nested Terraform state file (must not be missed by -maxdepth truncation)
+    tfstate_dir = tmp_path / "tfstate_case"
+    nested_tf = tfstate_dir / "infra" / "terraform" / "terraform.tfstate.d" / "prod"
+    nested_tf.mkdir(parents=True)
+    (nested_tf / "terraform.tfstate").write_text('{"version": 4}\n', encoding="utf-8")
+    assert run_scan(tfstate_dir).returncode != 0
+
+    # Depth 5 nested .pem private key file
+    pem_dir = tmp_path / "pem_case"
+    nested_pem = pem_dir / "src" / "a" / "b" / "c"
+    nested_pem.mkdir(parents=True)
+    (nested_pem / "tls.pem").write_text("placeholder\n", encoding="utf-8")
+    assert run_scan(pem_dir).returncode != 0
+
+    # Google OAuth access token (joined dynamically so AST constant folding never embeds a literal)
+    oauth_dir = tmp_path / "oauth_case"
+    oauth_dir.mkdir()
+    fake_oauth = "".join(["ya", "29.", "a0AfH6SM", "x" * 28])
+    (oauth_dir / "leak.txt").write_text(f"TOKEN={fake_oauth}\n", encoding="utf-8")
+    assert run_scan(oauth_dir).returncode != 0
+
+    # Fine-grained GitHub PAT with underscore separator
+    pat_dir = tmp_path / "pat_case"
+    pat_dir.mkdir()
+    fake_pat = "".join(["github", "_pat_", "A" * 22, "_", "b" * 59])
+    (pat_dir / "leak.txt").write_text(f"GH={fake_pat}\n", encoding="utf-8")
+    assert run_scan(pat_dir).returncode != 0
