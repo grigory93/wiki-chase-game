@@ -59,6 +59,10 @@ def test_http_health_create_room_search_and_random() -> None:
         room_page = client.get(data["join_url"])
         assert room_page.status_code == 200
         assert "CC BY-SA 4.0" in room_page.text
+        assert 'id="header-player-pill"' in room_page.text
+        assert 'id="pick-driver-badge"' in room_page.text
+        assert 'id="tab-matches"' in room_page.text
+        assert 'id="matches-nav-body"' in room_page.text
 
         search = client.get("/api/wiki/search", params={"q": "ban"})
         assert search.status_code == 200
@@ -1033,3 +1037,73 @@ def test_ws_viewer_suggest_link_team_privacy_and_stale_noop() -> None:
                 lambda m: m["type"] == "own_article" and m["node_id"] != opp_art["node_id"],
             )
             assert not any(m["type"] == "teammate_link_ping" for m in opp_msgs)
+
+
+def test_driver_draft_pick_is_team_private_and_clears_on_lock() -> None:
+    """Driver draft picks broadcast to teammates only, reject viewers, and clear on lock."""
+    with _make_client() as client:
+        code = client.post("/api/rooms", json={"mode": "two_team"}).json()["room_code"]
+        with (
+            client.websocket_connect(f"/ws/{code}") as ws1,
+            client.websocket_connect(f"/ws/{code}") as ws2,
+            client.websocket_connect(f"/ws/{code}") as ws3,
+        ):
+            ws1.send_json({"type": "join", "nickname": "Alice", "client_token": "dp-1"})
+            _drain_until(ws1, lambda m: m["type"] == "room_state")
+            ws2.send_json({"type": "join", "nickname": "Bob", "client_token": "dp-2"})
+            _drain_until(ws2, lambda m: m["type"] == "room_state")
+            ws3.send_json({"type": "join", "nickname": "Cara", "client_token": "dp-3"})
+            _drain_until(ws1, lambda m: m["type"] == "room_state" and len(m["players"]) == 3)
+            _drain_until(ws2, lambda m: m["type"] == "room_state" and len(m["players"]) == 3)
+            _drain_until(ws3, lambda m: m["type"] == "room_state" and len(m["players"]) == 3)
+
+            ws1.send_json({"type": "host_assign_teams"})
+            _drain_until(ws1, lambda m: m["phase"] == "TEAM_ASSIGNMENT")
+            _drain_until(ws2, lambda m: m["phase"] == "TEAM_ASSIGNMENT")
+            _drain_until(ws3, lambda m: m["phase"] == "TEAM_ASSIGNMENT")
+
+            ws1.send_json({"type": "host_confirm_teams"})
+            st1 = _drain_until(ws1, lambda m: m["phase"] == "PAGE_PICK")[-1]
+            st2 = _drain_until(ws2, lambda m: m["phase"] == "PAGE_PICK")[-1]
+            st3 = _drain_until(ws3, lambda m: m["phase"] == "PAGE_PICK")[-1]
+
+            sockets = [(ws1, st1["self"]), (ws2, st2["self"]), (ws3, st3["self"])]
+            team_a = [(w, s) for w, s in sockets if s["team_id"] == "A"]
+            team_b = [(w, s) for w, s in sockets if s["team_id"] == "B"]
+            duo, opp = (team_a, team_b) if len(team_a) == 2 else (team_b, team_a)
+            duo_drv_ws, duo_drv_self = next((w, s) for w, s in duo if s["is_driver"])
+            duo_view_ws, _ = next((w, s) for w, s in duo if not s["is_driver"])
+            opp_drv_ws, opp_drv_self = opp[0]
+            duo_tid = duo_drv_self["team_id"]
+            opp_tid = opp_drv_self["team_id"]
+
+            # Viewer cannot send pick_draft
+            duo_view_ws.send_json({"type": "pick_draft", "title": "Banana"})
+            err = duo_view_ws.receive_json()
+            assert err["type"] == "error"
+            assert err["code"] == "NOT_DRIVER"
+
+            # Driver broadcasts draft pick -> teammate Viewer receives it in room_state
+            duo_drv_ws.send_json({"type": "pick_draft", "title": "Closed-loop controller"})
+            view_state = _drain_until(
+                duo_view_ws,
+                lambda m: m["type"] == "room_state"
+                and m["teams"][duo_tid]["draft_pick_title"] == "Closed-loop controller",
+            )[-1]
+            assert view_state["teams"][opp_tid]["draft_pick_title"] is None
+
+            # Rival team locks in -> verify rival never sees duo's draft_pick_title
+            opp_drv_ws.send_json({"type": "pick_page", "title": "Banana"})
+            opp_state = _drain_until(
+                opp_drv_ws,
+                lambda m: m["type"] == "room_state" and m["teams"][opp_tid]["has_picked"],
+            )[-1]
+            assert opp_state["teams"][duo_tid]["draft_pick_title"] is None
+
+            # Duo Driver locks in -> draft_pick_title clears and race starts
+            duo_drv_ws.send_json({"type": "pick_page", "title": "Roger Federer"})
+            final_view = _drain_until(
+                duo_view_ws,
+                lambda m: m["type"] == "room_state" and m["phase"] == "RACING",
+            )[-1]
+            assert final_view["teams"][duo_tid]["draft_pick_title"] is None

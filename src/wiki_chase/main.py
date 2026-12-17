@@ -228,6 +228,14 @@ async def _dispatch_ws_message(
         room = room_manager.handoff_driver(code, player_id, target_pid)
         await ws_manager.broadcast_room_state(room)
 
+    elif msg_type == "pick_draft":
+        room, team_id = room_manager.set_draft_pick(
+            code,
+            player_id,
+            str(raw.get("title") or "")[:200],
+        )
+        await ws_manager.broadcast_team_room_state(room, team_id, exclude_player_id=player_id)
+
     elif msg_type == "pick_page":
         # Each pick costs upstream Wikipedia calls; throttle per player like the HTTP endpoints.
         if not pick_limiter.allow(player_id):

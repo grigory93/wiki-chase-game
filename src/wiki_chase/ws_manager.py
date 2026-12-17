@@ -100,6 +100,9 @@ def project_room_state(room: Room, viewer: Player, manager: RoomManager) -> dict
             "meeting_url": team.meeting_url if include_private_info else None,
             "notes": team.notes if include_private_info else None,
             "driver_player_id": team.driver_player_id,
+            "draft_pick_title": (
+                team.draft_pick_title if (is_own and room.phase == RoomPhase.PAGE_PICK) else None
+            ),
             "has_picked": team.picked_title is not None,
             "picked_display_title": team.picked_display_title if include_titles else None,
             "current_node_id": team.current_node_id,
@@ -282,6 +285,20 @@ class RoomConnectionManager:
                 continue
             player = room.players.get(player_id)
             if player is not None:
+                await self._safe_send(ws, project_room_state(room, player, self._rooms))
+
+    async def broadcast_team_room_state(
+        self,
+        room: Room,
+        team_id: TeamId,
+        exclude_player_id: str | None = None,
+    ) -> None:
+        room_conns = dict(self._connections.get(room.room_code, {}))
+        for player_id, ws in room_conns.items():
+            if exclude_player_id is not None and player_id == exclude_player_id:
+                continue
+            player = room.players.get(player_id)
+            if player is not None and player.team_id == team_id:
                 await self._safe_send(ws, project_room_state(room, player, self._rooms))
 
     async def send_resync_to_player(self, room: Room, player: Player) -> None:
