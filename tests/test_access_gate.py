@@ -18,6 +18,7 @@ def _make_app_client(
     *,
     access_code: str = "",
     access_code_file: str = "",
+    allow_query_code_unlock: bool = False,
 ) -> TestClient:
     settings = Settings(
         countdown_seconds=0,
@@ -25,6 +26,7 @@ def _make_app_client(
         min_incoming_links=1,
         access_code=access_code,
         access_code_file=access_code_file,
+        allow_query_code_unlock=allow_query_code_unlock,
     )
     app = create_app(settings=settings, wiki_client=FakeWikiClient())
     return TestClient(app)
@@ -96,22 +98,44 @@ def test_unauthenticated_access_blocked_except_health_and_static() -> None:
         assert traversal.status_code in {401, 404}
 
 
-def test_unlock_via_magic_link_strips_query_param_and_sets_httponly_cookie() -> None:
+def test_query_code_unlock_disabled_by_default_and_opt_in_supported() -> None:
+    import re
+
+    # Default (allow_query_code_unlock=False): GET /?code=... rejected with 400 (even with real
+    # code) so passcodes are never accepted via GFE-logged query strings; gate loads access_gate.js.
+    with _make_app_client(access_code="secret-pass-2026") as default_client:
+        rejected = default_client.get("/?code=secret-pass-2026", follow_redirects=False)
+        assert rejected.status_code == 400
+        assert HOST_COOKIE_NAME not in rejected.cookies
+        assert "secret-pass-2026" not in rejected.text
+        assert "/#code=" in rejected.text
+        assert rejected.headers.get("cache-control") == "no-store"
+        assert 'data-gate-mode="passcode"' in rejected.text
+        script_match = re.search(r'src="(/assets/[0-9a-f]{12}/js/access_gate\.js)"', rejected.text)
+        assert script_match is not None
+        js_resp = default_client.get(script_match.group(1))
+        assert js_resp.status_code == 200
+        assert "immutable" in js_resp.headers.get("cache-control", "")
+
+        # Rejected GET /?code=... must NOT burn per-IP unlock failure attempts
+        ok_post = default_client.post("/access/unlock", json={"code": "secret-pass-2026"})
+        assert ok_post.status_code == 200
+
+    # Explicit opt-in (allow_query_code_unlock=True): legacy GET /?code=... redirects 303 + cookie
     settings = Settings(
         countdown_seconds=0,
         min_outgoing_links=1,
         min_incoming_links=1,
         access_code="secret-pass-2026",
+        allow_query_code_unlock=True,
     )
     app = create_app(settings=settings, wiki_client=FakeWikiClient())
     with TestClient(app, base_url="https://testserver") as client:
-        # Invalid code fails without echoing the code
         bad = client.get("/?code=wrong-secret-xyz", follow_redirects=False)
         assert bad.status_code == 401
         assert "wrong-secret-xyz" not in bad.text
         assert bad.headers.get("cache-control") == "no-store"
 
-        # Valid code redirects 303 to / (stripping ?code) and sets HttpOnly+Secure cookie
         good = client.get("/?code=secret-pass-2026", follow_redirects=False)
         assert good.status_code == 303
         assert good.headers["location"] == "/"
@@ -123,7 +147,6 @@ def test_unlock_via_magic_link_strips_query_param_and_sets_httponly_cookie() -> 
         assert "Secure" in set_cookie
         assert "Max-Age=" in set_cookie
 
-        # Subsequent HTTPS requests with host cookie succeed
         assert client.get("/").status_code == 200
         assert client.post("/api/rooms", json={"mode": "solo"}).status_code == 201
         assert client.get("/api/wiki/search?q=Python").status_code == 200
@@ -505,3 +528,114 @@ def test_room_guest_cookie_allows_wiki_preview_and_blocks_unauthenticated() -> N
         guest_preview = guest_client.get("/api/wiki/preview", params={"title": "Banana"})
         assert guest_preview.status_code == 200
         assert guest_preview.json()["title"] == "Banana"
+
+
+def test_global_unlock_surge_blocks_botnet_and_ipv6_48_without_locking_out_clean_host() -> None:
+    with _make_app_client(access_code="host-master-key-2026") as client:
+        # 12 distinct attacker /24 blocks generate 108 failures (>= 100 global surge threshold)
+        for subnet_idx in range(1, 13):
+            for attempt in range(1, 10):
+                r = client.post(
+                    "/access/unlock",
+                    json={"code": f"bot-{subnet_idx}-{attempt}"},
+                    headers={"x-forwarded-for": f"198.{subnet_idx}.10.5"},
+                )
+                if (subnet_idx - 1) * 9 + attempt < 100:
+                    assert r.status_code == 401
+                else:
+                    # Once global surge (>= 100 failures/60s) activates, failures return 429
+                    assert r.status_code == 429
+
+        # 1. During active global surge, a brand-new IPv6 /48 gets ONLY ONE wrong guess;
+        # rotating to a different /64 inside the SAME /48 is immediately blocked with 429!
+        first_v6 = client.post(
+            "/access/unlock",
+            json={"code": "v6-wrong-1"},
+            headers={"x-forwarded-for": "2001:db8:7777:0001::1"},
+        )
+        assert first_v6.status_code == 429
+        assert int(first_v6.headers["retry-after"]) >= 1
+
+        rotated_64_same_48 = client.post(
+            "/access/unlock",
+            json={"code": "host-master-key-2026"},
+            headers={"x-forwarded-for": "2001:db8:7777:9999::1"},
+        )
+        assert rotated_64_same_48.status_code == 429
+
+        # 2. Same rule for IPv4 /24 during surge: 1 wrong guess locks out sibling IPs in that /24
+        first_v4 = client.post(
+            "/access/unlock",
+            json={"code": "v4-wrong-1"},
+            headers={"x-forwarded-for": "203.0.113.10"},
+        )
+        assert first_v4.status_code == 429
+        sibling_v4 = client.post(
+            "/access/unlock",
+            json={"code": "host-master-key-2026"},
+            headers={"x-forwarded-for": "203.0.113.250"},
+        )
+        assert sibling_v4.status_code == 429
+
+        # 3. CRITICAL ANTI-GRIEFING GUARANTEE: A legitimate host (or CI smoke-test runner)
+        # arriving from a clean IPv4 /24 or clean IPv6 /48 with the VALID passcode STILL UNLOCKS!
+        clean_host_v4 = client.post(
+            "/access/unlock",
+            json={"code": "host-master-key-2026"},
+            headers={"x-forwarded-for": "192.0.2.42"},
+        )
+        assert clean_host_v4.status_code == 200
+        assert clean_host_v4.json() == {"unlocked": True}
+        assert HOST_COOKIE_NAME in clean_host_v4.cookies
+
+        clean_host_v6 = client.post(
+            "/access/unlock",
+            json={"code": "host-master-key-2026"},
+            headers={"x-forwarded-for": "2001:db8:8888:0001::42"},
+        )
+        assert clean_host_v6.status_code == 200
+        assert clean_host_v6.json() == {"unlocked": True}
+
+
+@pytest.mark.asyncio
+async def test_concurrent_same_subnet_guesses_deduplicated_during_global_surge(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+
+    import httpx
+
+    secret_file = tmp_path / "code"
+    secret_file.write_text("surge-secret-2026\n", encoding="utf-8")
+    settings = Settings(
+        countdown_seconds=0,
+        min_outgoing_links=1,
+        min_incoming_links=1,
+        access_code_file=str(secret_file),
+    )
+    app = create_app(settings=settings, wiki_client=FakeWikiClient())
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="https://testserver") as aclient:
+        # Trigger global surge (100 failures across 12 /24 blocks)
+        for s_idx in range(1, 13):
+            for att in range(1, 10):
+                await aclient.post(
+                    "/access/unlock",
+                    json={"code": f"bad-{s_idx}-{att}"},
+                    headers={"x-forwarded-for": f"198.{s_idx}.50.1"},
+                )
+
+        # Fire 5 simultaneous wrong guesses from 5 distinct /64s inside ONE /48 allocation;
+        # because mismatched file secret triggers asyncio.to_thread refresh, requests 2..5
+        # arrive while request 1 is in-flight and all 5 return 429 with zero escape.
+        responses = await asyncio.gather(
+            *[
+                aclient.post(
+                    "/access/unlock",
+                    json={"code": f"concurrent-guess-{i}"},
+                    headers={"x-forwarded-for": f"2001:db8:aaaa:{i:04x}::1"},
+                )
+                for i in range(1, 6)
+            ]
+        )
+        assert all(r.status_code == 429 for r in responses)

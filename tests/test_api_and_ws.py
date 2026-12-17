@@ -149,6 +149,14 @@ def test_html_templates_dom_contract_aria_and_js_element_id_parity() -> None:
     with _make_client() as client:
         landing_soup = BeautifulSoup(client.get("/").text, "lxml")
         room_soup = BeautifulSoup(client.get("/room/WIKI42").text, "lxml")
+    gated_settings = Settings(
+        countdown_seconds=0,
+        min_outgoing_links=1,
+        min_incoming_links=1,
+        access_code="dom-contract-code",
+    )
+    with TestClient(create_app(settings=gated_settings, wiki_client=FakeWikiClient())) as gated:
+        gate_soup = BeautifulSoup(gated.get("/").text, "lxml")
 
     # V2 removals: no split-screen #opp-pane, no .breadcrumb-bar, no .pane-toolbar
     for soup in (landing_soup, room_soup):
@@ -228,7 +236,7 @@ def test_html_templates_dom_contract_aria_and_js_element_id_parity() -> None:
     assert panel_matches.get("aria-labelledby") == "tab-matches"
     assert panel_matches.has_attr("hidden")
     # Assets load from a content-hashed path so browsers never mix fresh HTML with stale JS
-    for soup in (landing_soup, room_soup):
+    for soup in (landing_soup, room_soup, gate_soup):
         scripts = [s.get("src", "") for s in soup.find_all("script")]
         assert scripts and all(re.match(r"^/assets/[0-9a-f]{12}/js/", s) for s in scripts)
         css = [link.get("href", "") for link in soup.find_all("link", rel="stylesheet")]
@@ -252,7 +260,7 @@ def test_html_templates_dom_contract_aria_and_js_element_id_parity() -> None:
 
     # Every static getElementById("...") in static/js/*.js must match a real template ID
     all_template_ids = {
-        tag["id"] for soup in (landing_soup, room_soup) for tag in soup.find_all(id=True)
+        tag["id"] for soup in (landing_soup, room_soup, gate_soup) for tag in soup.find_all(id=True)
     }
     js_dir = Path(__file__).resolve().parent.parent / "src" / "wiki_chase" / "static" / "js"
     id_pattern = re.compile(r'getElementById\(\s*["\']([A-Za-z0-9_-]+)["\']\s*\)')

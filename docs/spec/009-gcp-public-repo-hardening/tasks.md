@@ -29,7 +29,7 @@ Source plan: [plan.md](./plan.md)
 
 ## Phase 2: Application & Access Gate Hardening (TDD)
 
-- [ ] **Task 4: Grief-Resistant Global Unlock Surge Gate & Zero-Log Fragment Unlock (`/#code=...`)**
+- [x] **Task 4: Grief-Resistant Global Unlock Surge Gate & Zero-Log Fragment Unlock (`/#code=...`)**
   - **Acceptance:**
     - `AccessGateConfig` and `Settings` add `allow_query_code_unlock: bool = False` (default off; `GET /?code=...` returns `400` HTML gate with `no-store` and clear guidance, while `allow_query_code_unlock=True` preserves opt-in legacy redirect).
     - `_FailureRateLimiter` separates per-IP lockout (`10` / `300s`, `max_keys=10000`) from global surge (`100` / `60s`): during global surge, any IP with `>= 1` recent failure gets immediate `429`, while clean IPs (`0` failures) pass through a bounded serialized gate (`max 4` waiters, `global_surge_delay_seconds=0.15`) so valid host/CI passcodes unlock (`200`/`303`) and wrong guesses record failure + return `429`.

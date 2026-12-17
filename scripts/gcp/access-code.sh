@@ -40,12 +40,13 @@ print_access_info() {
   printf '\nSecret:   projects/%s/secrets/%s\n' "${GCP_PROJECT_ID}" "${GCP_ACCESS_CODE_SECRET}"
   printf 'Passcode: %s\n' "${code}"
   if [[ -n "${prod_url}" ]]; then
-    printf 'Prod unlock link:    %s/?code=%s\n' "${prod_url}" "${encoded}"
+    printf 'Prod unlock link:    %s/#code=%s\n' "${prod_url}" "${encoded}"
   fi
   if [[ -n "${staging_url}" ]]; then
-    printf 'Staging unlock link: %s/?code=%s\n' "${staging_url}" "${encoded}"
+    printf 'Staging unlock link: %s/#code=%s\n' "${staging_url}" "${encoded}"
   fi
-  printf '\nNote: Cloud Run secret volume mounts refresh automatically; rotating invalidates all prior host cookies.\n'
+  printf '\nNote: /#code=... fragment links never transmit the passcode in HTTP URLs or GFE logs.\n'
+  printf 'Cloud Run secret volume mounts refresh automatically; rotating invalidates all prior host cookies.\n'
 }
 
 case "${ACTION}" in

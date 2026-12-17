@@ -7,7 +7,7 @@
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="{{ asset_base }}/css/styles.css" />
 </head>
-<body class="landing-body">
+<body class="landing-body" data-gate-mode="{{ mode }}">
   <a class="skip-link" href="#gate-main">Skip to main content</a>
   <header class="site-header">
     <div class="brand">
@@ -44,7 +44,7 @@
         </div>
         {% endif %}
 
-        <form method="post" action="/access/unlock" class="stack-md">
+        <form id="access-unlock-form" method="post" action="/access/unlock" class="stack-md">
           <div class="field">
             <label for="access-code-input">Access Code</label>
             <input
@@ -58,7 +58,7 @@
               placeholder="Enter access code"
             />
           </div>
-          <button type="submit" class="btn btn-primary">Continue</button>
+          <button id="access-unlock-btn" type="submit" class="btn btn-primary">Continue</button>
           {% if error_message %}
           <p class="form-error" id="access-gate-error" role="alert">{{ error_message }}</p>
           {% else %}
@@ -68,5 +68,6 @@
       </div>
     </section>
   </main>
+  <script type="module" src="{{ asset_base }}/js/access_gate.js"></script>
 </body>
 </html>

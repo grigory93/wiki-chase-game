@@ -6,6 +6,12 @@
 
 import { getOrCreateTabToken } from "./session.js";
 
+// If an already-authenticated host opens a bookmarked /#code=... link, scrub the fragment
+// immediately so the passcode never lingers in the address bar or browser history.
+if (window.location.hash && /(?:^|[&#])code=/i.test(window.location.hash)) {
+  window.history.replaceState(null, "", window.location.pathname + window.location.search);
+}
+
 const createForm = document.getElementById("create-room-form");
 const createBtn = document.getElementById("create-btn");
 const createError = document.getElementById("create-error");

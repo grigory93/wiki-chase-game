@@ -168,9 +168,15 @@ print("[PASS] GET /health -> 200 ok (unauthenticated)")
 
 # 2. Access gate enforcement & host unlock (when WIKI_CHASE_ACCESS_CODE is set)
 if access_code:
-    s_home, h_home, _ = http_request(host_opener, "/")
+    s_home, h_home, gate_html = http_request(host_opener, "/")
     assert s_home == 401, f"Expected unauthenticated GET / -> 401, got {s_home}"
     assert h_home.get("cache-control") == "no-store", f"Expected no-store on gate, got {h_home}"
+
+    gate_js_match = re.search(r'(/assets/[0-9a-f]+/js/access_gate\.js)', gate_html)
+    assert gate_js_match, "Gate HTML missing versioned /assets/<hash>/js/access_gate.js module"
+    s_gate_js, h_gate_js, _ = http_request(host_opener, gate_js_match.group(1))
+    assert s_gate_js == 200, f"Expected access_gate.js -> 200, got {s_gate_js}"
+    assert "immutable" in h_gate_js.get("cache-control", ""), "Expected immutable access_gate.js"
 
     s_room, _, _ = http_request(host_opener, "/api/rooms", method="POST", body={"mode": "solo"})
     assert s_room == 401, f"Expected unauthenticated POST /api/rooms -> 401, got {s_room}"
@@ -211,7 +217,13 @@ if access_code:
     except urllib.error.HTTPError as ff_exc:
         ff_status = ff_exc.code
     assert ff_status == 303, f"Firefox-style form POST expected 303, got {ff_status}"
-    print("[PASS] POST /access/unlock -> 200 (JSON) & 303 (Firefox Origin: null form)")
+
+    # Verify log-leaking query-string ?code= unlock is disabled by default (checked after unlock
+    # so even if legacy allow_query_code_unlock is ever enabled, host_opener is already unlocked)
+    probe_opener, _ = make_opener()
+    s_query_probe, _, _ = http_request(probe_opener, "/?code=query-unlock-disabled-probe")
+    assert s_query_probe in (400, 401), f"Expected GET /?code=probe -> 400, got {s_query_probe}"
+    print("[PASS] POST /access/unlock (JSON & Firefox form), access_gate.js & ?code= block verified")
 
 # 3. Unlocked landing page & strict security headers
 status, headers, html = http_request(host_opener, "/")

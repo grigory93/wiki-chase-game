@@ -62,6 +62,7 @@ def test_versioned_assets_are_immutable_and_pages_revalidate() -> None:
             "previews.js",
             "session.js",
             "celebration.js",
+            "access_gate.js",
         ):
             assert client.get(f"{base}/{module}").status_code == 200
         legacy = client.get("/static/js/app.js")
@@ -355,6 +356,29 @@ def test_frontend_js_modules_have_valid_es_syntax() -> None:
         check=False,
     )
     assert matches_proc.returncode == 0, f"parseTargetWords check failed: {matches_proc.stderr}"
+
+    # Unit-check extractFragmentAccessCode & hasCodeFragment in Node (including malformed %ZZ)
+    gate_js_url = (js_dir / "access_gate.js").as_uri()
+    gate_script = (
+        'import assert from "node:assert/strict";'
+        f"import {{ extractFragmentAccessCode, hasCodeFragment }} from {json.dumps(gate_js_url)};"
+        'assert.equal(hasCodeFragment("#gate-main"), false);'
+        'assert.equal(extractFragmentAccessCode("#gate-main"), null);'
+        'assert.equal(hasCodeFragment(""), false);'
+        'assert.equal(extractFragmentAccessCode("#code=my%2Bsecret-123"), "my+secret-123");'
+        'assert.equal(extractFragmentAccessCode("#foo=1&code=pass%20phrase"), "pass phrase");'
+        'assert.equal(hasCodeFragment("#code="), true);'
+        'assert.equal(extractFragmentAccessCode("#code="), null);'
+        'assert.equal(hasCodeFragment("#code=%E0%A4%A"), true);'
+        'assert.equal(typeof extractFragmentAccessCode("#code=%E0%A4%A"), "string");'
+    )
+    gate_proc = subprocess.run(  # noqa: S603
+        [node_bin, "--input-type=module", "-e", gate_script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert gate_proc.returncode == 0, f"access_gate.js check failed: {gate_proc.stderr}"
 
 
 def test_ignore_files_and_secret_scanner_block_terraform_state_and_tokens(

@@ -53,5 +53,6 @@ class Settings(BaseSettings):
     # Optional isolated access gate (disabled when both are empty)
     access_code: str = Field(default="")
     access_code_file: str = Field(default="")
+    allow_query_code_unlock: bool = Field(default=False)
     access_cookie_ttl_seconds: int = Field(default=2592000, ge=60)
     room_access_cookie_ttl_seconds: int = Field(default=14400, ge=60)

@@ -392,6 +392,7 @@ def create_app(
         config=AccessGateConfig(
             access_code=cfg.access_code,
             access_code_file=cfg.access_code_file,
+            allow_query_code_unlock=cfg.allow_query_code_unlock,
             access_cookie_ttl_seconds=cfg.access_cookie_ttl_seconds,
             room_access_cookie_ttl_seconds=cfg.room_access_cookie_ttl_seconds,
         ),
