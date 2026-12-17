@@ -31,3 +31,4 @@ docs/
 | 006 | [006-intuitive-race-ux](./006-intuitive-race-ux/SPEC.md) | V4 implemented, audited, and browser-verified (decluttered race UI, Rival Telemetry, scout-first Page Links, link memory, Viewer pings & Wikipedia previews) |
 | 007 | [007-editorial-copy-simplification](./007-editorial-copy-simplification/SPEC.md) | Editorial copy simplification implemented, tested, and reviewed |
 | 008 | [008-ui-clarity-and-target-matches](./008-ui-clarity-and-target-matches/SPEC.md) | Lobby clarity, player identity, Driver draft broadcast & target-word Matches tab implemented and tested |
+| 009 | [009-gcp-public-repo-hardening](./009-gcp-public-repo-hardening/SPEC.md) | Public-repository GCP security, supply-chain, WIF/IAM, access-gate, WebSocket & FinOps hardening in progress |
