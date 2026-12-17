@@ -88,9 +88,11 @@ flowchart LR
   - `staging` — build, deploy Staging, and smoke test only
   - `staging-and-prod` — full Staging → Production promotion
 
-**Concurrency & Safety:**
+**Concurrency & Supply-Chain Safety:**
+- All third-party GitHub Actions in `ci.yml` and `cd.yml` are pinned to verified 40-character Git commit SHAs and tracked weekly via [`.github/dependabot.yml`](../.github/dependabot.yml).
 - `concurrency.group: gcp-cd-${{ github.ref }}` with `cancel-in-progress: false` serializes deployments per ref so two deploys never race on Cloud Run traffic updates.
-- `permissions: { contents: read, id-token: write }` enables short-lived OIDC tokens for `google-github-actions/auth@v2` with zero static credentials.
+- `permissions: { contents: read, id-token: write }` enables short-lived OIDC tokens for `google-github-actions/auth` (verified against repository, `refs/heads/main` / `refs/tags/v*`, and `.github/workflows/cd.yml` in the GCP WIF CEL condition) with zero static credentials.
+- `deploy-prod` runs under GitHub Environment `production`, supporting optional environment protection rules and manual reviewer gates.
 
 #### Job Breakdown
 1. **`build-and-attest`:**
@@ -144,7 +146,7 @@ All operational scripts live under [`scripts/gcp/`](../scripts/gcp/) with [`depl
 | :--- | :--- |
 | [`deploy.sh`](../deploy.sh) | One-command wrapper: `build.sh` → `deploy-env.sh` → `smoke-test.sh`, or `--rollback` |
 | [`scripts/gcp/common.sh`](../scripts/gcp/common.sh) | Shared defaults, secret scanning, digest & User-Agent validation |
-| [`scripts/gcp/bootstrap.sh`](../scripts/gcp/bootstrap.sh) | Idempotent one-time project setup (APIs, AR + cleanup, GCS bucket, SAs, IAM, WIF, 5 PromQL alerts) |
+| [`scripts/gcp/bootstrap.sh`](../scripts/gcp/bootstrap.sh) | Idempotent one-time project setup & security sync (APIs, AR + cleanup, GCS bucket, SAs, service-scoped Cloud Run IAM, WIF ref/workflow condition, 14 PromQL alerts) |
 | [`scripts/gcp/build.sh`](../scripts/gcp/build.sh) | Pre-flight secret scan, verified Cloud Build submit, `@sha256` digest capture, SPDX 2.3 SBOM export |
 | [`scripts/gcp/setup-binauthz.sh`](../scripts/gcp/setup-binauthz.sh) | Verifies `built-by-cloud-build` attestor, backs up existing policy, imports `ENFORCED_BLOCK_AND_AUDIT_LOG` policy |
 | [`scripts/gcp/deploy-env.sh`](../scripts/gcp/deploy-env.sh) | Deploys immutable `@sha256` digest to `staging` or `prod` with probes, runtime SA, and BinAuthz flag |

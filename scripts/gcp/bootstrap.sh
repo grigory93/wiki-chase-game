@@ -316,12 +316,13 @@ for secret_reader in "${RUNTIME_SA}" "${DEPLOYER_SA}"; do
     --quiet >/dev/null
 done
 
-# 5. Cloud Monitoring PromQL Alert Policies (idempotent by displayName via Monitoring v3 API)
+# 5. Cloud Monitoring PromQL Alert Policies (idempotent create + non-destructive PATCH via Monitoring v3 API)
 log_info "Provisioning Cloud Monitoring PromQL alert policies..."
 gcloud auth print-access-token --quiet | python3 -c '
 import json
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 project_id, policies_path, channels_csv = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -338,24 +339,64 @@ headers = {
     "x-goog-user-project": project_id,
 }
 
-existing = set()
-req = urllib.request.Request(base_url, headers=headers, method="GET")
-with urllib.request.urlopen(req, timeout=30) as resp:
-    data = json.load(resp)
+existing = {}
+page_token = ""
+while True:
+    list_url = f"{base_url}?pageSize=100"
+    if page_token:
+        list_url += f"&pageToken={urllib.parse.quote(page_token)}"
+    req = urllib.request.Request(list_url, headers=headers, method="GET")
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        data = json.load(resp)
     for policy in data.get("alertPolicies", []):
-        existing.add(policy.get("displayName", ""))
+        disp = policy.get("displayName", "")
+        res_name = policy.get("name", "")
+        if disp and res_name:
+            existing[disp] = res_name
+    page_token = data.get("nextPageToken", "")
+    if not page_token:
+        break
 
 with open(policies_path, encoding="utf-8") as fh:
     desired_policies = json.load(fh)
 
 for policy in desired_policies:
     name = policy["displayName"]
+    payload = dict(policy)
     if channels:
-        policy["notificationChannels"] = channels
+        payload["notificationChannels"] = channels
     if name in existing:
-        print(f"[INFO] Alert policy already exists: {name}", file=sys.stderr)
+        resource_name = existing[name]
+        payload["name"] = resource_name
+        update_fields = [
+            "conditions",
+            "combiner",
+            "enabled",
+            "alertStrategy",
+            "userLabels",
+            "documentation",
+        ]
+        if channels:
+            update_fields.append("notificationChannels")
+        mask = ",".join(update_fields)
+        patch_url = f"https://monitoring.googleapis.com/v3/{resource_name}?updateMask={mask}"
+        patch_req = urllib.request.Request(
+            patch_url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="PATCH",
+        )
+        try:
+            with urllib.request.urlopen(patch_req, timeout=30) as resp:
+                updated = json.load(resp)
+                print(f"[INFO] Updated alert policy: {updated.get(\"displayName\")}", file=sys.stderr)
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="replace")
+            print(f"[ERROR] Failed updating alert policy {name}: HTTP {exc.code} {err_body}", file=sys.stderr)
+            sys.exit(1)
         continue
-    body = json.dumps(policy).encode("utf-8")
+
+    body = json.dumps(payload).encode("utf-8")
     create_req = urllib.request.Request(base_url, data=body, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(create_req, timeout=30) as resp:

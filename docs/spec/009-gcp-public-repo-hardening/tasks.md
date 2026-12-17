@@ -61,7 +61,7 @@ Source plan: [plan.md](./plan.md)
   - **Verify:** `.venv/bin/pytest tests/test_security.py -v` and YAML/shell validation checks.
   - **Files:** `.github/workflows/ci.yml`, `.github/workflows/cd.yml`, `.github/dependabot.yml`, `infra/terraform/main.tf`, `scripts/gcp/bootstrap.sh`, `tests/test_security.py`
 
-- [ ] **Task 7: Dual-Environment FinOps & SRE Monitoring, Billing Budget IaC & ADR 002 Docs**
+- [x] **Task 7: Dual-Environment FinOps & SRE Monitoring, Billing Budget IaC & ADR 002 Docs**
   - **Acceptance:**
     - `infra/terraform/variables.tf` monitors both `wiki-chase-game` and `wiki-chase-game-staging` by default and adds optional `alert_notification_email`, `billing_account_id`, and `monthly_budget_usd` variables.
     - `infra/terraform/monitoring.tf` wires optional `google_monitoring_notification_channel.email` into all alert policies and provisions optional `google_billing_budget.project_finops` (`50%`, `90%`, `100%` actual + forecasted thresholds).

@@ -664,3 +664,67 @@ def test_cicd_workflows_sha_pinned_and_terraform_wif_iam_hardened() -> None:
     assert "providers update-oidc" in bootstrap_sh
     assert "gcloud run services add-iam-policy-binding" in bootstrap_sh
     assert "--quiet 2>/dev/null || true" not in bootstrap_sh
+
+
+def test_monitoring_alerts_dual_env_finops_and_logging_runbook_guardrails() -> None:
+    """Both prod and staging must have SRE + FinOps surge alerts, budget IaC, and ADR/runbooks."""
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[1]
+
+    policies = json.loads(
+        (repo_root / "infra" / "gcp" / "monitoring" / "alert-policies.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert isinstance(policies, list)
+    assert len(policies) == 14
+
+    by_service: dict[str, set[str]] = {"wiki-chase-game": set(), "wiki-chase-game-staging": set()}
+    for policy in policies:
+        labels = policy.get("userLabels") or {}
+        assert labels.get("created-with-google-skill") == "cloud-run-alert-configuration"
+        svc = labels.get("service")
+        assert svc in by_service
+        by_service[svc].add(policy["displayName"])
+
+    for svc, names in by_service.items():
+        assert len(names) == 7
+        assert f"[Cloud Run] Traffic Surge Anomaly (>3x Baseline) - {svc}" in names
+        assert f"[Cloud Run] FinOps Billable Instance Time Surge (>3x Baseline) - {svc}" in names
+
+    bootstrap_sh = (repo_root / "scripts" / "gcp" / "bootstrap.sh").read_text(encoding="utf-8")
+    assert 'method="PATCH"' in bootstrap_sh
+    assert "updateMask=" in bootstrap_sh
+
+    versions_tf = (repo_root / "infra" / "terraform" / "versions.tf").read_text(encoding="utf-8")
+    assert 'alias                 = "billing"' in versions_tf
+    assert "user_project_override = true" in versions_tf
+
+    variables_tf = (repo_root / "infra" / "terraform" / "variables.tf").read_text(encoding="utf-8")
+    assert '"wiki-chase-game-staging"' in variables_tf
+    assert 'variable "alert_notification_email"' in variables_tf
+    assert 'variable "billing_account_id"' in variables_tf
+    assert 'variable "monthly_budget_usd"' in variables_tf
+    assert "floor(var.monthly_budget_usd) == var.monthly_budget_usd" in variables_tf
+
+    monitoring_tf = (repo_root / "infra" / "terraform" / "monitoring.tf").read_text(
+        encoding="utf-8"
+    )
+    assert 'resource "google_monitoring_notification_channel" "email"' in monitoring_tf
+    assert 'resource "google_billing_budget" "project_finops"' in monitoring_tf
+    assert "provider        = google.billing" in monitoring_tf
+    assert "notification_channels = local.effective_notification_channels" in monitoring_tf
+    assert "notification_channels = var.notification_channels" not in monitoring_tf
+
+    adr_002 = repo_root / "docs" / "adr" / "002-public-repo-gcp-hardening.md"
+    assert adr_002.is_file()
+
+    runbook = (repo_root / "docs" / "runbooks" / "gcp-deployment-and-operations.md").read_text(
+        encoding="utf-8"
+    )
+    assert "/#code=" in runbook
+    assert (
+        "After a log bucket has been upgraded to use Observability Analytics, "
+        "it **cannot be downgraded** to remove the analytics capability."
+    ) in runbook

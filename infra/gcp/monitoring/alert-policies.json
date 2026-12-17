@@ -76,7 +76,7 @@
       "created-with-google-skill": "cloud-run-alert-configuration"
     },
     "documentation": {
-      "content": "Container memory utilization reached >= 90% (OOM / Exit 137 risk). Because V1 runs single-instance in-memory rooms, consider raising memory limit (512Mi -> 1Gi) or lowering WIKI_CHASE_WIKI_CACHE_MAX_ENTRIES.",
+      "content": "Container memory utilization reached >= 90% (OOM / Exit 137 risk) on wiki-chase-game. Consider raising memory limit (512Mi -> 1Gi) or lowering WIKI_CHASE_WIKI_CACHE_MAX_ENTRIES.",
       "mimeType": "text/markdown"
     }
   },
@@ -103,7 +103,7 @@
       "created-with-google-skill": "cloud-run-alert-configuration"
     },
     "documentation": {
-      "content": "Container CPU utilization exceeded 85% on wiki-chase-game. Check concurrent HTML sanitization load or increase CPU allocation (1 -> 2 vCPU).",
+      "content": "Container CPU utilization exceeded 85% on wiki-chase-game. Check concurrent HTML sanitization load or abusive traffic.",
       "mimeType": "text/markdown"
     }
   },
@@ -130,7 +130,250 @@
       "created-with-google-skill": "cloud-run-alert-configuration"
     },
     "documentation": {
-      "content": "Elevated 4xx rate (>10% at >5 req/s) on wiki-chase-game. Check rate limiting (429), malformed requests, or broken client links.",
+      "content": "Elevated 4xx rate (>10% at >5 req/s) on wiki-chase-game. Check access-gate brute-force lockouts (401/429), malformed requests, or broken client links.",
+      "mimeType": "text/markdown"
+    }
+  },
+  {
+    "displayName": "[Cloud Run] Traffic Surge Anomaly (>3x Baseline) - wiki-chase-game",
+    "combiner": "OR",
+    "enabled": true,
+    "conditions": [
+      {
+        "displayName": "Traffic Surged >3x vs 1h Average (>15 req/s) on wiki-chase-game",
+        "conditionPrometheusQueryLanguage": {
+          "query": "(sum(rate(run_googleapis_com:request_count{monitored_resource=\"cloud_run_revision\", service_name=\"wiki-chase-game\"}[5m])) by (service_name, location) / (sum(rate(run_googleapis_com:request_count{monitored_resource=\"cloud_run_revision\", service_name=\"wiki-chase-game\"}[1h])) by (service_name, location) + 0.1) > 3.0) and (sum(rate(run_googleapis_com:request_count{monitored_resource=\"cloud_run_revision\", service_name=\"wiki-chase-game\"}[5m])) by (service_name, location) > 15.0)",
+          "duration": "300s"
+        }
+      }
+    ],
+    "alertStrategy": {
+      "autoClose": "604800s"
+    },
+    "userLabels": {
+      "severity": "warning",
+      "service": "wiki-chase-game",
+      "tier": "traffic",
+      "created-with-google-skill": "cloud-run-alert-configuration"
+    },
+    "documentation": {
+      "content": "Traffic surged >3x above the 1h baseline (>15 req/s) on wiki-chase-game. Inspect Cloud Logging for volumetric probing or bot traffic against public endpoints.",
+      "mimeType": "text/markdown"
+    }
+  },
+  {
+    "displayName": "[Cloud Run] FinOps Billable Instance Time Surge (>3x Baseline) - wiki-chase-game",
+    "combiner": "OR",
+    "enabled": true,
+    "conditions": [
+      {
+        "displayName": "Billable Instance Time >3x vs 1h Average on wiki-chase-game",
+        "conditionPrometheusQueryLanguage": {
+          "query": "(sum(rate(run_googleapis_com:container_billable_instance_time{monitored_resource=\"cloud_run_revision\", service_name=\"wiki-chase-game\"}[5m])) by (service_name, location) / (sum(rate(run_googleapis_com:container_billable_instance_time{monitored_resource=\"cloud_run_revision\", service_name=\"wiki-chase-game\"}[1h])) by (service_name, location) + 0.1) > 3.0) and (sum(rate(run_googleapis_com:container_billable_instance_time{monitored_resource=\"cloud_run_revision\", service_name=\"wiki-chase-game\"}[5m])) by (service_name, location) > 5.0)",
+          "duration": "300s"
+        }
+      }
+    ],
+    "alertStrategy": {
+      "autoClose": "604800s"
+    },
+    "userLabels": {
+      "severity": "warning",
+      "service": "wiki-chase-game",
+      "tier": "finops",
+      "created-with-google-skill": "cloud-run-alert-configuration"
+    },
+    "documentation": {
+      "content": "Cloud Run billable instance time surged >3x above the 1h baseline on wiki-chase-game (economic/FinOps anomaly). Check for sustained keep-alive WebSockets or abusive traffic preventing scale-to-zero.",
+      "mimeType": "text/markdown"
+    }
+  },
+  {
+    "displayName": "[Cloud Run] Availability SLO Fast Burn (5xx) - wiki-chase-game-staging",
+    "combiner": "OR",
+    "enabled": true,
+    "conditions": [
+      {
+        "displayName": "5xx Error Rate Burning 99.9% SLO at >14.4x on wiki-chase-game-staging",
+        "conditionPrometheusQueryLanguage": {
+          "query": "(sum(rate(run_googleapis_com:request_count{monitored_resource=\"cloud_run_revision\", service_name=\"wiki-chase-game-staging\", response_code_class=\"5xx\"}[5m])) by (service_name, location) / sum(rate(run_googleapis_com:request_count{monitored_resource=\"cloud_run_revision\", service_name=\"wiki-chase-game-staging\"}[5m])) by (service_name, location) > (1 - 0.999) * 14.4) and (sum(rate(run_googleapis_com:request_count{monitored_resource=\"cloud_run_revision\", service_name=\"wiki-chase-game-staging\", response_code_class=\"5xx\"}[1h])) by (service_name, location) / sum(rate(run_googleapis_com:request_count{monitored_resource=\"cloud_run_revision\", service_name=\"wiki-chase-game-staging\"}[1h])) by (service_name, location) > (1 - 0.999) * 14.4) and (sum(rate(run_googleapis_com:request_count{monitored_resource=\"cloud_run_revision\", service_name=\"wiki-chase-game-staging\"}[1h])) by (service_name, location) > 1.0)",
+          "duration": "300s"
+        }
+      }
+    ],
+    "alertStrategy": {
+      "autoClose": "604800s"
+    },
+    "userLabels": {
+      "severity": "critical",
+      "service": "wiki-chase-game-staging",
+      "tier": "slo",
+      "created-with-google-skill": "cloud-run-alert-configuration"
+    },
+    "documentation": {
+      "content": "Fast-burn 5xx error spike on Cloud Run service wiki-chase-game-staging. Inspect Cloud Logging (`resource.labels.service_name=wiki-chase-game-staging severity>=ERROR`) and roll back via `./scripts/gcp/rollback.sh --env staging` if needed.",
+      "mimeType": "text/markdown"
+    }
+  },
+  {
+    "displayName": "[Cloud Run] Request Latency SLO (P95 > 500ms) - wiki-chase-game-staging",
+    "combiner": "OR",
+    "enabled": true,
+    "conditions": [
+      {
+        "displayName": "P95 Request Latency > 500ms in >1% of 5m windows (1h) on wiki-chase-game-staging",
+        "conditionPrometheusQueryLanguage": {
+          "query": "avg_over_time((histogram_quantile(0.95, sum(rate(run_googleapis_com:request_latencies_bucket{monitored_resource=\"cloud_run_revision\", service_name=\"wiki-chase-game-staging\"}[5m])) by (le, service_name, location)) > 500)[1h:5m]) > 0.01",
+          "duration": "300s"
+        }
+      }
+    ],
+    "alertStrategy": {
+      "autoClose": "604800s"
+    },
+    "userLabels": {
+      "severity": "warning",
+      "service": "wiki-chase-game-staging",
+      "tier": "latency",
+      "created-with-google-skill": "cloud-run-alert-configuration"
+    },
+    "documentation": {
+      "content": "P95 request latency exceeded 500ms on wiki-chase-game-staging. Check upstream Wikipedia API latency and container CPU utilization.",
+      "mimeType": "text/markdown"
+    }
+  },
+  {
+    "displayName": "[Cloud Run] Container Memory Saturation Critical (P95 >= 90% OOM Risk) - wiki-chase-game-staging",
+    "combiner": "OR",
+    "enabled": true,
+    "conditions": [
+      {
+        "displayName": "P95 Memory Utilization >= 90% on wiki-chase-game-staging",
+        "conditionPrometheusQueryLanguage": {
+          "query": "histogram_quantile(0.95, sum(rate(run_googleapis_com:container_memory_utilizations_bucket{monitored_resource=\"cloud_run_revision\", service_name=\"wiki-chase-game-staging\"}[5m])) by (le, service_name, location)) >= 0.90",
+          "duration": "300s"
+        }
+      }
+    ],
+    "alertStrategy": {
+      "autoClose": "604800s"
+    },
+    "userLabels": {
+      "severity": "critical",
+      "service": "wiki-chase-game-staging",
+      "tier": "saturation",
+      "created-with-google-skill": "cloud-run-alert-configuration"
+    },
+    "documentation": {
+      "content": "Container memory utilization reached >= 90% (OOM / Exit 137 risk) on wiki-chase-game-staging. Check for memory leaks or excessive room/cache growth in Staging.",
+      "mimeType": "text/markdown"
+    }
+  },
+  {
+    "displayName": "[Cloud Run] Container CPU Saturation Warning (P95 > 85%) - wiki-chase-game-staging",
+    "combiner": "OR",
+    "enabled": true,
+    "conditions": [
+      {
+        "displayName": "P95 CPU Utilization > 85% on wiki-chase-game-staging",
+        "conditionPrometheusQueryLanguage": {
+          "query": "histogram_quantile(0.95, sum(rate(run_googleapis_com:container_cpu_utilizations_bucket{monitored_resource=\"cloud_run_revision\", service_name=\"wiki-chase-game-staging\"}[5m])) by (le, service_name, location)) > 0.85",
+          "duration": "300s"
+        }
+      }
+    ],
+    "alertStrategy": {
+      "autoClose": "604800s"
+    },
+    "userLabels": {
+      "severity": "warning",
+      "service": "wiki-chase-game-staging",
+      "tier": "saturation",
+      "created-with-google-skill": "cloud-run-alert-configuration"
+    },
+    "documentation": {
+      "content": "Container CPU utilization exceeded 85% on wiki-chase-game-staging. Check concurrent HTML sanitization load or abusive traffic.",
+      "mimeType": "text/markdown"
+    }
+  },
+  {
+    "displayName": "[Cloud Run] Client Error Surge (4xx > 10%) - wiki-chase-game-staging",
+    "combiner": "OR",
+    "enabled": true,
+    "conditions": [
+      {
+        "displayName": "4xx Error Ratio Exceeds 10% (>5 req/s) on wiki-chase-game-staging",
+        "conditionPrometheusQueryLanguage": {
+          "query": "(sum(rate(run_googleapis_com:request_count{monitored_resource=\"cloud_run_revision\", service_name=\"wiki-chase-game-staging\", response_code_class=\"4xx\"}[5m])) by (service_name, location) / sum(rate(run_googleapis_com:request_count{monitored_resource=\"cloud_run_revision\", service_name=\"wiki-chase-game-staging\"}[5m])) by (service_name, location) > 0.10) and (sum(rate(run_googleapis_com:request_count{monitored_resource=\"cloud_run_revision\", service_name=\"wiki-chase-game-staging\"}[5m])) by (service_name, location) > 5.0)",
+          "duration": "300s"
+        }
+      }
+    ],
+    "alertStrategy": {
+      "autoClose": "604800s"
+    },
+    "userLabels": {
+      "severity": "warning",
+      "service": "wiki-chase-game-staging",
+      "tier": "client_error",
+      "created-with-google-skill": "cloud-run-alert-configuration"
+    },
+    "documentation": {
+      "content": "Elevated 4xx rate (>10% at >5 req/s) on wiki-chase-game-staging. Check access-gate brute-force lockouts (401/429) or automated probing against the public Staging URL.",
+      "mimeType": "text/markdown"
+    }
+  },
+  {
+    "displayName": "[Cloud Run] Traffic Surge Anomaly (>3x Baseline) - wiki-chase-game-staging",
+    "combiner": "OR",
+    "enabled": true,
+    "conditions": [
+      {
+        "displayName": "Traffic Surged >3x vs 1h Average (>15 req/s) on wiki-chase-game-staging",
+        "conditionPrometheusQueryLanguage": {
+          "query": "(sum(rate(run_googleapis_com:request_count{monitored_resource=\"cloud_run_revision\", service_name=\"wiki-chase-game-staging\"}[5m])) by (service_name, location) / (sum(rate(run_googleapis_com:request_count{monitored_resource=\"cloud_run_revision\", service_name=\"wiki-chase-game-staging\"}[1h])) by (service_name, location) + 0.1) > 3.0) and (sum(rate(run_googleapis_com:request_count{monitored_resource=\"cloud_run_revision\", service_name=\"wiki-chase-game-staging\"}[5m])) by (service_name, location) > 15.0)",
+          "duration": "300s"
+        }
+      }
+    ],
+    "alertStrategy": {
+      "autoClose": "604800s"
+    },
+    "userLabels": {
+      "severity": "warning",
+      "service": "wiki-chase-game-staging",
+      "tier": "traffic",
+      "created-with-google-skill": "cloud-run-alert-configuration"
+    },
+    "documentation": {
+      "content": "Traffic surged >3x above the 1h baseline (>15 req/s) on wiki-chase-game-staging. Inspect Cloud Logging for volumetric probing against the public Staging URL.",
+      "mimeType": "text/markdown"
+    }
+  },
+  {
+    "displayName": "[Cloud Run] FinOps Billable Instance Time Surge (>3x Baseline) - wiki-chase-game-staging",
+    "combiner": "OR",
+    "enabled": true,
+    "conditions": [
+      {
+        "displayName": "Billable Instance Time >3x vs 1h Average on wiki-chase-game-staging",
+        "conditionPrometheusQueryLanguage": {
+          "query": "(sum(rate(run_googleapis_com:container_billable_instance_time{monitored_resource=\"cloud_run_revision\", service_name=\"wiki-chase-game-staging\"}[5m])) by (service_name, location) / (sum(rate(run_googleapis_com:container_billable_instance_time{monitored_resource=\"cloud_run_revision\", service_name=\"wiki-chase-game-staging\"}[1h])) by (service_name, location) + 0.1) > 3.0) and (sum(rate(run_googleapis_com:container_billable_instance_time{monitored_resource=\"cloud_run_revision\", service_name=\"wiki-chase-game-staging\"}[5m])) by (service_name, location) > 5.0)",
+          "duration": "300s"
+        }
+      }
+    ],
+    "alertStrategy": {
+      "autoClose": "604800s"
+    },
+    "userLabels": {
+      "severity": "warning",
+      "service": "wiki-chase-game-staging",
+      "tier": "finops",
+      "created-with-google-skill": "cloud-run-alert-configuration"
+    },
+    "documentation": {
+      "content": "Cloud Run billable instance time surged >3x above the 1h baseline on wiki-chase-game-staging (economic/FinOps anomaly). Check for sustained keep-alive connections preventing Staging from scaling to zero.",
       "mimeType": "text/markdown"
     }
   }

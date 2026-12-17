@@ -41,9 +41,18 @@ terraform plan \
 terraform apply tfplan
 ```
 
-## Customizable Alerting Defaults
+## Customizable Alerting & FinOps Budget Defaults
 
-All thresholds in `monitoring.tf` are exposed via `variables.tf` (`availability_slo_target = 0.999`, `latency_p95_threshold_ms = 500`, `latency_p99_threshold_ms = 1000`, `saturation_warning_ratio = 0.80`, `saturation_critical_ratio = 0.95`, `memory_saturation_ratio = 0.90`, `cpu_saturation_ratio = 0.85`, `client_error_4xx_ratio = 0.10`, `notification_channels = []`) and can be overridden via `-var` or a `.tfvars` file.
+All thresholds in `monitoring.tf` are exposed via `variables.tf` (`cloud_run_services` monitoring both `wiki-chase-game` and `wiki-chase-game-staging` by default, `availability_slo_target = 0.999`, `latency_p95_threshold_ms = 500`, `latency_p99_threshold_ms = 1000`, `saturation_warning_ratio = 0.80`, `saturation_critical_ratio = 0.95`, `memory_saturation_ratio = 0.90`, `cpu_saturation_ratio = 0.85`, `client_error_4xx_ratio = 0.10`, `traffic_surge_multiplier = 3.0`, `billable_time_surge_multiplier = 3.0`, `notification_channels = []`, `alert_notification_email = ""`, `billing_account_id = ""`, `monthly_budget_usd = 25`) and can be overridden via `-var` or a git-ignored `.tfvars` file:
+
+```bash
+terraform plan \
+  -var="image_digest_uri=us-central1-docker.pkg.dev/wiki-2-teams-game/wiki-chase/wiki-chase-game@sha256:<DIGEST>" \
+  -var="alert_notification_email=ops@example.com" \
+  -var="billing_account_id=012345-6789AB-CDEF01" \
+  -var="monthly_budget_usd=25" \
+  -out=tfplan
+```
 
 ## Teardown
 

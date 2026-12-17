@@ -20,3 +20,12 @@ provider "google" {
   project = var.project_id
   region  = var.region
 }
+
+# Cloud Billing Budgets API requires an explicit user quota project when invoked via ADC/WIF.
+provider "google" {
+  alias                 = "billing"
+  project               = var.project_id
+  region                = var.region
+  user_project_override = true
+  billing_project       = var.project_id
+}

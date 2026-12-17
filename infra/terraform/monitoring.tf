@@ -1,5 +1,83 @@
-# Production-grade Cloud Run PromQL Alerting & Uptime Monitoring Suite
-# Follows Google SRE & cloud-run-alert-configuration standards.
+# Production-grade Cloud Run PromQL Alerting, Uptime & FinOps Budget Suite
+# Follows Google SRE, google-cloud-waf-cost-optimization & cloud-run-alert-configuration standards.
+
+resource "google_monitoring_notification_channel" "email" {
+  count        = var.alert_notification_email != "" ? 1 : 0
+  project      = var.scoping_project_id
+  display_name = "Wiki Chase Operations Email"
+  type         = "email"
+
+  labels = {
+    email_address = var.alert_notification_email
+  }
+
+  user_labels = {
+    app                         = "wiki-chase-game"
+    "created-with-google-skill" = "cloud-run-alert-configuration"
+  }
+}
+
+locals {
+  effective_notification_channels = distinct(
+    concat(var.notification_channels, google_monitoring_notification_channel.email[*].name)
+  )
+}
+
+resource "google_project_service" "billingbudgets" {
+  count              = var.billing_account_id != "" ? 1 : 0
+  project            = var.project_id
+  service            = "billingbudgets.googleapis.com"
+  disable_on_destroy = false
+}
+
+resource "google_billing_budget" "project_finops" {
+  count           = var.billing_account_id != "" ? 1 : 0
+  provider        = google.billing
+  billing_account = replace(var.billing_account_id, "billingAccounts/", "")
+  display_name    = "Wiki Chase Monthly FinOps Guardrail (${var.project_id})"
+
+  budget_filter {
+    projects               = ["projects/${data.google_project.main.number}"]
+    credit_types_treatment = "INCLUDE_ALL_CREDITS"
+  }
+
+  amount {
+    specified_amount {
+      currency_code = "USD"
+      units         = tostring(var.monthly_budget_usd)
+    }
+  }
+
+  threshold_rules {
+    threshold_percent = 0.5
+    spend_basis       = "CURRENT_SPEND"
+  }
+
+  threshold_rules {
+    threshold_percent = 0.9
+    spend_basis       = "CURRENT_SPEND"
+  }
+
+  threshold_rules {
+    threshold_percent = 1.0
+    spend_basis       = "CURRENT_SPEND"
+  }
+
+  threshold_rules {
+    threshold_percent = 1.0
+    spend_basis       = "FORECASTED_SPEND"
+  }
+
+  dynamic "all_updates_rule" {
+    for_each = length(local.effective_notification_channels) > 0 ? [1] : []
+    content {
+      monitoring_notification_channels = local.effective_notification_channels
+      disable_default_iam_recipients   = false
+    }
+  }
+
+  depends_on = [google_project_service.billingbudgets]
+}
 
 resource "google_monitoring_uptime_check_config" "prod_health" {
   project      = var.scoping_project_id
@@ -79,7 +157,7 @@ resource "google_monitoring_alert_policy" "availability_slo_fast_burn" {
   }
 
   alert_strategy { auto_close = "604800s" }
-  notification_channels = var.notification_channels
+  notification_channels = local.effective_notification_channels
 }
 
 # 2. Availability SLO Slow Burn (3d & 6h windows — duration omitted for lookback >25h)
@@ -122,7 +200,7 @@ resource "google_monitoring_alert_policy" "availability_slo_slow_burn" {
   }
 
   alert_strategy { auto_close = "604800s" }
-  notification_channels = var.notification_channels
+  notification_channels = local.effective_notification_channels
 }
 
 # 3. Request Latency SLO (P95 & P99)
@@ -154,7 +232,7 @@ resource "google_monitoring_alert_policy" "latency_p95_slo" {
   }
 
   alert_strategy { auto_close = "604800s" }
-  notification_channels = var.notification_channels
+  notification_channels = local.effective_notification_channels
 }
 
 resource "google_monitoring_alert_policy" "latency_p99_slo" {
@@ -185,7 +263,7 @@ resource "google_monitoring_alert_policy" "latency_p99_slo" {
   }
 
   alert_strategy { auto_close = "604800s" }
-  notification_channels = var.notification_channels
+  notification_channels = local.effective_notification_channels
 }
 
 # 4. Container Instance Saturation (Warning & Critical)
@@ -215,7 +293,7 @@ resource "google_monitoring_alert_policy" "instance_saturation_warning" {
   }
 
   alert_strategy { auto_close = "604800s" }
-  notification_channels = var.notification_channels
+  notification_channels = local.effective_notification_channels
 }
 
 resource "google_monitoring_alert_policy" "instance_saturation_critical" {
@@ -244,7 +322,7 @@ resource "google_monitoring_alert_policy" "instance_saturation_critical" {
   }
 
   alert_strategy { auto_close = "604800s" }
-  notification_channels = var.notification_channels
+  notification_channels = local.effective_notification_channels
 }
 
 # 5. Container Memory (OOM Risk) & CPU Utilization
@@ -279,7 +357,7 @@ resource "google_monitoring_alert_policy" "container_memory_saturation_critical"
   }
 
   alert_strategy { auto_close = "604800s" }
-  notification_channels = var.notification_channels
+  notification_channels = local.effective_notification_channels
 }
 
 resource "google_monitoring_alert_policy" "container_cpu_saturation_warning" {
@@ -313,7 +391,7 @@ resource "google_monitoring_alert_policy" "container_cpu_saturation_warning" {
   }
 
   alert_strategy { auto_close = "604800s" }
-  notification_channels = var.notification_channels
+  notification_channels = local.effective_notification_channels
 }
 
 # 6. Client Error Surge (4xx) & Traffic / FinOps Anomalies
@@ -350,7 +428,7 @@ resource "google_monitoring_alert_policy" "client_error_4xx_surge" {
   }
 
   alert_strategy { auto_close = "604800s" }
-  notification_channels = var.notification_channels
+  notification_channels = local.effective_notification_channels
 }
 
 resource "google_monitoring_alert_policy" "traffic_drop_anomaly" {
@@ -385,7 +463,7 @@ resource "google_monitoring_alert_policy" "traffic_drop_anomaly" {
   }
 
   alert_strategy { auto_close = "604800s" }
-  notification_channels = var.notification_channels
+  notification_channels = local.effective_notification_channels
 }
 
 resource "google_monitoring_alert_policy" "traffic_surge_anomaly" {
@@ -421,7 +499,7 @@ resource "google_monitoring_alert_policy" "traffic_surge_anomaly" {
   }
 
   alert_strategy { auto_close = "604800s" }
-  notification_channels = var.notification_channels
+  notification_channels = local.effective_notification_channels
 }
 
 resource "google_monitoring_alert_policy" "billable_instance_time_surge" {
@@ -457,5 +535,5 @@ resource "google_monitoring_alert_policy" "billable_instance_time_surge" {
   }
 
   alert_strategy { auto_close = "604800s" }
-  notification_channels = var.notification_channels
+  notification_channels = local.effective_notification_channels
 }
