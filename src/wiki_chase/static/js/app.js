@@ -16,7 +16,7 @@ import {
   RoutePreviewPopoverController,
 } from "./previews.js";
 import { RaceViewController } from "./race.js";
-import { getOrCreateTabToken } from "./session.js";
+import { getOrCreateTabToken, scrubCodeFromLocation } from "./session.js";
 import {
   clampAndScrollTrace,
   formatMs,
@@ -27,6 +27,7 @@ import {
 
 const roomCode = document.body.dataset.roomCode || "";
 const SUPERSEDED_CLOSE_CODE = 4001;
+scrubCodeFromLocation();
 
 let ws = null;
 let reconnectTimer = null;
@@ -253,6 +254,16 @@ function connectWebSocket(nickname) {
       showStatus("This game is open in another tab. Close this tab or reload to take over.");
       return;
     }
+    if (!roomState) {
+      ws = null;
+      const errEl = document.getElementById("room-join-error");
+      if (errEl && (errEl.hidden || !errEl.textContent)) {
+        errEl.textContent = "Room does not exist or could not be joined. Check the link and retry.";
+        errEl.hidden = false;
+        showView("join");
+      }
+      return;
+    }
     showStatus("Connection lost — reconnecting…");
     reconnectTimer = window.setTimeout(() => {
       reconnectDelayMs = Math.min(reconnectDelayMs * 1.6, 6000);
@@ -370,6 +381,9 @@ function handleError(msg) {
   const phase = roomState?.phase;
   if (!roomState || views.join.hidden === false) {
     const errEl = document.getElementById("room-join-error");
+    if (msg.code === "JOIN_TIMEOUT" && !errEl.hidden && errEl.textContent) {
+      return;
+    }
     errEl.textContent = msg.message;
     errEl.hidden = false;
     showView("join");
@@ -1396,11 +1410,12 @@ const soloTargetCombo = attachAutocomplete(
 
 document.getElementById("copy-link-btn").addEventListener("click", async () => {
   const feedback = document.getElementById("copy-feedback");
+  const cleanInviteUrl = `${window.location.origin}${window.location.pathname}`;
   try {
-    await navigator.clipboard.writeText(window.location.href);
+    await navigator.clipboard.writeText(cleanInviteUrl);
     feedback.textContent = "Copied!";
   } catch {
-    feedback.textContent = window.location.href;
+    feedback.textContent = cleanInviteUrl;
   }
   window.setTimeout(() => {
     feedback.textContent = "";

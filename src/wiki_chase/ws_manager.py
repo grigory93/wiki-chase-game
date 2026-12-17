@@ -6,6 +6,7 @@ import asyncio
 import logging
 import math
 import time
+from collections import OrderedDict
 from typing import Any
 
 from fastapi import WebSocket
@@ -28,6 +29,8 @@ logger = logging.getLogger(__name__)
 # Close code sent to a socket replaced by a newer connection with the same session token
 # (e.g. a duplicated browser tab). Clients must not auto-reconnect on this code.
 SUPERSEDED_CLOSE_CODE = 4001
+MAX_WS_UNJOINED_PER_ROOM = 8
+MAX_WS_UNJOINED_GLOBAL = 24
 
 _SCROLL_ALLOWED_PHASES = frozenset(
     {RoomPhase.RACING, RoomPhase.WINNER_DECLARED, RoomPhase.FINISHED_CONTINUE}
@@ -218,24 +221,74 @@ class RoomConnectionManager:
     def __init__(self, room_manager: RoomManager) -> None:
         self._rooms = room_manager
         self._connections: dict[str, dict[str, WebSocket]] = {}
+        self._unjoined: OrderedDict[WebSocket, str] = OrderedDict()
         self._tasks: dict[str, list[asyncio.Task[None]]] = {}
         self._last_scroll_at: dict[str, float] = {}
 
+    async def _close_evicted_socket(self, evicted_ws: WebSocket, evicted_code: str) -> None:
+        try:
+            await evicted_ws.close(code=1008)
+        except Exception:  # noqa: BLE001
+            logger.debug("Ignored error closing evicted unjoined WebSocket in %s", evicted_code)
+
+    def is_room_at_joined_cap(self, room_code: str, *, max_per_room: int) -> bool:
+        """Return True when all per-room slots are already occupied by joined players."""
+        return len(self._connections.get(room_code.upper(), {})) >= max_per_room
+
+    def is_active_unjoined(self, websocket: WebSocket) -> bool:
+        """Return True while an accepted handshaking socket still holds its unjoined slot."""
+        return websocket in self._unjoined
+
+    async def acquire_unjoined_socket(
+        self,
+        room_code: str,
+        websocket: WebSocket,
+        *,
+        max_per_room: int,
+    ) -> bool:
+        """Admit an accepted handshaking socket, evicting oldest unjoined sockets first."""
+        code = room_code.upper()
+        joined_count = len(self._connections.get(code, {}))
+        if joined_count >= max_per_room:
+            return False
+
+        per_room_budget = min(MAX_WS_UNJOINED_PER_ROOM, max_per_room - joined_count)
+        to_evict: list[tuple[WebSocket, str]] = []
+        room_unjoined = [ws for ws, c in self._unjoined.items() if c == code]
+        while room_unjoined and len(room_unjoined) >= per_room_budget:
+            evicted_ws = room_unjoined.pop(0)
+            self._unjoined.pop(evicted_ws, None)
+            to_evict.append((evicted_ws, code))
+
+        while self._unjoined and len(self._unjoined) >= MAX_WS_UNJOINED_GLOBAL:
+            oldest_ws, oldest_code = self._unjoined.popitem(last=False)
+            to_evict.append((oldest_ws, oldest_code))
+
+        self._unjoined[websocket] = code
+        for evicted_ws, evicted_code in to_evict:
+            await self._close_evicted_socket(evicted_ws, evicted_code)
+        return True
+
+    def release_unjoined_socket(self, websocket: WebSocket) -> None:
+        self._unjoined.pop(websocket, None)
+
     async def register(self, room_code: str, player_id: str, websocket: WebSocket) -> None:
         code = room_code.upper()
+        self.release_unjoined_socket(websocket)
         room_conns = self._connections.setdefault(code, {})
         # Remove any stray binding of this websocket to another player_id
         for pid, existing_ws in list(room_conns.items()):
             if existing_ws is websocket and pid != player_id:
                 room_conns.pop(pid, None)
-        # Close any superseded socket for a reconnecting player (no-reconnect close code)
+        # Update mapping synchronously BEFORE awaiting close so concurrent same-token joins
+        # supersede each other in chain without leaking untracked sockets.
         prior = room_conns.get(player_id)
+        room_conns[player_id] = websocket
         if prior is not None and prior is not websocket:
             try:
                 await prior.close(code=SUPERSEDED_CLOSE_CODE)
             except Exception:  # noqa: BLE001
                 logger.debug("Ignored error closing superseded WebSocket for %s", player_id)
-        room_conns[player_id] = websocket
 
     def unregister(self, room_code: str, player_id: str, websocket: WebSocket) -> bool:
         code = room_code.upper()

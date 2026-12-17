@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     max_moves_per_team: int = Field(default=500, ge=10)
     max_wiki_response_bytes: int = Field(default=10 * 1024 * 1024, ge=65536)
     max_ws_message_bytes: int = Field(default=16384, ge=1024)
+    ws_join_timeout_seconds: float = Field(default=10.0, gt=0.0, le=120.0)
+    max_ws_connections_per_room: int = Field(default=28, ge=3, le=100)
     enable_openapi_docs: bool = Field(default=False)
 
     # Optional isolated access gate (disabled when both are empty)

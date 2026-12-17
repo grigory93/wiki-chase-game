@@ -59,7 +59,8 @@ variable "cloud_run_services" {
     max_instances = number
   }))
   default = {
-    "wiki-chase-game" = { max_instances = 1 }
+    "wiki-chase-game"         = { max_instances = 1 }
+    "wiki-chase-game-staging" = { max_instances = 1 }
   }
 }
 
@@ -67,6 +68,29 @@ variable "notification_channels" {
   description = "List of Cloud Monitoring notification channel resource names."
   type        = list(string)
   default     = []
+}
+
+variable "alert_notification_email" {
+  description = "Optional email address to provision as a Cloud Monitoring notification channel and attach to all alerts and budgets."
+  type        = string
+  default     = ""
+}
+
+variable "billing_account_id" {
+  description = "Optional Cloud Billing Account ID (e.g. 012345-6789AB-CDEF01) to provision a monthly FinOps budget alert guardrail."
+  type        = string
+  default     = ""
+}
+
+variable "monthly_budget_usd" {
+  description = "Monthly project FinOps budget threshold in whole USD when billing_account_id is set."
+  type        = number
+  default     = 25
+
+  validation {
+    condition     = var.monthly_budget_usd > 0 && floor(var.monthly_budget_usd) == var.monthly_budget_usd
+    error_message = "monthly_budget_usd must be a positive integer (whole USD)."
+  }
 }
 
 variable "availability_slo_target" {
@@ -153,16 +177,10 @@ variable "traffic_surge_min_rate" {
   default     = 15.0
 }
 
-variable "billable_time_surge_multiplier" {
-  description = "Billable compute time surge multiplier vs 1h moving average baseline."
+variable "billable_pinning_ratio" {
+  description = "6h moving-average billable instance-seconds/sec threshold detecting non-scale-to-zero pinning on min_instances=0 services."
   type        = number
-  default     = 3.0
-}
-
-variable "billable_time_min_rate" {
-  description = "Minimum 5m billable instance-seconds rate guard for FinOps anomaly."
-  type        = number
-  default     = 5.0
+  default     = 0.80
 }
 
 variable "retest_duration_buffer" {

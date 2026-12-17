@@ -32,3 +32,13 @@ output "prod_service_url" {
   description = "Live URL of the production Cloud Run service."
   value       = google_cloud_run_v2_service.prod.uri
 }
+
+output "alert_email_notification_channel" {
+  description = "Optional Cloud Monitoring email notification channel resource name."
+  value       = try(google_monitoring_notification_channel.email[0].name, null)
+}
+
+output "finops_billing_budget_name" {
+  description = "Optional Cloud Billing monthly FinOps budget resource name."
+  value       = try(google_billing_budget.project_finops[0].name, null)
+}

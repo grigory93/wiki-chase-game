@@ -14,7 +14,9 @@ A real-time, head-to-head Wikipedia link-racing game for two teams (plus Solo Ti
 - [docs/spec/001-v1-core-game/SPEC.md](docs/spec/001-v1-core-game/SPEC.md)
 - [docs/spec/002-v2-focused-ui-ux/SPEC.md](docs/spec/002-v2-focused-ui-ux/SPEC.md)
 - [docs/spec/003-gcp-cicd-deploy/SPEC.md](docs/spec/003-gcp-cicd-deploy/SPEC.md)
+- [docs/spec/009-gcp-public-repo-hardening/SPEC.md](docs/spec/009-gcp-public-repo-hardening/SPEC.md)
 - [docs/adr/001-gcp-cicd-cloud-run-architecture.md](docs/adr/001-gcp-cicd-cloud-run-architecture.md)
+- [docs/adr/002-public-repo-gcp-hardening.md](docs/adr/002-public-repo-gcp-hardening.md)
 - [docs/runbooks/gcp-deployment-and-operations.md](docs/runbooks/gcp-deployment-and-operations.md)
 - [docs/BACKLOG.md](docs/BACKLOG.md) — known edge cases, follow-up decisions, and future improvements
 

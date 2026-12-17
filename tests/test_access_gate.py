@@ -96,7 +96,9 @@ def test_unauthenticated_access_blocked_except_health_and_static() -> None:
         assert traversal.status_code in {401, 404}
 
 
-def test_unlock_via_magic_link_strips_query_param_and_sets_httponly_cookie() -> None:
+def test_query_code_unlock_unconditionally_rejected_case_insensitively() -> None:
+    import re
+
     settings = Settings(
         countdown_seconds=0,
         min_outgoing_links=1,
@@ -105,28 +107,31 @@ def test_unlock_via_magic_link_strips_query_param_and_sets_httponly_cookie() -> 
     )
     app = create_app(settings=settings, wiki_client=FakeWikiClient())
     with TestClient(app, base_url="https://testserver") as client:
-        # Invalid code fails without echoing the code
-        bad = client.get("/?code=wrong-secret-xyz", follow_redirects=False)
-        assert bad.status_code == 401
-        assert "wrong-secret-xyz" not in bad.text
-        assert bad.headers.get("cache-control") == "no-store"
+        for query_variant in ("/?code=secret-pass-2026", "/?CODE=secret-pass-2026"):
+            rejected = client.get(query_variant, follow_redirects=False)
+            assert rejected.status_code == 400
+            assert HOST_COOKIE_NAME not in rejected.cookies
+            assert "secret-pass-2026" not in rejected.text
+            assert "/#code=" in rejected.text
+            assert rejected.headers.get("cache-control") == "no-store"
+            assert 'data-gate-mode="passcode"' in rejected.text
 
-        # Valid code redirects 303 to / (stripping ?code) and sets HttpOnly+Secure cookie
-        good = client.get("/?code=secret-pass-2026", follow_redirects=False)
-        assert good.status_code == 303
-        assert good.headers["location"] == "/"
-        assert good.headers.get("cache-control") == "no-store"
-        set_cookie = good.headers.get("set-cookie", "")
+        script_match = re.search(r'src="(/assets/[0-9a-f]{12}/js/access_gate\.js)"', rejected.text)
+        assert script_match is not None
+        js_resp = client.get(script_match.group(1))
+        assert js_resp.status_code == 200
+        assert "immutable" in js_resp.headers.get("cache-control", "")
+
+        # Rejected GET /?code=... must NOT burn per-IP unlock failure attempts, and POST unlock
+        # over HTTPS sets HttpOnly + SameSite=Lax + Secure + Max-Age cookie flags.
+        ok_post = client.post("/access/unlock", json={"code": "secret-pass-2026"})
+        assert ok_post.status_code == 200
+        set_cookie = ok_post.headers.get("set-cookie", "")
         assert f"{HOST_COOKIE_NAME}=" in set_cookie
         assert "HttpOnly" in set_cookie
         assert "samesite=lax" in set_cookie.lower()
         assert "Secure" in set_cookie
         assert "Max-Age=" in set_cookie
-
-        # Subsequent HTTPS requests with host cookie succeed
-        assert client.get("/").status_code == 200
-        assert client.post("/api/rooms", json={"mode": "solo"}).status_code == 201
-        assert client.get("/api/wiki/search?q=Python").status_code == 200
 
 
 def test_unlock_via_post_form_and_json_with_boundary_validation() -> None:
@@ -424,7 +429,7 @@ def test_adversarial_edge_cases_cookies_subresources_and_fail_closed(tmp_path: P
             assert resp.status_code == 401
             assert "default-src 'self'" in resp.headers.get("content-security-policy", "")
 
-        # 2. Cross-site subresource GET /?code=... (e.g. <img> tag) blocked with 403
+        # 2. Cross-site subresource GET /?code=... returns 400 (never verifies or sets cookie)
         sub = client.get(
             "/?code=wrong",
             headers={
@@ -433,7 +438,7 @@ def test_adversarial_edge_cases_cookies_subresources_and_fail_closed(tmp_path: P
                 "sec-fetch-dest": "image",
             },
         )
-        assert sub.status_code == 403
+        assert sub.status_code == 400
 
         # 3. Path traversal under /assets/ must NOT receive immutable Cache-Control
         trav = client.get("/assets/%2e%2e/secret")
@@ -461,19 +466,12 @@ def test_adversarial_edge_cases_cookies_subresources_and_fail_closed(tmp_path: P
             assert blocked_valid.status_code == 429
             assert ROOM_COOKIE_NAME not in blocked_valid.cookies
 
-        # 6. Deleting / corrupting secret file fails CLOSED (503), never serving stale cached secret
-        secret_file.write_bytes(b"\xff\xfe\xfd")
-        # Force refresh via failed host cookie check or direct expiry
-        with TestClient(app) as fresh:
-            r_bad_utf8 = fresh.post("/access/unlock", json={"code": "initial-secret-123"})
-            # Wait: cooldown is 2s; clear provider cache timestamp via direct check after fresh load
-            assert r_bad_utf8.status_code in {200, 401, 503}
-
-    # Fresh app with invalid UTF-8 secret file fails closed with 503 (never 500)
+    # 6. Fresh app with invalid UTF-8 secret file fails closed with 503 (never 500)
     bad_utf8 = tmp_path / "bad_utf8"
     bad_utf8.write_bytes(b"\xff\xfe\xfd")
     with _make_app_client(access_code_file=str(bad_utf8)) as client_corrupt:
         assert client_corrupt.get("/").status_code == 503
+        assert client_corrupt.post("/access/unlock", json={"code": "any"}).status_code == 503
         assert client_corrupt.post("/api/rooms", json={"mode": "solo"}).status_code == 503
 
 
@@ -505,3 +503,229 @@ def test_room_guest_cookie_allows_wiki_preview_and_blocks_unauthenticated() -> N
         guest_preview = guest_client.get("/api/wiki/preview", params={"title": "Banana"})
         assert guest_preview.status_code == 200
         assert guest_preview.json()["title"] == "Banana"
+
+
+def test_global_unlock_surge_blocks_botnet_and_ipv6_48_without_locking_out_clean_host() -> None:
+    with _make_app_client(access_code="host-master-key-2026") as client:
+        # 12 distinct attacker /24 blocks generate 108 failures (>= 100 global surge threshold)
+        for subnet_idx in range(1, 13):
+            for attempt in range(1, 10):
+                r = client.post(
+                    "/access/unlock",
+                    json={"code": f"bot-{subnet_idx}-{attempt}"},
+                    headers={"x-forwarded-for": f"198.{subnet_idx}.10.5"},
+                )
+                if (subnet_idx - 1) * 9 + attempt < 100:
+                    assert r.status_code == 401
+                else:
+                    # Once global surge (>= 100 failures/60s) activates, failures return 429
+                    assert r.status_code == 429
+
+        # 1. During active global surge, a brand-new IPv6 /48 gets ONLY ONE wrong guess;
+        # rotating to a different /64 inside the SAME /48 is immediately blocked with 429!
+        first_v6 = client.post(
+            "/access/unlock",
+            json={"code": "v6-wrong-1"},
+            headers={"x-forwarded-for": "2001:db8:7777:0001::1"},
+        )
+        assert first_v6.status_code == 429
+        assert int(first_v6.headers["retry-after"]) >= 1
+
+        rotated_64_same_48 = client.post(
+            "/access/unlock",
+            json={"code": "host-master-key-2026"},
+            headers={"x-forwarded-for": "2001:db8:7777:9999::1"},
+        )
+        assert rotated_64_same_48.status_code == 429
+
+        # 2. Same rule for IPv4 /24 during surge: 1 wrong guess locks out sibling IPs in that /24
+        first_v4 = client.post(
+            "/access/unlock",
+            json={"code": "v4-wrong-1"},
+            headers={"x-forwarded-for": "203.0.113.10"},
+        )
+        assert first_v4.status_code == 429
+        sibling_v4 = client.post(
+            "/access/unlock",
+            json={"code": "host-master-key-2026"},
+            headers={"x-forwarded-for": "203.0.113.250"},
+        )
+        assert sibling_v4.status_code == 429
+
+        # 3. CRITICAL ANTI-GRIEFING GUARANTEE: A legitimate host (or CI smoke-test runner)
+        # arriving from a clean IPv4 /24 or clean IPv6 /48 with the VALID passcode STILL UNLOCKS!
+        clean_host_v4 = client.post(
+            "/access/unlock",
+            json={"code": "host-master-key-2026"},
+            headers={"x-forwarded-for": "192.0.2.42"},
+        )
+        assert clean_host_v4.status_code == 200
+        assert clean_host_v4.json() == {"unlocked": True}
+        assert HOST_COOKIE_NAME in clean_host_v4.cookies
+
+        clean_host_v6 = client.post(
+            "/access/unlock",
+            json={"code": "host-master-key-2026"},
+            headers={"x-forwarded-for": "2001:db8:8888:0001::42"},
+        )
+        assert clean_host_v6.status_code == 200
+        assert clean_host_v6.json() == {"unlocked": True}
+
+
+@pytest.mark.asyncio
+async def test_concurrent_same_subnet_guesses_deduplicated_during_global_surge(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    import httpx
+
+    from wiki_chase.access_gate import _PasscodeAccessGate
+
+    secret_file = tmp_path / "code"
+    secret_file.write_text("surge-secret-2026\n", encoding="utf-8")
+    settings = Settings(
+        countdown_seconds=0,
+        min_outgoing_links=1,
+        min_incoming_links=1,
+        access_code_file=str(secret_file),
+    )
+    app = create_app(settings=settings, wiki_client=FakeWikiClient())
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="https://testserver") as aclient:
+        # Cold-start single-flight test: 4 concurrent requests on an uncached secret file must all
+        # wait on _PasscodeProvider._lock and unlock cleanly (200), never racing to a spurious 503.
+        cold_resps = await asyncio.gather(
+            *[
+                aclient.post(
+                    "/access/unlock",
+                    json={"code": "surge-secret-2026"},
+                    headers={"x-forwarded-for": f"192.0.2.{10 + idx}"},
+                )
+                for idx in range(4)
+            ]
+        )
+        assert all(r.status_code == 200 for r in cold_resps)
+
+    # Fresh client without cookies: test pre-surge boundary (98 failures + 2 in-flight == 100)
+    async with httpx.AsyncClient(transport=transport, base_url="https://testserver") as aclient:
+        # Generate exactly 98 failures (11 * 8 + 10 == 98 < 100 global surge threshold)
+        sent = 0
+        for s_idx in range(1, 13):
+            for att in range(1, 10):
+                if sent >= 98:
+                    break
+                r = await aclient.post(
+                    "/access/unlock",
+                    json={"code": f"bad-{s_idx}-{att}"},
+                    headers={"x-forwarded-for": f"198.{s_idx}.50.1"},
+                )
+                assert r.status_code == 401
+                sent += 1
+        assert sent == 98
+
+        # Wrap _verify_passcode with an async barrier:
+        # - Req A (unrelated /48) and Req B (target /48) both enter at 98 (< 100), bringing
+        #   recent_global_failures (98) + _in_flight_total (2) == 100!
+        # - Req C..E arrive from sibling /64s in Req B's /48 WITH VALID PASSCODE and must be
+        #   immediately rejected with 429 (proving both _in_flight_total and unconditional
+        #   _in_flight_subnets tracking across the 98->100 surge boundary!).
+        orig_verify = _PasscodeAccessGate._verify_passcode
+        both_entered = asyncio.Event()
+        release = asyncio.Event()
+        verify_calls = 0
+
+        async def _controlled_verify(
+            self_gate: _PasscodeAccessGate, submitted: str
+        ) -> tuple[bool, str | None]:
+            nonlocal verify_calls
+            verify_calls += 1
+            if verify_calls >= 2:
+                both_entered.set()
+            await release.wait()
+            return await orig_verify(self_gate, submitted)
+
+        monkeypatch.setattr(_PasscodeAccessGate, "_verify_passcode", _controlled_verify)
+
+        task_other_48 = asyncio.create_task(
+            aclient.post(
+                "/access/unlock",
+                json={"code": "wrong-in-flight-0"},
+                headers={"x-forwarded-for": "2001:db8:bbbb:0001::1"},
+            )
+        )
+        task_target_48 = asyncio.create_task(
+            aclient.post(
+                "/access/unlock",
+                json={"code": "wrong-in-flight-1"},
+                headers={"x-forwarded-for": "2001:db8:aaaa:0001::1"},
+            )
+        )
+        try:
+            await asyncio.wait_for(both_entered.wait(), timeout=1.5)
+            sibling_responses = await asyncio.wait_for(
+                asyncio.gather(
+                    *[
+                        aclient.post(
+                            "/access/unlock",
+                            json={"code": "surge-secret-2026"},
+                            headers={"x-forwarded-for": f"2001:db8:aaaa:{i:04x}::1"},
+                        )
+                        for i in range(2, 6)
+                    ]
+                ),
+                timeout=1.5,
+            )
+        finally:
+            release.set()
+        resp_other, resp_target = await asyncio.gather(task_other_48, task_target_48)
+
+        assert verify_calls == 2
+        assert {resp_other.status_code, resp_target.status_code} == {401, 429}
+        assert all(r.status_code == 429 for r in sibling_responses)
+
+
+def test_subthreshold_ipv6_48_pacing_and_multi_header_xff_coalescing() -> None:
+    with _make_app_client(access_code="real-pass-2026") as client:
+        # 1. Sub-threshold IPv6 /48 pacing (below global 100 surge, 1 attempt per /64):
+        # hits baseline _coarse_subnet_limiter on attempt 20 -> 429 across the entire /48.
+        for idx in range(1, 20):
+            r = client.post(
+                "/access/unlock",
+                json={"code": f"sub-guess-{idx}"},
+                headers={"x-forwarded-for": f"2001:db8:cafe:{idx:04x}::1"},
+            )
+            assert r.status_code == 401
+
+        twentieth = client.post(
+            "/access/unlock",
+            json={"code": "sub-guess-20"},
+            headers={"x-forwarded-for": "2001:db8:cafe:0020::1"},
+        )
+        assert twentieth.status_code == 429
+
+        blocked_valid_same_48 = client.post(
+            "/access/unlock",
+            json={"code": "real-pass-2026"},
+            headers={"x-forwarded-for": "2001:db8:cafe:ffff::1"},
+        )
+        assert blocked_valid_same_48.status_code == 429
+
+        # 2. Multi-header X-Forwarded-For spoofing: attacker sends forged first XFF header
+        # while proxy appends real client IP in a second XFF header tuple.
+        for idx in range(1, 11):
+            client.post(
+                "/access/unlock",
+                json={"code": f"xff-bad-{idx}"},
+                headers={"x-forwarded-for": "203.0.113.88"},
+            )
+        spoofed_multi_xff = client.post(
+            "/access/unlock",
+            json={"code": "real-pass-2026"},
+            headers=[
+                ("x-forwarded-for", "192.0.2.99"),
+                ("x-forwarded-for", "203.0.113.88"),
+            ],
+        )
+        assert spoofed_multi_xff.status_code == 429

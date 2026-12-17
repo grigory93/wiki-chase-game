@@ -4,7 +4,9 @@
  * operate as independent players without session collision.
  */
 
-import { getOrCreateTabToken } from "./session.js";
+import { getOrCreateTabToken, scrubCodeFromLocation } from "./session.js";
+
+scrubCodeFromLocation();
 
 const createForm = document.getElementById("create-room-form");
 const createBtn = document.getElementById("create-btn");

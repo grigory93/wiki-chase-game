@@ -52,7 +52,7 @@ ensure_service_account() {
 grant_project_role() {
   local member="$1"
   local role="$2"
-  if [[ -n "${EXISTING_PROJECT_IAM:-}" ]] && grep -Fq "${role}|${member}" <<< "${EXISTING_PROJECT_IAM}"; then
+  if [[ -n "${EXISTING_PROJECT_IAM:-}" ]] && grep -Fxq "${role}|${member}" <<< "${EXISTING_PROJECT_IAM}"; then
     log_info "IAM role already bound: ${role} -> ${member}"
     return 0
   fi
@@ -142,12 +142,26 @@ RUNTIME_SA="$(sa_email "${GCP_RUNTIME_SA_NAME}")"
 BUILDER_SA="$(sa_email "${GCP_BUILDER_SA_NAME}")"
 DEPLOYER_SA="$(sa_email "${GCP_DEPLOYER_SA_NAME}")"
 
+cloud_run_service_exists() {
+  local svc_name="$1"
+  local err_out
+  if err_out="$(gcloud run services describe "${svc_name}" --region="${GCP_REGION}" --project="${GCP_PROJECT_ID}" --quiet 2>&1 >/dev/null)"; then
+    return 0
+  fi
+  if grep -Eiq 'NOT_FOUND|Cannot find service|could not be found' <<< "${err_out}"; then
+    return 1
+  fi
+  log_error "Failed checking Cloud Run service '${svc_name}': ${err_out}"
+  exit 1
+}
+
 log_info "Configuring least-privilege IAM roles..."
 EXISTING_PROJECT_IAM="$(
   gcloud projects get-iam-policy "${GCP_PROJECT_ID}" \
     --flatten="bindings[].members" \
+    --filter="NOT bindings.condition:*" \
     --format="value[separator='|'](bindings.role,bindings.members)" \
-    --quiet 2>/dev/null || true
+    --quiet
 )"
 # Runtime SA: intentionally zero project-level roles (no DB/GCS access required for V1)
 
@@ -164,16 +178,41 @@ gcloud storage buckets add-iam-policy-binding "gs://${SOURCE_BUCKET}" \
   --project="${GCP_PROJECT_ID}" \
   --quiet >/dev/null
 
-# Deployer SA (GitHub Actions WIF): submit builds, read images/SBOMs, deploy Cloud Run, view logs
+# Deployer SA (GitHub Actions WIF): submit builds, read images/SBOMs, view Cloud Run & logs
 for role in \
   roles/cloudbuild.builds.editor \
-  roles/run.admin \
+  roles/run.viewer \
   roles/artifactregistry.reader \
   roles/containeranalysis.occurrences.viewer \
   roles/logging.viewer \
   roles/serviceusage.serviceUsageConsumer; do
   grant_project_role "serviceAccount:${DEPLOYER_SA}" "${role}"
 done
+
+STAGING_SERVICE="wiki-chase-game-staging"
+PROD_SERVICE="wiki-chase-game"
+if cloud_run_service_exists "${STAGING_SERVICE}" && cloud_run_service_exists "${PROD_SERVICE}"; then
+  log_info "Scoping Cloud Run roles/run.admin strictly to ${STAGING_SERVICE} and ${PROD_SERVICE}..."
+  for svc in "${STAGING_SERVICE}" "${PROD_SERVICE}"; do
+    gcloud run services add-iam-policy-binding "${svc}" \
+      --region="${GCP_REGION}" \
+      --member="serviceAccount:${DEPLOYER_SA}" \
+      --role="roles/run.admin" \
+      --project="${GCP_PROJECT_ID}" \
+      --quiet >/dev/null
+  done
+  if grep -Fxq "roles/run.admin|serviceAccount:${DEPLOYER_SA}" <<< "${EXISTING_PROJECT_IAM}"; then
+    log_info "Revoking legacy project-wide roles/run.admin from ${DEPLOYER_SA}..."
+    gcloud projects remove-iam-policy-binding "${GCP_PROJECT_ID}" \
+      --member="serviceAccount:${DEPLOYER_SA}" \
+      --role="roles/run.admin" \
+      --condition=None \
+      --quiet >/dev/null
+  fi
+else
+  log_warn "Cloud Run services not yet created; granting temporary project-level roles/run.admin for initial deploy (re-run bootstrap.sh afterwards to scope down)."
+  grant_project_role "serviceAccount:${DEPLOYER_SA}" "roles/run.admin"
+fi
 for bucket_role in \
   roles/storage.objectAdmin \
   roles/storage.legacyBucketReader; do
@@ -209,12 +248,24 @@ else
     --quiet
 fi
 
+WIF_ATTRIBUTE_MAPPING="google.subject=assertion.sub,attribute.actor=assertion.actor,attribute.repository=assertion.repository,attribute.ref=assertion.ref,attribute.workflow_ref=assertion.workflow_ref"
+WIF_ATTRIBUTE_CONDITION="assertion.repository == '${GCP_GITHUB_REPO}' && (assertion.ref == 'refs/heads/main' || assertion.ref.startsWith('refs/tags/v')) && assertion.workflow_ref.startsWith('${GCP_GITHUB_REPO}/.github/workflows/cd.yml@')"
+
 if gcloud iam workload-identity-pools providers describe "${GCP_WIF_PROVIDER}" \
   --workload-identity-pool="${GCP_WIF_POOL}" \
   --location="global" \
   --project="${GCP_PROJECT_ID}" \
   --quiet >/dev/null 2>&1; then
-  log_info "Workload Identity Provider already exists: ${GCP_WIF_PROVIDER}"
+  log_info "Updating Workload Identity OIDC Provider claims & condition: ${GCP_WIF_PROVIDER}"
+  gcloud iam workload-identity-pools providers update-oidc "${GCP_WIF_PROVIDER}" \
+    --workload-identity-pool="${GCP_WIF_POOL}" \
+    --location="global" \
+    --display-name="GitHub Actions OIDC" \
+    --issuer-uri="https://token.actions.githubusercontent.com" \
+    --attribute-mapping="${WIF_ATTRIBUTE_MAPPING}" \
+    --attribute-condition="${WIF_ATTRIBUTE_CONDITION}" \
+    --project="${GCP_PROJECT_ID}" \
+    --quiet
 else
   log_info "Creating Workload Identity OIDC Provider: ${GCP_WIF_PROVIDER}"
   gcloud iam workload-identity-pools providers create-oidc "${GCP_WIF_PROVIDER}" \
@@ -222,8 +273,8 @@ else
     --location="global" \
     --display-name="GitHub Actions OIDC" \
     --issuer-uri="https://token.actions.githubusercontent.com" \
-    --attribute-mapping="google.subject=assertion.sub,attribute.actor=assertion.actor,attribute.repository=assertion.repository,attribute.ref=assertion.ref" \
-    --attribute-condition="assertion.repository == '${GCP_GITHUB_REPO}'" \
+    --attribute-mapping="${WIF_ATTRIBUTE_MAPPING}" \
+    --attribute-condition="${WIF_ATTRIBUTE_CONDITION}" \
     --project="${GCP_PROJECT_ID}" \
     --quiet
 fi
@@ -278,12 +329,13 @@ for secret_reader in "${RUNTIME_SA}" "${DEPLOYER_SA}"; do
     --quiet >/dev/null
 done
 
-# 5. Cloud Monitoring PromQL Alert Policies (idempotent by displayName via Monitoring v3 API)
+# 5. Cloud Monitoring PromQL Alert Policies (idempotent create + non-destructive PATCH via Monitoring v3 API)
 log_info "Provisioning Cloud Monitoring PromQL alert policies..."
 gcloud auth print-access-token --quiet | python3 -c '
 import json
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 project_id, policies_path, channels_csv = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -300,24 +352,91 @@ headers = {
     "x-goog-user-project": project_id,
 }
 
-existing = set()
-req = urllib.request.Request(base_url, headers=headers, method="GET")
-with urllib.request.urlopen(req, timeout=30) as resp:
-    data = json.load(resp)
+existing = {}
+page_token = ""
+while True:
+    list_url = f"{base_url}?pageSize=100"
+    if page_token:
+        list_url += f"&pageToken={urllib.parse.quote(page_token)}"
+    req = urllib.request.Request(list_url, headers=headers, method="GET")
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        data = json.load(resp)
     for policy in data.get("alertPolicies", []):
-        existing.add(policy.get("displayName", ""))
+        disp = policy.get("displayName", "")
+        res_name = policy.get("name", "")
+        if disp and res_name:
+            existing.setdefault(disp, []).append(res_name)
+    page_token = data.get("nextPageToken", "")
+    if not page_token:
+        break
 
 with open(policies_path, encoding="utf-8") as fh:
-    desired_policies = json.load(fh)
+    raw_spec = json.load(fh)
+
+if isinstance(raw_spec, dict):
+    desired_policies = []
+    for svc in raw_spec["services"]:
+        for tpl in raw_spec["policyTemplates"]:
+            rendered = (
+                json.dumps(tpl)
+                .replace("__SERVICE_NAME__", svc["name"])
+                .replace("__ROLLBACK_ENV__", svc["env"])
+            )
+            desired_policies.append(json.loads(rendered))
+else:
+    desired_policies = raw_spec
 
 for policy in desired_policies:
     name = policy["displayName"]
+    base_payload = dict(policy)
     if channels:
-        policy["notificationChannels"] = channels
+        base_payload["notificationChannels"] = channels
     if name in existing:
-        print(f"[INFO] Alert policy already exists: {name}", file=sys.stderr)
+        resource_names = existing[name]
+        if len(resource_names) > 1:
+            print(
+                f"[WARN] Multiple alert policies share displayName {name!r} ({len(resource_names)}); updating all.",
+                file=sys.stderr,
+            )
+        update_fields = [
+            "conditions",
+            "combiner",
+            "enabled",
+            "alertStrategy",
+            "userLabels",
+            "documentation",
+        ]
+        if channels:
+            update_fields.append("notificationChannels")
+        mask = ",".join(update_fields)
+        for resource_name in resource_names:
+            payload = dict(base_payload)
+            payload["name"] = resource_name
+            patch_url = f"https://monitoring.googleapis.com/v3/{resource_name}?updateMask={mask}"
+            patch_req = urllib.request.Request(
+                patch_url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers=headers,
+                method="PATCH",
+            )
+            try:
+                with urllib.request.urlopen(patch_req, timeout=30) as resp:
+                    updated = json.load(resp)
+                    updated_name = updated.get("displayName")
+                    print(
+                        f"[INFO] Updated alert policy: {updated_name} ({resource_name})",
+                        file=sys.stderr,
+                    )
+            except urllib.error.HTTPError as exc:
+                err_body = exc.read().decode("utf-8", errors="replace")
+                print(
+                    f"[ERROR] Failed updating alert policy {name}: HTTP {exc.code} {err_body}",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
         continue
-    body = json.dumps(policy).encode("utf-8")
+
+    body = json.dumps(base_payload).encode("utf-8")
     create_req = urllib.request.Request(base_url, data=body, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(create_req, timeout=30) as resp:

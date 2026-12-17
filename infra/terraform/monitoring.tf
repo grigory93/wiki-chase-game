@@ -1,5 +1,88 @@
-# Production-grade Cloud Run PromQL Alerting & Uptime Monitoring Suite
-# Follows Google SRE & cloud-run-alert-configuration standards.
+# Production-grade Cloud Run PromQL Alerting, Uptime & FinOps Budget Suite
+# Follows Google SRE, google-cloud-waf-cost-optimization & cloud-run-alert-configuration standards.
+
+resource "google_monitoring_notification_channel" "email" {
+  count        = var.alert_notification_email != "" ? 1 : 0
+  project      = var.scoping_project_id
+  display_name = "Wiki Chase Operations Email"
+  type         = "email"
+
+  labels = {
+    email_address = var.alert_notification_email
+  }
+
+  user_labels = {
+    app                         = "wiki-chase-game"
+    "created-with-google-skill" = "cloud-run-alert-configuration"
+  }
+}
+
+locals {
+  effective_notification_channels = distinct(
+    concat(var.notification_channels, google_monitoring_notification_channel.email[*].name)
+  )
+}
+
+resource "google_project_service" "billingbudgets" {
+  count              = var.billing_account_id != "" ? 1 : 0
+  project            = var.project_id
+  service            = "billingbudgets.googleapis.com"
+  disable_on_destroy = false
+}
+
+resource "google_billing_budget" "project_finops" {
+  count           = var.billing_account_id != "" ? 1 : 0
+  provider        = google.billing
+  billing_account = replace(var.billing_account_id, "billingAccounts/", "")
+  display_name    = "Wiki Chase Monthly FinOps Guardrail (${var.project_id})"
+
+  budget_filter {
+    projects               = ["projects/${data.google_project.main.number}"]
+    credit_types_treatment = "INCLUDE_ALL_CREDITS"
+  }
+
+  amount {
+    specified_amount {
+      currency_code = "USD"
+      units         = tostring(var.monthly_budget_usd)
+    }
+  }
+
+  threshold_rules {
+    threshold_percent = 0.5
+    spend_basis       = "CURRENT_SPEND"
+  }
+
+  threshold_rules {
+    threshold_percent = 0.9
+    spend_basis       = "CURRENT_SPEND"
+  }
+
+  threshold_rules {
+    threshold_percent = 1.0
+    spend_basis       = "CURRENT_SPEND"
+  }
+
+  threshold_rules {
+    threshold_percent = 1.0
+    spend_basis       = "FORECASTED_SPEND"
+  }
+
+  dynamic "all_updates_rule" {
+    for_each = length(local.effective_notification_channels) > 0 ? [1] : []
+    content {
+      # Cloud Billing Budgets API accepts at most 5 Monitoring notification channels.
+      monitoring_notification_channels = slice(
+        local.effective_notification_channels,
+        0,
+        min(5, length(local.effective_notification_channels))
+      )
+      disable_default_iam_recipients = false
+    }
+  }
+
+  depends_on = [google_project_service.billingbudgets]
+}
 
 resource "google_monitoring_uptime_check_config" "prod_health" {
   project      = var.scoping_project_id
@@ -79,7 +162,7 @@ resource "google_monitoring_alert_policy" "availability_slo_fast_burn" {
   }
 
   alert_strategy { auto_close = "604800s" }
-  notification_channels = var.notification_channels
+  notification_channels = local.effective_notification_channels
 }
 
 # 2. Availability SLO Slow Burn (3d & 6h windows — duration omitted for lookback >25h)
@@ -122,7 +205,7 @@ resource "google_monitoring_alert_policy" "availability_slo_slow_burn" {
   }
 
   alert_strategy { auto_close = "604800s" }
-  notification_channels = var.notification_channels
+  notification_channels = local.effective_notification_channels
 }
 
 # 3. Request Latency SLO (P95 & P99)
@@ -154,7 +237,7 @@ resource "google_monitoring_alert_policy" "latency_p95_slo" {
   }
 
   alert_strategy { auto_close = "604800s" }
-  notification_channels = var.notification_channels
+  notification_channels = local.effective_notification_channels
 }
 
 resource "google_monitoring_alert_policy" "latency_p99_slo" {
@@ -185,12 +268,13 @@ resource "google_monitoring_alert_policy" "latency_p99_slo" {
   }
 
   alert_strategy { auto_close = "604800s" }
-  notification_channels = var.notification_channels
+  notification_channels = local.effective_notification_channels
 }
 
-# 4. Container Instance Saturation (Warning & Critical)
+# 4. Container Instance Saturation (Warning & Critical — active only when max_instances > 1;
+# on single-instance max_instances = 1 services, 1/1 = 100% would fire during all normal gameplay)
 resource "google_monitoring_alert_policy" "instance_saturation_warning" {
-  for_each     = var.cloud_run_services
+  for_each     = { for svc, cfg in var.cloud_run_services : svc => cfg if cfg.max_instances > 1 }
   project      = var.scoping_project_id
   display_name = "[Cloud Run] Container Instance Saturation Warning (>80% Limit) - ${each.key}"
   combiner     = "OR"
@@ -215,11 +299,11 @@ resource "google_monitoring_alert_policy" "instance_saturation_warning" {
   }
 
   alert_strategy { auto_close = "604800s" }
-  notification_channels = var.notification_channels
+  notification_channels = local.effective_notification_channels
 }
 
 resource "google_monitoring_alert_policy" "instance_saturation_critical" {
-  for_each     = var.cloud_run_services
+  for_each     = { for svc, cfg in var.cloud_run_services : svc => cfg if cfg.max_instances > 1 }
   project      = var.scoping_project_id
   display_name = "[Cloud Run] Container Instance Saturation Critical (>=95% Limit) - ${each.key}"
   combiner     = "OR"
@@ -244,7 +328,7 @@ resource "google_monitoring_alert_policy" "instance_saturation_critical" {
   }
 
   alert_strategy { auto_close = "604800s" }
-  notification_channels = var.notification_channels
+  notification_channels = local.effective_notification_channels
 }
 
 # 5. Container Memory (OOM Risk) & CPU Utilization
@@ -279,7 +363,7 @@ resource "google_monitoring_alert_policy" "container_memory_saturation_critical"
   }
 
   alert_strategy { auto_close = "604800s" }
-  notification_channels = var.notification_channels
+  notification_channels = local.effective_notification_channels
 }
 
 resource "google_monitoring_alert_policy" "container_cpu_saturation_warning" {
@@ -313,7 +397,7 @@ resource "google_monitoring_alert_policy" "container_cpu_saturation_warning" {
   }
 
   alert_strategy { auto_close = "604800s" }
-  notification_channels = var.notification_channels
+  notification_channels = local.effective_notification_channels
 }
 
 # 6. Client Error Surge (4xx) & Traffic / FinOps Anomalies
@@ -350,7 +434,7 @@ resource "google_monitoring_alert_policy" "client_error_4xx_surge" {
   }
 
   alert_strategy { auto_close = "604800s" }
-  notification_channels = var.notification_channels
+  notification_channels = local.effective_notification_channels
 }
 
 resource "google_monitoring_alert_policy" "traffic_drop_anomaly" {
@@ -385,7 +469,7 @@ resource "google_monitoring_alert_policy" "traffic_drop_anomaly" {
   }
 
   alert_strategy { auto_close = "604800s" }
-  notification_channels = var.notification_channels
+  notification_channels = local.effective_notification_channels
 }
 
 resource "google_monitoring_alert_policy" "traffic_surge_anomaly" {
@@ -421,29 +505,24 @@ resource "google_monitoring_alert_policy" "traffic_surge_anomaly" {
   }
 
   alert_strategy { auto_close = "604800s" }
-  notification_channels = var.notification_channels
+  notification_channels = local.effective_notification_channels
 }
 
 resource "google_monitoring_alert_policy" "billable_instance_time_surge" {
   for_each     = var.cloud_run_services
   project      = var.scoping_project_id
-  display_name = "[Cloud Run] FinOps Billable Instance Time Surge (>3x Baseline) - ${each.key}"
+  display_name = "[Cloud Run] FinOps Sustained Billable Instance Pinning (>80% over 6h) - ${each.key}"
   combiner     = "OR"
 
   conditions {
-    display_name = "Billable Instance Time >3x vs 1h Average on ${each.key}"
+    display_name = "Sustained Billable Instance Time > ${var.billable_pinning_ratio * 100}% over 6h on ${each.key}"
     condition_prometheus_query_language {
       query = <<-EOT
-        (
-          sum(rate(run_googleapis_com:container_billable_instance_time{monitored_resource="cloud_run_revision", service_name="${each.key}"}[5m])) by (service_name, location)
-          /
-          (sum(rate(run_googleapis_com:container_billable_instance_time{monitored_resource="cloud_run_revision", service_name="${each.key}"}[1h])) by (service_name, location) + 0.1)
-          > ${var.billable_time_surge_multiplier}
-        )
-        and
-        (
-          sum(rate(run_googleapis_com:container_billable_instance_time{monitored_resource="cloud_run_revision", service_name="${each.key}"}[5m])) by (service_name, location) > ${var.billable_time_min_rate}
-        )
+        avg_over_time(
+          (
+            sum(rate(run_googleapis_com:container_billable_instance_time{monitored_resource="cloud_run_revision", service_name="${each.key}"}[5m])) by (service_name, location)
+          )[6h:5m]
+        ) > ${var.billable_pinning_ratio}
       EOT
       duration = var.retest_duration_buffer
     }
@@ -457,5 +536,5 @@ resource "google_monitoring_alert_policy" "billable_instance_time_surge" {
   }
 
   alert_strategy { auto_close = "604800s" }
-  notification_channels = var.notification_channels
+  notification_channels = local.effective_notification_channels
 }

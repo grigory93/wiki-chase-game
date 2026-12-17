@@ -35,7 +35,8 @@ This runbook governs releasing, monitoring, troubleshooting, rolling back, and t
 - [ ] Single-instance WebSocket configuration verified (`--max-instances=1`, `--min-instances=0`, `--timeout=3600`, `--concurrency=100`, `--workers 1`)
 - [ ] Startup & liveness probes configured on `GET /health` (Cloud Run GFE reserves `/healthz` on external requests)
 - [ ] Cloud Monitoring HTTPS uptime check (`wiki-chase-game-health-uptime`) active
-- [ ] Cloud Monitoring PromQL alert policies active (5xx SLO fast burn, P95 latency, OOM memory >= 90%, CPU > 85%, 4xx surge)
+- [ ] Cloud Monitoring PromQL alert policies active across both `wiki-chase-game` and `wiki-chase-game-staging` (5xx SLO fast burn, P95 latency, OOM memory >= 90%, CPU > 85%, 4xx surge, >3x traffic surge, >80% over 6h FinOps sustained billable instance pinning)
+- [ ] Cloud Billing monthly FinOps budget and notification channels configured
 - [ ] Rollback procedure tested / ready (`scripts/gcp/rollback.sh`)
 
 ---
@@ -47,7 +48,7 @@ Both Staging and Production are protected by the isolated passcode access gate (
 - **Invited players:** Opening a live `/room/<CODE>` invite link enters frictionlessly without a passcode prompt and grants a room-scoped session for `/api/wiki/*` while that room stays active.
 - **View or rotate via CLI:**
   ```bash
-  # Show current passcode and ready-to-share Staging/Prod /?code=... unlock links
+  # Show current passcode and ready-to-share Staging/Prod /#code=... fragment unlock links
   GCP_PROJECT_ID=wiki-2-teams-game ./scripts/gcp/access-code.sh show
 
   # Set a custom memorable passphrase (>= 8 chars)
@@ -57,7 +58,7 @@ Both Staging and Production are protected by the isolated passcode access gate (
   GCP_PROJECT_ID=wiki-2-teams-game ./scripts/gcp/access-code.sh rotate
   ```
 - **View or rotate via GCP Console:** **Security → Secret Manager → `wiki-chase-access-code` → View secret value / New Version**.
-- **Magic-link trade-off:** `/?code=...` redirects `303 /` with `Cache-Control: no-store` to strip the query parameter from browser history; however, Cloud Run GFE request logs record URL query strings. Rotate immediately via `./scripts/gcp/access-code.sh rotate` if a link leaks.
+- **Zero-log fragment links (`/#code=...`):** Share links use RFC 3986 URL fragments (`/#code=<ENCODED>`) rather than query strings (`/?code=...` is unconditionally rejected with HTTP `400`). Browser fragments are never transmitted in HTTP request lines or recorded in Cloud Run GFE `requests` logs; `static/js/access_gate.js` immediately scrubs the fragment via `history.replaceState` and submits `POST /access/unlock`. Rotate immediately via `./scripts/gcp/access-code.sh rotate` if a link is ever shared publicly.
 
 ---
 
@@ -66,7 +67,7 @@ Both Staging and Production are protected by the isolated passcode access gate (
 ### Automated (GitHub Actions Keyless WIF)
 Merging to `main` (or pushing a `v*` tag, or triggering **CD (Google Cloud Run)** via `workflow_dispatch`) executes:
 1. **Verified Cloud Build & SBOM** (`scripts/gcp/build.sh`) — runs secret scan, `ruff`, `pytest`, `pip-audit`, Docker build, Artifact Registry push with SLSA provenance (`VERIFIED`), and SPDX 2.3 SBOM export.
-2. **Staging Deploy & Smoke Test** (`scripts/gcp/deploy-env.sh --env staging` + `scripts/gcp/smoke-test.sh`) — verifies `/healthz`, `/`, security headers, immutable `/assets/*`, `POST /api/rooms`, live Wikimedia search, and WebSocket room join.
+2. **Staging Deploy & Smoke Test** (`scripts/gcp/deploy-env.sh --env staging` + `scripts/gcp/smoke-test.sh`) — verifies `/health`, access gate & `?code=` block, `/`, security headers, immutable `/assets/*`, `POST /api/rooms`, live Wikimedia search, and WebSocket room join.
 3. **Production Deploy & Smoke Test** (`scripts/gcp/deploy-env.sh --env prod` + `scripts/gcp/smoke-test.sh`) — promotes the exact `@sha256:<HEX>` digest with `--binary-authorization=default`.
 
 ### Manual Release from Workstation
@@ -170,8 +171,11 @@ gcloud container binauthz attestations list \
   --project=wiki-2-teams-game --quiet
 ```
 
-### Attaching Notification Channels to Alerts
-To route Cloud Monitoring alerts to email, Slack, or PagerDuty, create a notification channel in Cloud Monitoring and re-run bootstrap with `GCP_ALERT_CHANNELS` (or pass `notification_channels` in Terraform).
+### Attaching Notification Channels, FinOps Budgets & Cloud Logging Cost Controls
+- **Alert Notification Channels:** Create an email, Slack, or PagerDuty channel in Cloud Monitoring and re-run `GCP_ALERT_CHANNELS="projects/wiki-2-teams-game/notificationChannels/<ID>" GCP_PROJECT_ID=wiki-2-teams-game ./scripts/gcp/bootstrap.sh` (which non-destructively `PATCH`es all 14 prod + staging policies), or set `alert_notification_email = "ops@example.com"` in Terraform.
+- **Cloud Billing Monthly FinOps Budget:** Set `billing_account_id = "<012345-6789AB-CDEF01>"` and `monthly_budget_usd = 25` in Terraform (`infra/terraform/monitoring.tf`) to enforce `50%`, `90%`, and `100%` actual + `100%` forecasted spend alerts against `wiki-2-teams-game`.
+- **Cloud Logging Cost Hygiene (`_Default` Exclusions):** Cloud Logging provides 50 GiB/month of free ingestion per project. If sustained unauthenticated bot probing ever elevates `cloud_run_revision` request log volume, add a `_Default` sink exclusion or sampling filter (for example, sampling routine `200`/`304` static `/assets/*` or `/health` requests while retaining all `status>=400` and `cloudaudit.googleapis.com` logs).
+  > **Important:** After a log bucket has been upgraded to use Observability Analytics, it **cannot be downgraded** to remove the analytics capability.
 
 ---
 

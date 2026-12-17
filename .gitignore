@@ -21,7 +21,27 @@ htmlcov/
 # Environment & secrets
 .env
 .env.*
+*.env
 !.env.example
+.envrc
+*.pem
+*.key
+*credentials*.json
+*service-account*.json
+
+# Terraform state, plans & local variable overrides
+.terraform/
+*.tfstate
+*.tfstate.*
+tfplan
+*.tfplan
+tfdestroy
+*.tfvars
+*.tfvars.json
+.terraformrc
+terraform.rc
+crash.log
+crash.*.log
 
 # OS & editor files
 .DS_Store
