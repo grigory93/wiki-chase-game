@@ -23,7 +23,7 @@ locals {
 
   deployer_roles = toset([
     "roles/cloudbuild.builds.editor",
-    "roles/run.admin",
+    "roles/run.viewer",
     "roles/artifactregistry.reader",
     "roles/containeranalysis.occurrences.viewer",
     "roles/logging.viewer",
@@ -187,13 +187,14 @@ resource "google_iam_workload_identity_pool_provider" "github" {
   }
 
   attribute_mapping = {
-    "google.subject"       = "assertion.sub"
-    "attribute.actor"      = "assertion.actor"
-    "attribute.repository" = "assertion.repository"
-    "attribute.ref"        = "assertion.ref"
+    "google.subject"         = "assertion.sub"
+    "attribute.actor"        = "assertion.actor"
+    "attribute.repository"   = "assertion.repository"
+    "attribute.ref"          = "assertion.ref"
+    "attribute.workflow_ref" = "assertion.workflow_ref"
   }
 
-  attribute_condition = "assertion.repository == '${var.github_repository}'"
+  attribute_condition = "assertion.repository == '${var.github_repository}' && (assertion.ref == 'refs/heads/main' || assertion.ref.startsWith('refs/tags/v')) && assertion.workflow_ref.startsWith('${var.github_repository}/.github/workflows/cd.yml@')"
 }
 
 resource "google_service_account_iam_member" "github_wif_deployer" {
@@ -438,4 +439,21 @@ resource "google_cloud_run_v2_service" "prod" {
     google_project_service.main["run.googleapis.com"],
     google_binary_authorization_policy.main,
   ]
+}
+
+# 7b. Service-Scoped Cloud Run Deployer IAM (prevents rogue service creation across the project)
+resource "google_cloud_run_v2_service_iam_member" "deployer_staging_admin" {
+  project  = google_cloud_run_v2_service.staging.project
+  location = google_cloud_run_v2_service.staging.location
+  name     = google_cloud_run_v2_service.staging.name
+  role     = "roles/run.admin"
+  member   = "serviceAccount:${google_service_account.deployer.email}"
+}
+
+resource "google_cloud_run_v2_service_iam_member" "deployer_prod_admin" {
+  project  = google_cloud_run_v2_service.prod.project
+  location = google_cloud_run_v2_service.prod.location
+  name     = google_cloud_run_v2_service.prod.name
+  role     = "roles/run.admin"
+  member   = "serviceAccount:${google_service_account.deployer.email}"
 }

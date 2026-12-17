@@ -52,7 +52,7 @@ ensure_service_account() {
 grant_project_role() {
   local member="$1"
   local role="$2"
-  if [[ -n "${EXISTING_PROJECT_IAM:-}" ]] && grep -Fq "${role}|${member}" <<< "${EXISTING_PROJECT_IAM}"; then
+  if [[ -n "${EXISTING_PROJECT_IAM:-}" ]] && grep -Fxq "${role}|${member}" <<< "${EXISTING_PROJECT_IAM}"; then
     log_info "IAM role already bound: ${role} -> ${member}"
     return 0
   fi
@@ -147,7 +147,7 @@ EXISTING_PROJECT_IAM="$(
   gcloud projects get-iam-policy "${GCP_PROJECT_ID}" \
     --flatten="bindings[].members" \
     --format="value[separator='|'](bindings.role,bindings.members)" \
-    --quiet 2>/dev/null || true
+    --quiet
 )"
 # Runtime SA: intentionally zero project-level roles (no DB/GCS access required for V1)
 
@@ -164,16 +164,42 @@ gcloud storage buckets add-iam-policy-binding "gs://${SOURCE_BUCKET}" \
   --project="${GCP_PROJECT_ID}" \
   --quiet >/dev/null
 
-# Deployer SA (GitHub Actions WIF): submit builds, read images/SBOMs, deploy Cloud Run, view logs
+# Deployer SA (GitHub Actions WIF): submit builds, read images/SBOMs, view Cloud Run & logs
 for role in \
   roles/cloudbuild.builds.editor \
-  roles/run.admin \
+  roles/run.viewer \
   roles/artifactregistry.reader \
   roles/containeranalysis.occurrences.viewer \
   roles/logging.viewer \
   roles/serviceusage.serviceUsageConsumer; do
   grant_project_role "serviceAccount:${DEPLOYER_SA}" "${role}"
 done
+
+STAGING_SERVICE="$(service_name_for_env staging)"
+PROD_SERVICE="$(service_name_for_env prod)"
+if gcloud run services describe "${STAGING_SERVICE}" --region="${GCP_REGION}" --project="${GCP_PROJECT_ID}" --quiet >/dev/null 2>&1 \
+  && gcloud run services describe "${PROD_SERVICE}" --region="${GCP_REGION}" --project="${GCP_PROJECT_ID}" --quiet >/dev/null 2>&1; then
+  log_info "Scoping Cloud Run roles/run.admin strictly to ${STAGING_SERVICE} and ${PROD_SERVICE}..."
+  for svc in "${STAGING_SERVICE}" "${PROD_SERVICE}"; do
+    gcloud run services add-iam-policy-binding "${svc}" \
+      --region="${GCP_REGION}" \
+      --member="serviceAccount:${DEPLOYER_SA}" \
+      --role="roles/run.admin" \
+      --project="${GCP_PROJECT_ID}" \
+      --quiet >/dev/null
+  done
+  if grep -Fxq "roles/run.admin|serviceAccount:${DEPLOYER_SA}" <<< "${EXISTING_PROJECT_IAM}"; then
+    log_info "Revoking legacy project-wide roles/run.admin from ${DEPLOYER_SA}..."
+    gcloud projects remove-iam-policy-binding "${GCP_PROJECT_ID}" \
+      --member="serviceAccount:${DEPLOYER_SA}" \
+      --role="roles/run.admin" \
+      --condition=None \
+      --quiet >/dev/null
+  fi
+else
+  log_warn "Cloud Run services not yet created; granting temporary project-level roles/run.admin for initial deploy (re-run bootstrap.sh afterwards to scope down)."
+  grant_project_role "serviceAccount:${DEPLOYER_SA}" "roles/run.admin"
+fi
 for bucket_role in \
   roles/storage.objectAdmin \
   roles/storage.legacyBucketReader; do
@@ -209,12 +235,24 @@ else
     --quiet
 fi
 
+WIF_ATTRIBUTE_MAPPING="google.subject=assertion.sub,attribute.actor=assertion.actor,attribute.repository=assertion.repository,attribute.ref=assertion.ref,attribute.workflow_ref=assertion.workflow_ref"
+WIF_ATTRIBUTE_CONDITION="assertion.repository == '${GCP_GITHUB_REPO}' && (assertion.ref == 'refs/heads/main' || assertion.ref.startsWith('refs/tags/v')) && assertion.workflow_ref.startsWith('${GCP_GITHUB_REPO}/.github/workflows/cd.yml@')"
+
 if gcloud iam workload-identity-pools providers describe "${GCP_WIF_PROVIDER}" \
   --workload-identity-pool="${GCP_WIF_POOL}" \
   --location="global" \
   --project="${GCP_PROJECT_ID}" \
   --quiet >/dev/null 2>&1; then
-  log_info "Workload Identity Provider already exists: ${GCP_WIF_PROVIDER}"
+  log_info "Updating Workload Identity OIDC Provider claims & condition: ${GCP_WIF_PROVIDER}"
+  gcloud iam workload-identity-pools providers update-oidc "${GCP_WIF_PROVIDER}" \
+    --workload-identity-pool="${GCP_WIF_POOL}" \
+    --location="global" \
+    --display-name="GitHub Actions OIDC" \
+    --issuer-uri="https://token.actions.githubusercontent.com" \
+    --attribute-mapping="${WIF_ATTRIBUTE_MAPPING}" \
+    --attribute-condition="${WIF_ATTRIBUTE_CONDITION}" \
+    --project="${GCP_PROJECT_ID}" \
+    --quiet
 else
   log_info "Creating Workload Identity OIDC Provider: ${GCP_WIF_PROVIDER}"
   gcloud iam workload-identity-pools providers create-oidc "${GCP_WIF_PROVIDER}" \
@@ -222,8 +260,8 @@ else
     --location="global" \
     --display-name="GitHub Actions OIDC" \
     --issuer-uri="https://token.actions.githubusercontent.com" \
-    --attribute-mapping="google.subject=assertion.sub,attribute.actor=assertion.actor,attribute.repository=assertion.repository,attribute.ref=assertion.ref" \
-    --attribute-condition="assertion.repository == '${GCP_GITHUB_REPO}'" \
+    --attribute-mapping="${WIF_ATTRIBUTE_MAPPING}" \
+    --attribute-condition="${WIF_ATTRIBUTE_CONDITION}" \
     --project="${GCP_PROJECT_ID}" \
     --quiet
 fi

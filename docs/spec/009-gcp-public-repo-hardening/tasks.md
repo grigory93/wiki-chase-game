@@ -53,7 +53,7 @@ Source plan: [plan.md](./plan.md)
 
 ## Phase 3: CI/CD Supply Chain, WIF/IAM, FinOps IaC & Docs
 
-- [ ] **Task 6: Harden GitHub Actions Supply Chain, WIF Ref Condition & Service-Scoped Deployer IAM**
+- [x] **Task 6: Harden GitHub Actions Supply Chain, WIF Ref Condition & Service-Scoped Deployer IAM**
   - **Acceptance:**
     - `.github/workflows/ci.yml` and `.github/workflows/cd.yml` pin all `uses:` actions to verified 40-char commit SHAs; `cd.yml` gates `deploy-prod` with `environment: production`; `.github/dependabot.yml` tracks `github-actions`, `uv`, and `docker`.
     - `infra/terraform/main.tf` and `scripts/gcp/bootstrap.sh` map `attribute.workflow_ref`, tighten WIF `attribute_condition` to `refs/heads/main` and `refs/tags/v*` (using `update-oidc` idempotently in `bootstrap.sh`), and scope `wiki-chase-deployer` Cloud Run admin access strictly to `wiki-chase-game-staging` and `wiki-chase-game` (`roles/run.viewer` at project level).

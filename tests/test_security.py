@@ -588,3 +588,79 @@ def test_ws_active_room_precheck_join_timeout_strike_limit_and_unjoined_eviction
             assert global_evict.value.code == 1008
             g5.send_json({"type": "join", "nickname": "HostC", "client_token": "tok-c"})
             assert g5.receive_json()["type"] == "room_state"
+
+
+def test_cicd_workflows_sha_pinned_and_terraform_wif_iam_hardened() -> None:
+    """Public-repo CI/CD actions must be SHA-pinned and WIF/Cloud Run IAM tightly scoped."""
+    import re
+    from pathlib import Path
+
+    import yaml
+
+    repo_root = Path(__file__).resolve().parents[1]
+    workflows_dir = repo_root / ".github" / "workflows"
+    workflow_files = sorted(workflows_dir.glob("*.yml"))
+    assert len(workflow_files) >= 2
+
+    sha_pin_re = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$")
+
+    for wf_path in workflow_files:
+        raw_text = wf_path.read_text(encoding="utf-8")
+        assert "pull_request_target" not in raw_text, f"Forbidden trigger in {wf_path.name}"
+        wf = yaml.safe_load(raw_text)
+        assert isinstance(wf, dict)
+        triggers = wf.get("on") or wf.get(True) or {}
+        assert "pull_request_target" not in triggers
+
+        if wf_path.name == "ci.yml":
+            top_perms = wf.get("permissions") or {}
+            assert top_perms.get("id-token") is None
+            for job in (wf.get("jobs") or {}).values():
+                job_perms = job.get("permissions") or {}
+                assert job_perms.get("id-token") is None
+
+        if wf_path.name == "cd.yml":
+            deploy_prod = (wf.get("jobs") or {}).get("deploy-prod") or {}
+            env_cfg = deploy_prod.get("environment")
+            env_name = env_cfg.get("name") if isinstance(env_cfg, dict) else env_cfg
+            assert env_name == "production", "cd.yml deploy-prod must gate on production env"
+
+        for job_name, job in (wf.get("jobs") or {}).items():
+            for step in job.get("steps") or []:
+                uses = step.get("uses")
+                if uses is not None:
+                    assert sha_pin_re.match(uses), (
+                        f"Unpinned GitHub Action in {wf_path.name} ({job_name}): {uses}"
+                    )
+
+    dependabot_path = repo_root / ".github" / "dependabot.yml"
+    assert dependabot_path.is_file(), "Missing .github/dependabot.yml for SHA-pinned action updates"
+    dependabot = yaml.safe_load(dependabot_path.read_text(encoding="utf-8"))
+    assert dependabot.get("version") == 2
+    ecosystems = {entry.get("package-ecosystem") for entry in (dependabot.get("updates") or [])}
+    assert {"github-actions", "uv", "docker"} <= ecosystems
+
+    main_tf = (repo_root / "infra" / "terraform" / "main.tf").read_text(encoding="utf-8")
+    assert '"attribute.workflow_ref"' in main_tf
+    assert "assertion.ref == 'refs/heads/main'" in main_tf
+    assert "assertion.ref.startsWith('refs/tags/v')" in main_tf
+    assert "/.github/workflows/cd.yml@')" in main_tf
+
+    deployer_block_match = re.search(
+        r"deployer_roles\s*=\s*toset\(\[(.*?)\]\)", main_tf, flags=re.DOTALL
+    )
+    assert deployer_block_match is not None
+    deployer_roles_block = deployer_block_match.group(1)
+    assert '"roles/run.viewer"' in deployer_roles_block
+    assert '"roles/run.admin"' not in deployer_roles_block
+    assert 'resource "google_cloud_run_v2_service_iam_member" "deployer_staging_admin"' in main_tf
+    assert 'resource "google_cloud_run_v2_service_iam_member" "deployer_prod_admin"' in main_tf
+
+    bootstrap_sh = (repo_root / "scripts" / "gcp" / "bootstrap.sh").read_text(encoding="utf-8")
+    assert "attribute.workflow_ref=assertion.workflow_ref" in bootstrap_sh
+    assert "assertion.ref == 'refs/heads/main'" in bootstrap_sh
+    assert "assertion.ref.startsWith('refs/tags/v')" in bootstrap_sh
+    assert "/.github/workflows/cd.yml@')" in bootstrap_sh
+    assert "providers update-oidc" in bootstrap_sh
+    assert "gcloud run services add-iam-policy-binding" in bootstrap_sh
+    assert "--quiet 2>/dev/null || true" not in bootstrap_sh
