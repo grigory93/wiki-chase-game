@@ -41,6 +41,9 @@ let minimapUserToggled = false;
 let activeViewName = null;
 let statusHideTimer = null;
 let lastHandoffSignature = "";
+let draftPickDebounce = null;
+let lastSentDraftTitle = "";
+let lastViewerDraftTitle = "";
 
 const views = {
   join: document.getElementById("view-join"),
@@ -286,6 +289,10 @@ function handleServerMessage(msg) {
         pickPreviews.reset();
       }
       if (phaseChanged && msg.phase !== "PAGE_PICK") {
+        window.clearTimeout(draftPickDebounce);
+        draftPickDebounce = null;
+        lastSentDraftTitle = "";
+        lastViewerDraftTitle = "";
         closeAllComboboxes();
       }
       if (phaseChanged && msg.phase !== "COUNTDOWN") {
@@ -380,7 +387,22 @@ function handleError(msg) {
   showStatus(msg.message, { autoHideMs: 4000 });
 }
 
+function syncHeaderPlayerIdentity(state) {
+  const pill = document.getElementById("header-player-pill");
+  if (!pill) return;
+  const nickname = state?.self?.nickname || "";
+  if (nickname) {
+    pill.textContent = nickname;
+    pill.title = `Playing as ${nickname}`;
+    pill.hidden = false;
+  } else {
+    pill.textContent = "";
+    pill.hidden = true;
+  }
+}
+
 function renderRoomState(state, { justEnteredReveal = false } = {}) {
+  syncHeaderPlayerIdentity(state);
   if (state.phase === "ENDED") {
     hasEnded = true;
     document.getElementById("ended-reason").textContent = state.end_reason || "Game over.";
@@ -420,9 +442,9 @@ function renderRoomState(state, { justEnteredReveal = false } = {}) {
   }
 }
 
-function createPlayerChip(player, { isDriver = false } = {}) {
+function createPlayerChip(player, { isDriver = false, isSelf = false } = {}) {
   const li = document.createElement("li");
-  li.className = "player-chip";
+  li.className = isSelf ? "player-chip is-self" : "player-chip";
 
   const avatar = document.createElement("span");
   avatar.className = "player-avatar";
@@ -434,6 +456,13 @@ function createPlayerChip(player, { isDriver = false } = {}) {
   const name = document.createElement("span");
   name.textContent = player.nickname;
   li.appendChild(name);
+
+  if (isSelf) {
+    const you = document.createElement("span");
+    you.className = "tag-badge tag-self";
+    you.textContent = "you";
+    li.appendChild(you);
+  }
 
   if (isDriver) {
     const drv = document.createElement("span");
@@ -466,7 +495,9 @@ function renderLobby(state) {
   const rosterList = document.getElementById("lobby-player-list");
   rosterList.textContent = "";
   for (const player of state.players) {
-    rosterList.appendChild(createPlayerChip(player));
+    rosterList.appendChild(
+      createPlayerChip(player, { isSelf: player.player_id === state.self.player_id })
+    );
   }
 
   const assignSection = document.getElementById("team-assignment-section");
@@ -540,7 +571,10 @@ function renderLobby(state) {
       const members = state.players.filter((p) => p.team_id === slot.tid);
       for (const m of members) {
         slot.list.appendChild(
-          createPlayerChip(m, { isDriver: team.driver_player_id === m.player_id })
+          createPlayerChip(m, {
+            isDriver: team.driver_player_id === m.player_id,
+            isSelf: m.player_id === state.self.player_id,
+          })
         );
       }
     }
@@ -553,6 +587,19 @@ function renderLobby(state) {
   const btnConfirm = document.getElementById("btn-confirm-teams");
 
   const connectedCount = state.players.filter((p) => p.connected).length;
+  const lobbyHint = document.getElementById("lobby-hint");
+  if (lobbyHint) {
+    if (connectedCount < 2) {
+      lobbyHint.textContent = "Waiting for at least 2 players.";
+      lobbyHint.hidden = false;
+    } else if (state.self.is_host) {
+      lobbyHint.textContent = "Ready — assign teams when everyone's in.";
+      lobbyHint.hidden = false;
+    } else {
+      lobbyHint.hidden = true;
+    }
+  }
+
   hostControls.hidden = !state.self.is_host;
   waitingHost.hidden = state.self.is_host;
   waitingHost.textContent = isAssign
@@ -603,6 +650,8 @@ function renderPagePick(state) {
   if (isSolo) {
     document.getElementById("pick-kicker").textContent = "Solo Run";
     document.getElementById("pick-heading").textContent = "Pick Start & Target articles";
+    document.getElementById("pick-driver-badge").hidden = true;
+    document.getElementById("pick-driver-prompt").hidden = true;
     return;
   }
 
@@ -647,10 +696,18 @@ function renderPagePick(state) {
   pickInput.disabled = !canPick;
   document.getElementById("btn-random-pick").disabled = !canPick;
   document.getElementById("btn-lock-pick").disabled = !canPick;
-  document.getElementById("pick-viewer-note").hidden = canPick;
+  document.getElementById("pick-driver-badge").hidden = !canPick;
+  document.getElementById("pick-driver-prompt").hidden = !canPick || Boolean(ownTeam?.has_picked);
+  const viewerNoteEl = document.getElementById("pick-viewer-note");
+  const driverPlayer = state.players.find((p) => p.player_id === ownTeam?.driver_player_id);
+  viewerNoteEl.textContent = driverPlayer
+    ? `Waiting for ${driverPlayer.nickname} (Driver) to pick and lock in.`
+    : "Your team's Driver locks in the pick.";
+  viewerNoteEl.hidden = canPick || Boolean(ownTeam?.has_picked);
 
   const lockedBanner = document.getElementById("pick-locked-banner");
   if (ownTeam?.picked_display_title) {
+    lastViewerDraftTitle = "";
     lockedBanner.textContent =
       `Locked in: "${ownTeam.picked_display_title}". Waiting for the other team…`;
     lockedBanner.hidden = false;
@@ -660,6 +717,19 @@ function renderPagePick(state) {
     });
   } else {
     lockedBanner.hidden = true;
+    if (!canPick) {
+      const draftTitle = ownTeam?.draft_pick_title || "";
+      pickInput.value = draftTitle;
+      if (draftTitle) {
+        if (draftTitle !== lastViewerDraftTitle) {
+          lastViewerDraftTitle = draftTitle;
+          void pickPreviews.showForTitle("twoTeam", draftTitle);
+        }
+      } else if (lastViewerDraftTitle) {
+        lastViewerDraftTitle = "";
+        pickPreviews.handleInputEdit("twoTeam", "");
+      }
+    }
   }
 }
 
@@ -824,6 +894,7 @@ function renderRaceHud(state) {
   hudTargetEl.title = state.target_title || "";
 
   routePreviewPopover.setRouteTitles(state.start_title, state.target_title);
+  raceView.targetMatches.setTargetTitle(state.target_title || "");
 
   const ownTeamId = state.self.team_id || "A";
   const oppTeamId = ownTeamId === "A" ? "B" : "A";
@@ -1014,6 +1085,35 @@ function renderReveal(state, { animateCelebration = false } = {}) {
   );
 }
 
+function broadcastDraftPick(rawTitle, { immediate = false } = {}) {
+  if (
+    !roomState ||
+    roomState.phase !== "PAGE_PICK" ||
+    roomState.mode !== "two_team" ||
+    !roomState.self?.is_driver
+  ) {
+    return;
+  }
+  const ownTeam = roomState.teams?.[roomState.self.team_id];
+  if (ownTeam?.has_picked) return;
+
+  const cleaned = String(rawTitle || "").trim().slice(0, 200);
+  const dispatch = () => {
+    draftPickDebounce = null;
+    if (cleaned === lastSentDraftTitle) return;
+    lastSentDraftTitle = cleaned;
+    sendMessage({ type: "pick_draft", title: cleaned });
+  };
+
+  window.clearTimeout(draftPickDebounce);
+  draftPickDebounce = null;
+  if (immediate) {
+    dispatch();
+  } else {
+    draftPickDebounce = window.setTimeout(dispatch, 300);
+  }
+}
+
 /* WAI-ARIA 1.2 Combobox Autocomplete Helper */
 function attachAutocomplete(inputEl, listEl, { previewSlot = null } = {}) {
   let debounceTimer = null;
@@ -1083,6 +1183,9 @@ function attachAutocomplete(inputEl, listEl, { previewSlot = null } = {}) {
       if (previewSlot && chosen) {
         void pickPreviews.showForTitle(previewSlot, chosen);
       }
+      if (previewSlot === "twoTeam") {
+        broadcastDraftPick(chosen, { immediate: true });
+      }
     } else if (event.key === "Escape") {
       event.preventDefault();
       closeListbox();
@@ -1094,6 +1197,9 @@ function attachAutocomplete(inputEl, listEl, { previewSlot = null } = {}) {
     blurTimer = null;
     if (previewSlot) {
       pickPreviews.handleInputEdit(previewSlot, inputEl.value);
+    }
+    if (previewSlot === "twoTeam") {
+      broadcastDraftPick(inputEl.value, { immediate: !inputEl.value.trim() });
     }
     window.clearTimeout(debounceTimer);
     const query = inputEl.value.trim();
@@ -1143,6 +1249,9 @@ function attachAutocomplete(inputEl, listEl, { previewSlot = null } = {}) {
             closeListbox();
             if (previewSlot) {
               void pickPreviews.showForTitle(previewSlot, item.title);
+            }
+            if (previewSlot === "twoTeam") {
+              broadcastDraftPick(item.title, { immediate: true });
             }
           });
           listEl.appendChild(li);
@@ -1195,6 +1304,9 @@ async function fetchRandomTitle(targetInput, comboboxHandle, buttonEl, previewSl
     targetInput.value = data.title;
     if (previewSlot) {
       void pickPreviews.showForTitle(previewSlot, data.title, data.preview || null);
+    }
+    if (previewSlot === "twoTeam") {
+      broadcastDraftPick(data.title, { immediate: true });
     }
     const announcer = document.getElementById("sr-live-announcer");
     if (announcer) {
@@ -1425,6 +1537,8 @@ document.getElementById("btn-random-pick").addEventListener("click", (e) => {
 });
 
 document.getElementById("btn-lock-pick").addEventListener("click", () => {
+  window.clearTimeout(draftPickDebounce);
+  draftPickDebounce = null;
   twoTeamCombo.closeAndAbort();
   const title = document.getElementById("pick-search-input").value.trim();
   const errEl = document.getElementById("pick-error");

@@ -18,7 +18,10 @@
           <span class="brand-title">Wiki Chase</span>
         </div>
       </a>
-      <span class="brand-pill">Room <code>{{ room_code }}</code></span>
+      <div class="brand-pills">
+        <span class="brand-pill brand-player-pill" id="header-player-pill" hidden></span>
+        <span class="brand-pill">Room <code>{{ room_code }}</code></span>
+      </div>
     </div>
   </header>
 
@@ -176,7 +179,10 @@
     <div class="card card-wide stack-lg">
       <div class="lobby-header">
         <div>
-          <div class="stage-kicker" id="pick-kicker">Page Selection</div>
+          <div class="pick-kicker-row">
+            <div class="stage-kicker" id="pick-kicker">Page Selection</div>
+            <span class="tag-badge tag-driver" id="pick-driver-badge" hidden>Driver</span>
+          </div>
           <h1 id="pick-heading" tabindex="-1">Pick a secret article</h1>
         </div>
         <div class="pick-status-pills" id="pick-status-pills"></div>
@@ -224,6 +230,9 @@
           </div>
         </div>
         <div id="pick-preview-card" class="wiki-preview-card" hidden></div>
+        <p class="helper-text pick-driver-prompt" id="pick-driver-prompt" hidden>
+          You're the Driver — pick and lock in your team's secret article.
+        </p>
         <p class="helper-text" id="pick-viewer-note" hidden>
           Your team's Driver locks in the pick.
         </p>
@@ -520,45 +529,67 @@
         <span class="rail-label">Links</span>
       </button>
 
-      <aside id="link-nav-panel" class="link-nav-panel" aria-label="Article section link navigator">
+      <aside id="link-nav-panel" class="link-nav-panel" aria-label="Article links and target matches">
         <div class="link-nav-header">
-          <div class="link-nav-heading-group">
-            <span class="link-nav-title">Page Links</span>
-            <span class="link-nav-count-pill" id="link-nav-summary" title="Links on this page">0</span>
+          <div class="sidebar-tabs" role="tablist" aria-label="Sidebar views">
+            <button
+              type="button"
+              class="sidebar-tab"
+              role="tab"
+              id="tab-page-links"
+              aria-selected="true"
+              tabindex="0"
+            >
+              <span>Page Links</span>
+              <span class="link-nav-count-pill" id="link-nav-summary" title="Links on this page">0</span>
+            </button>
+            <button
+              type="button"
+              class="sidebar-tab"
+              role="tab"
+              id="tab-matches"
+              aria-selected="false"
+              tabindex="-1"
+            >
+              <span>Matches</span>
+              <span class="link-nav-count-pill" id="matches-nav-summary" title="Highlighted matches on this page">0</span>
+            </button>
           </div>
           <div class="link-nav-header-actions">
-            <button
-              type="button"
-              class="btn-icon-subtle"
-              id="btn-expand-all-links"
-              aria-label="Expand all sections"
-              title="Expand all sections"
-              disabled
-            >
-              <svg class="icon-svg icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M4.5 6L8 2.8 11.5 6M4.5 10L8 13.2 11.5 10" />
-              </svg>
-            </button>
-            <button
-              type="button"
-              class="btn-icon-subtle"
-              id="btn-collapse-all-links"
-              aria-label="Collapse all sections"
-              title="Collapse all sections"
-              disabled
-            >
-              <svg class="icon-svg icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M4.5 3.2L8 6.5 11.5 3.2M4.5 12.8L8 9.5 11.5 12.8" />
-              </svg>
-            </button>
+            <span class="link-nav-section-actions" id="link-nav-section-actions">
+              <button
+                type="button"
+                class="btn-icon-subtle"
+                id="btn-expand-all-links"
+                aria-label="Expand all sections"
+                title="Expand all sections"
+                disabled
+              >
+                <svg class="icon-svg icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4.5 6L8 2.8 11.5 6M4.5 10L8 13.2 11.5 10" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                class="btn-icon-subtle"
+                id="btn-collapse-all-links"
+                aria-label="Collapse all sections"
+                title="Collapse all sections"
+                disabled
+              >
+                <svg class="icon-svg icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4.5 3.2L8 6.5 11.5 3.2M4.5 12.8L8 9.5 11.5 12.8" />
+                </svg>
+              </button>
+            </span>
             <button
               type="button"
               class="btn-icon-subtle link-nav-collapse-btn"
               id="btn-collapse-links"
-              aria-label="Hide page links panel"
+              aria-label="Hide sidebar panel"
               aria-expanded="true"
               aria-controls="link-nav-panel"
-              title="Hide page links"
+              title="Hide sidebar"
             >
               <svg class="icon-svg icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M10 3.5L5.5 8 10 12.5" />
@@ -566,7 +597,19 @@
             </button>
           </div>
         </div>
-        <div class="link-nav-body" id="link-nav-body"></div>
+        <div
+          class="link-nav-body"
+          id="link-nav-body"
+          role="tabpanel"
+          aria-labelledby="tab-page-links"
+        ></div>
+        <div
+          class="link-nav-body matches-nav-body"
+          id="matches-nav-body"
+          role="tabpanel"
+          aria-labelledby="tab-matches"
+          hidden
+        ></div>
       </aside>
 
       <div
