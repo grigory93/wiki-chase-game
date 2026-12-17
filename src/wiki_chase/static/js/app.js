@@ -42,8 +42,10 @@ let activeViewName = null;
 let statusHideTimer = null;
 let lastHandoffSignature = "";
 let draftPickDebounce = null;
+let viewerPreviewDebounce = null;
 let lastSentDraftTitle = "";
 let lastViewerDraftTitle = "";
+let lastPickRoleWasDriver = false;
 
 const views = {
   join: document.getElementById("view-join"),
@@ -291,8 +293,11 @@ function handleServerMessage(msg) {
       if (phaseChanged && msg.phase !== "PAGE_PICK") {
         window.clearTimeout(draftPickDebounce);
         draftPickDebounce = null;
+        window.clearTimeout(viewerPreviewDebounce);
+        viewerPreviewDebounce = null;
         lastSentDraftTitle = "";
         lastViewerDraftTitle = "";
+        lastPickRoleWasDriver = false;
         closeAllComboboxes();
       }
       if (phaseChanged && msg.phase !== "COUNTDOWN") {
@@ -301,6 +306,7 @@ function handleServerMessage(msg) {
       if (phaseChanged && !isRacePhase(msg.phase)) {
         routePreviewPopover.close();
         closeDriverHandoffMenu();
+        raceView.targetMatches.reset();
       }
       if (phaseChanged && msg.phase !== "REVEAL") {
         clearRevealCelebration({
@@ -343,6 +349,7 @@ function handleServerMessage(msg) {
     case "room_ended":
       hasEnded = true;
       raceView.clearPendingAction();
+      raceView.targetMatches.reset();
       closeAllComboboxes();
       routePreviewPopover.close();
       closeDriverHandoffMenu();
@@ -707,7 +714,10 @@ function renderPagePick(state) {
 
   const lockedBanner = document.getElementById("pick-locked-banner");
   if (ownTeam?.picked_display_title) {
+    window.clearTimeout(viewerPreviewDebounce);
+    viewerPreviewDebounce = null;
     lastViewerDraftTitle = "";
+    lastSentDraftTitle = "";
     lockedBanner.textContent =
       `Locked in: "${ownTeam.picked_display_title}". Waiting for the other team…`;
     lockedBanner.hidden = false;
@@ -717,20 +727,51 @@ function renderPagePick(state) {
     });
   } else {
     lockedBanner.hidden = true;
-    if (!canPick) {
-      const draftTitle = ownTeam?.draft_pick_title || "";
-      pickInput.value = draftTitle;
-      if (draftTitle) {
-        if (draftTitle !== lastViewerDraftTitle) {
-          lastViewerDraftTitle = draftTitle;
-          void pickPreviews.showForTitle("twoTeam", draftTitle);
+    const serverDraft = ownTeam?.draft_pick_title || "";
+    if (canPick) {
+      window.clearTimeout(viewerPreviewDebounce);
+      viewerPreviewDebounce = null;
+      lastViewerDraftTitle = "";
+      if (!lastPickRoleWasDriver) {
+        lastSentDraftTitle = serverDraft;
+        if (
+          !pickInput.value.trim() &&
+          serverDraft &&
+          document.activeElement !== pickInput &&
+          !draftPickDebounce
+        ) {
+          pickInput.value = serverDraft;
+          void pickPreviews.showForTitle("twoTeam", serverDraft);
         }
-      } else if (lastViewerDraftTitle) {
+      }
+    } else {
+      window.clearTimeout(draftPickDebounce);
+      draftPickDebounce = null;
+      lastSentDraftTitle = "";
+      pickInput.value = serverDraft;
+      if (!serverDraft) {
+        window.clearTimeout(viewerPreviewDebounce);
+        viewerPreviewDebounce = null;
         lastViewerDraftTitle = "";
         pickPreviews.handleInputEdit("twoTeam", "");
+      } else if (serverDraft !== lastViewerDraftTitle) {
+        lastViewerDraftTitle = serverDraft;
+        window.clearTimeout(viewerPreviewDebounce);
+        pickPreviews.handleInputEdit("twoTeam", serverDraft);
+        viewerPreviewDebounce = window.setTimeout(() => {
+          viewerPreviewDebounce = null;
+          if (
+            roomState?.phase === "PAGE_PICK" &&
+            !roomState.self?.is_driver &&
+            !roomState.teams?.[roomState.self?.team_id]?.picked_display_title
+          ) {
+            void pickPreviews.showForTitle("twoTeam", serverDraft);
+          }
+        }, 450);
       }
     }
   }
+  lastPickRoleWasDriver = canPick;
 }
 
 function renderCountdown(state) {
@@ -1086,23 +1127,29 @@ function renderReveal(state, { animateCelebration = false } = {}) {
 }
 
 function broadcastDraftPick(rawTitle, { immediate = false } = {}) {
-  if (
-    !roomState ||
-    roomState.phase !== "PAGE_PICK" ||
-    roomState.mode !== "two_team" ||
-    !roomState.self?.is_driver
-  ) {
-    return;
-  }
-  const ownTeam = roomState.teams?.[roomState.self.team_id];
-  if (ownTeam?.has_picked) return;
+  const canSendDraft = () =>
+    Boolean(
+      roomState &&
+        roomState.phase === "PAGE_PICK" &&
+        roomState.mode === "two_team" &&
+        roomState.self?.is_driver &&
+        !roomState.teams?.[roomState.self.team_id]?.has_picked
+    );
 
-  const cleaned = String(rawTitle || "").trim().slice(0, 200);
+  if (!canSendDraft()) return;
+
+  const cleaned = String(rawTitle || "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .slice(0, 200);
+
   const dispatch = () => {
     draftPickDebounce = null;
+    if (!canSendDraft()) return;
     if (cleaned === lastSentDraftTitle) return;
-    lastSentDraftTitle = cleaned;
-    sendMessage({ type: "pick_draft", title: cleaned });
+    if (sendMessage({ type: "pick_draft", title: cleaned })) {
+      lastSentDraftTitle = cleaned;
+    }
   };
 
   window.clearTimeout(draftPickDebounce);
@@ -1163,6 +1210,9 @@ function attachAutocomplete(inputEl, listEl, { previewSlot = null } = {}) {
     if (listEl.hidden) {
       if (event.key === "Enter" && previewSlot && inputEl.value.trim().length >= 2) {
         void pickPreviews.showForTitle(previewSlot, inputEl.value.trim());
+        if (previewSlot === "twoTeam") {
+          broadcastDraftPick(inputEl.value, { immediate: true });
+        }
       }
       return;
     }
@@ -1276,6 +1326,9 @@ function attachAutocomplete(inputEl, listEl, { previewSlot = null } = {}) {
       const val = inputEl.value.trim();
       if (previewSlot && val.length >= 2 && roomState?.phase === "PAGE_PICK" && !inputEl.disabled) {
         void pickPreviews.showForTitle(previewSlot, val);
+        if (previewSlot === "twoTeam") {
+          broadcastDraftPick(val, { immediate: true });
+        }
       }
     }, 150);
   });

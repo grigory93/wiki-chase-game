@@ -209,6 +209,24 @@ def test_html_templates_dom_contract_aria_and_js_element_id_parity() -> None:
     assert room_soup.select_one("#reveal-crossings-summary") is not None
     resizer = room_soup.select_one("#link-nav-resizer")
     assert resizer is not None and resizer.get("role") == "separator"
+
+    # WAI-ARIA tablist / tab / tabpanel contract on sidebar views (Page Links | Matches)
+    tablist = room_soup.select_one("#link-nav-panel .sidebar-tabs")
+    assert tablist is not None and tablist.get("role") == "tablist"
+    tab_links = room_soup.find(id="tab-page-links")
+    tab_matches = room_soup.find(id="tab-matches")
+    panel_links = room_soup.find(id="link-nav-body")
+    panel_matches = room_soup.find(id="matches-nav-body")
+    assert tab_links is not None and tab_links.get("role") == "tab"
+    assert tab_links.get("aria-selected") == "true"
+    assert tab_matches is not None and tab_matches.get("role") == "tab"
+    assert tab_matches.get("aria-selected") == "false"
+    assert panel_links is not None and panel_links.get("role") == "tabpanel"
+    assert panel_links.get("aria-labelledby") == "tab-page-links"
+    assert not panel_links.has_attr("hidden")
+    assert panel_matches is not None and panel_matches.get("role") == "tabpanel"
+    assert panel_matches.get("aria-labelledby") == "tab-matches"
+    assert panel_matches.has_attr("hidden")
     # Assets load from a content-hashed path so browsers never mix fresh HTML with stale JS
     for soup in (landing_soup, room_soup):
         scripts = [s.get("src", "") for s in soup.find_all("script")]
@@ -1084,7 +1102,7 @@ def test_driver_draft_pick_is_team_private_and_clears_on_lock() -> None:
             assert err["code"] == "NOT_DRIVER"
 
             # Driver broadcasts draft pick -> teammate Viewer receives it in room_state
-            duo_drv_ws.send_json({"type": "pick_draft", "title": "Closed-loop controller"})
+            duo_drv_ws.send_json({"type": "pick_draft", "title": "  Closed-loop   controller  "})
             view_state = _drain_until(
                 duo_view_ws,
                 lambda m: m["type"] == "room_state"
@@ -1092,18 +1110,73 @@ def test_driver_draft_pick_is_team_private_and_clears_on_lock() -> None:
             )[-1]
             assert view_state["teams"][opp_tid]["draft_pick_title"] is None
 
-            # Rival team locks in -> verify rival never sees duo's draft_pick_title
-            opp_drv_ws.send_json({"type": "pick_page", "title": "Banana"})
-            opp_state = _drain_until(
-                opp_drv_ws,
-                lambda m: m["type"] == "room_state" and m["teams"][opp_tid]["has_picked"],
-            )[-1]
-            assert opp_state["teams"][duo_tid]["draft_pick_title"] is None
+            # Reconnecting teammate immediately sees current draft_pick_title
+            with client.websocket_connect(f"/ws/{code}") as reconnect_ws:
+                duo_view_tok = next(
+                    tok
+                    for tok, nick in (("dp-1", "Alice"), ("dp-2", "Bob"), ("dp-3", "Cara"))
+                    if nick == next(s["nickname"] for _, s in duo if not s["is_driver"])
+                )
+                reconnect_ws.send_json(
+                    {
+                        "type": "join",
+                        "nickname": "ReconnectIgnored",
+                        "client_token": duo_view_tok,
+                    }
+                )
+                resynced = _drain_until(reconnect_ws, lambda m: m["type"] == "room_state")[-1]
+                assert resynced["teams"][duo_tid]["draft_pick_title"] == "Closed-loop controller"
+                opp_during_draft = _drain_until(
+                    opp_drv_ws, lambda m: m["type"] == "room_state"
+                )[-1]
+                assert opp_during_draft["teams"][duo_tid]["draft_pick_title"] is None
 
-            # Duo Driver locks in -> draft_pick_title clears and race starts
-            duo_drv_ws.send_json({"type": "pick_page", "title": "Roger Federer"})
-            final_view = _drain_until(
-                duo_view_ws,
-                lambda m: m["type"] == "room_state" and m["phase"] == "RACING",
-            )[-1]
-            assert final_view["teams"][duo_tid]["draft_pick_title"] is None
+            # Reconnect back on duo_view_ws for subsequent checks
+            with client.websocket_connect(f"/ws/{code}") as duo_view_ws2:
+                duo_view_ws2.send_json(
+                    {"type": "join", "nickname": "Rejoin", "client_token": duo_view_tok}
+                )
+                _drain_until(duo_view_ws2, lambda m: m["type"] == "room_state")
+
+                # Whitespace-only draft clears draft_pick_title to None
+                duo_drv_ws.send_json({"type": "pick_draft", "title": "   "})
+                cleared = _drain_until(
+                    duo_view_ws2,
+                    lambda m: m["type"] == "room_state"
+                    and m["teams"][duo_tid]["draft_pick_title"] is None,
+                )[-1]
+                assert cleared["teams"][duo_tid]["draft_pick_title"] is None
+
+                # Set another draft, then lock in duo BEFORE rival locks in
+                duo_drv_ws.send_json({"type": "pick_draft", "title": "Newton's laws"})
+                _drain_until(
+                    duo_view_ws2,
+                    lambda m: m["type"] == "room_state"
+                    and m["teams"][duo_tid]["draft_pick_title"] == "Newton's laws",
+                )
+
+                duo_drv_ws.send_json({"type": "pick_page", "title": "Roger Federer"})
+                locked_view = _drain_until(
+                    duo_view_ws2,
+                    lambda m: m["type"] == "room_state" and m["teams"][duo_tid]["has_picked"],
+                )[-1]
+                assert locked_view["phase"] == "PAGE_PICK"
+                assert locked_view["teams"][duo_tid]["draft_pick_title"] is None
+
+                # Post-lock pick_draft must be ignored (cannot resurrect draft_pick_title)
+                duo_drv_ws.send_json({"type": "pick_draft", "title": "Stale After Lock"})
+                with client.websocket_connect(f"/ws/{code}") as probe_ws:
+                    probe_ws.send_json(
+                        {"type": "join", "nickname": "Probe", "client_token": duo_view_tok}
+                    )
+                    probed = _drain_until(probe_ws, lambda m: m["type"] == "room_state")[-1]
+                    assert probed["teams"][duo_tid]["has_picked"] is True
+                    assert probed["teams"][duo_tid]["draft_pick_title"] is None
+
+                # Rival team locks in -> race starts with zero draft leak
+                opp_drv_ws.send_json({"type": "pick_page", "title": "Banana"})
+                opp_state = _drain_until(
+                    opp_drv_ws,
+                    lambda m: m["type"] == "room_state" and m["phase"] == "RACING",
+                )[-1]
+                assert opp_state["teams"][duo_tid]["draft_pick_title"] is None

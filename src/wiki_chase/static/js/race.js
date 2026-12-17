@@ -93,6 +93,13 @@ export class RaceViewController {
       scrollContainer: this.ownScrollEl,
       articleBody: this.ownBodyEl,
       liveAnnouncerEl: this.liveAnnouncerEl,
+      onWillJumpToMatch: () => {
+        this._pauseViewerScrollSync();
+        const wasMobileOpen =
+          this.linkNav._isMobileViewport() && this.linkNav.isMobileOpen;
+        this.linkNav.closeMobileDrawerIfOpen();
+        return wasMobileOpen;
+      },
     });
 
     this._bindEvents();
@@ -438,7 +445,7 @@ export class RaceViewController {
         (activeEl === document.body ||
           focusInPingToast ||
           this.ownBodyEl.contains(activeEl) ||
-          this.linkNav.panelEl?.contains(activeEl) ||
+          this.linkNav.bodyEl?.contains(activeEl) ||
           minimapOwnEl?.contains(activeEl) ||
           activeEl === this.backBtn)
     );

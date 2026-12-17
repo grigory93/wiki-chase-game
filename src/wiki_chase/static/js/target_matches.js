@@ -48,7 +48,13 @@ export function parseTargetWords(targetTitle) {
   const raw = String(targetTitle || "").trim();
   if (!raw) return [];
 
-  const matches = raw.match(/[\p{L}\p{N}]+/gu) || [];
+  // Strip English possessive/contraction clitics ("Newton's" -> "Newton") before tokenizing
+  // so "'s" does not become a standalone 1-letter word matching every possessive in the article.
+  const stripped = raw.replace(
+    /([\p{L}\p{N}\p{M}])['’](?:s|t|d|m|re|ve|ll)(?![\p{L}\p{N}\p{M}])/giu,
+    "$1"
+  );
+  const matches = stripped.match(/[\p{L}\p{N}\p{M}]+/gu) || [];
   const allUnique = [];
   const seen = new Set();
   for (const token of matches) {
@@ -61,6 +67,19 @@ export function parseTargetWords(targetTitle) {
 
   const filtered = allUnique.filter((w) => !STOP_WORDS.has(w));
   return filtered.length > 0 ? filtered : allUnique;
+}
+
+function setSummaryVisualAndSrText(el, count) {
+  if (!el) return;
+  const word = count === 1 ? "match" : "matches";
+  el.textContent = "";
+  const vis = document.createElement("span");
+  vis.setAttribute("aria-hidden", "true");
+  vis.textContent = String(count);
+  const sr = document.createElement("span");
+  sr.className = "sr-only";
+  sr.textContent = `, ${count} ${word}`;
+  el.append(vis, sr);
 }
 
 function supportsCustomHighlights() {
@@ -89,10 +108,11 @@ function createArrowIcon(direction) {
 }
 
 export class TargetMatchesController {
-  constructor({ scrollContainer, articleBody, liveAnnouncerEl = null }) {
+  constructor({ scrollContainer, articleBody, liveAnnouncerEl = null, onWillJumpToMatch = null }) {
     this.scrollContainer = scrollContainer;
     this.articleBody = articleBody;
     this.liveAnnouncerEl = liveAnnouncerEl;
+    this.onWillJumpToMatch = onWillJumpToMatch || (() => false);
 
     this.bodyEl = document.getElementById("matches-nav-body");
     this.summaryEl = document.getElementById("matches-nav-summary");
@@ -139,8 +159,9 @@ export class TargetMatchesController {
     }
 
     // Build a single whole-word Unicode regex matching any parsed target word
+    // (excluding clitic tails like "world's" even if a target word is a single letter)
     const sortedForRegex = [...this.words].sort((a, b) => b.length - a.length);
-    const pattern = `(?<![\\p{L}\\p{N}])(${sortedForRegex.map(escapeRegExp).join("|")})(?![\\p{L}\\p{N}])`;
+    const pattern = `(?<![\\p{L}\\p{N}\\p{M}])(?<![\\p{L}\\p{N}\\p{M}]['’])(${sortedForRegex.map(escapeRegExp).join("|")})(?![\\p{L}\\p{N}\\p{M}])`;
     const regex = new RegExp(pattern, "giu");
 
     const walker = document.createTreeWalker(this.articleBody, NodeFilter.SHOW_TEXT, {
@@ -260,8 +281,12 @@ export class TargetMatchesController {
     this.activeWord = word;
     this.activeIndex = nextIdx;
     this._applyHighlights();
+    const closedMobileDrawer = Boolean(this.onWillJumpToMatch());
     this._scrollToEntry(list[nextIdx]);
-    this._renderPanel();
+    this._renderPanel({ restoreFocus: !closedMobileDrawer });
+    if (closedMobileDrawer) {
+      this.scrollContainer?.focus({ preventScroll: true });
+    }
 
     if (this.liveAnnouncerEl) {
       this.liveAnnouncerEl.textContent = `Match ${nextIdx + 1} of ${list.length} for "${word}"`;
@@ -359,7 +384,7 @@ export class TargetMatchesController {
     }
   }
 
-  _renderPanel() {
+  _renderPanel({ restoreFocus = true } = {}) {
     let totalEnabledMatches = 0;
     for (const word of this.words) {
       if (this.enabledByWord.get(word)) {
@@ -368,14 +393,15 @@ export class TargetMatchesController {
     }
 
     if (this.summaryEl) {
-      this.summaryEl.textContent = String(totalEnabledMatches);
+      setSummaryVisualAndSrText(this.summaryEl, totalEnabledMatches);
       this.summaryEl.title = `${totalEnabledMatches} highlighted ${totalEnabledMatches === 1 ? "match" : "matches"} on this page`;
     }
 
     if (!this.bodyEl) return;
-    const prevFocusEl = this.bodyEl.contains(document.activeElement)
-      ? document.activeElement
-      : null;
+    const prevFocusEl =
+      restoreFocus && this.bodyEl.contains(document.activeElement)
+        ? document.activeElement
+        : null;
     const prevFocusKey = prevFocusEl?.dataset?.focusKey || null;
     this.bodyEl.textContent = "";
 
@@ -401,6 +427,7 @@ export class TargetMatchesController {
       const toggleAllBtn = document.createElement("button");
       toggleAllBtn.type = "button";
       toggleAllBtn.className = "btn-text-subtle";
+      toggleAllBtn.dataset.focusKey = "toggle-all";
       toggleAllBtn.textContent = anyEnabled ? "All off" : "All on";
       toggleAllBtn.addEventListener("click", () => {
         this.setAllEnabled(!anyEnabled);
@@ -513,7 +540,7 @@ export class TargetMatchesController {
     this.activeIndex = -1;
     this._hasIndexedArticle = false;
     if (this.summaryEl) {
-      this.summaryEl.textContent = "0";
+      setSummaryVisualAndSrText(this.summaryEl, 0);
     }
     if (this.bodyEl) {
       this.bodyEl.textContent = "";

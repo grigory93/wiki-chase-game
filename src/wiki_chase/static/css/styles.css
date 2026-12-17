@@ -2117,23 +2117,6 @@ progress.hop-progress:indeterminate::-moz-progress-bar {
   border-bottom: 1px solid var(--border-default);
 }
 
-.link-nav-heading-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  min-width: 0;
-}
-
-.link-nav-title {
-  margin: 0;
-  font-size: 0.74rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-primary);
-  white-space: nowrap;
-}
-
 .link-nav-count-pill {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -3347,8 +3330,8 @@ progress.hop-progress:indeterminate::-moz-progress-bar {
 }
 
 .brand-player-pill {
-  background: var(--bg-subtle);
-  color: var(--text-primary);
+  background: var(--chrome-elevated);
+  color: var(--chrome-text);
   font-weight: 600;
   max-width: 14rem;
   overflow: hidden;
@@ -3364,7 +3347,7 @@ progress.hop-progress:indeterminate::-moz-progress-bar {
 .tag-self {
   background: color-mix(in srgb, var(--team-a) 14%, transparent);
   color: var(--team-a);
-  border-color: color-mix(in srgb, var(--team-a) 30%, transparent);
+  border: 1px solid color-mix(in srgb, var(--team-a) 30%, transparent);
 }
 
 .pick-kicker-row {
@@ -3399,7 +3382,7 @@ progress.hop-progress:indeterminate::-moz-progress-bar {
   align-items: center;
   gap: 0.3rem;
   flex: none;
-  padding: 0.32rem 0.42rem;
+  padding: 0.32rem 0.42rem 0.38rem;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -3426,7 +3409,7 @@ progress.hop-progress:indeterminate::-moz-progress-bar {
 .sidebar-tab[aria-selected="true"]::after {
   content: "";
   position: absolute;
-  inset: auto 0.25rem -0.42rem;
+  inset: auto 0.3rem 0;
   border-block-end: 2.5px solid var(--team-a);
 }
 
@@ -3439,10 +3422,6 @@ progress.hop-progress:indeterminate::-moz-progress-bar {
   display: inline-flex;
   align-items: center;
   gap: 0.22rem;
-}
-
-.link-nav-section-actions[hidden] {
-  display: none;
 }
 
 /* ---------- Matches Tab Panel ---------- */
@@ -3592,48 +3571,48 @@ progress.hop-progress:indeterminate::-moz-progress-bar {
 /* ---------- Target-Word Article Highlights (CSS Custom Highlight API + <mark> fallback) ---------- */
 ::highlight(target-word-0) {
   background-color: #fde68a;
-  color: #1c1917;
-  text-decoration: underline;
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
   text-decoration-color: #b45309;
   text-decoration-thickness: 1.5px;
 }
 
 ::highlight(target-word-1) {
   background-color: #bbf7d0;
-  color: #14261a;
-  text-decoration: underline;
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
   text-decoration-color: #15803d;
   text-decoration-thickness: 1.5px;
 }
 
 ::highlight(target-word-2) {
   background-color: #bae6fd;
-  color: #0c2334;
-  text-decoration: underline;
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
   text-decoration-color: #0369a1;
   text-decoration-thickness: 1.5px;
 }
 
 ::highlight(target-word-3) {
   background-color: #fbcfe8;
-  color: #311022;
-  text-decoration: underline;
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
   text-decoration-color: #be185d;
   text-decoration-thickness: 1.5px;
 }
 
 ::highlight(target-word-4) {
   background-color: #ddd6fe;
-  color: #1e1338;
-  text-decoration: underline;
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
   text-decoration-color: #6d28d9;
   text-decoration-thickness: 1.5px;
 }
 
 ::highlight(target-word-5) {
   background-color: #fed7aa;
-  color: #2c1507;
-  text-decoration: underline;
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
   text-decoration-color: #c2410c;
   text-decoration-thickness: 1.5px;
 }
@@ -3647,10 +3626,11 @@ progress.hop-progress:indeterminate::-moz-progress-bar {
 }
 
 mark.target-word-mark {
-  color: #1c1917;
+  color: inherit;
   padding: 0 0.06em;
   border-radius: 2px;
-  text-decoration: underline;
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
   text-decoration-thickness: 1.5px;
 }
 

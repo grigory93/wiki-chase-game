@@ -521,17 +521,22 @@ class RoomManager:
             raise RoomError("NOT_DRIVER", "Only your team's active driver can perform this action.")
         return team
 
-    def set_draft_pick(self, room_code: str, player_id: str, title: str) -> tuple[Room, TeamId]:
+    def set_draft_pick(
+        self, room_code: str, player_id: str, title: str
+    ) -> tuple[Room, TeamId, bool]:
         """Store a team-private unlocked draft article title chosen by the Driver."""
         room = self.get_room(room_code)
         if room.mode != GameMode.TWO_TEAM or room.phase != RoomPhase.PAGE_PICK:
             raise RoomError("INVALID_PHASE", "Page picking is not active.")
         team = self._require_driver(room, player_id)
-        if team.picked_title is None:
-            cleaned = " ".join(title.strip().split())[:200]
-            team.draft_pick_title = cleaned or None
-            room.touch()
-        return room, team.team_id
+        if team.picked_title is not None:
+            return room, team.team_id, False
+        cleaned = " ".join(title.strip().split())[:200] or None
+        if cleaned == team.draft_pick_title:
+            return room, team.team_id, False
+        team.draft_pick_title = cleaned
+        room.touch()
+        return room, team.team_id, True
 
     async def pick_page(self, room_code: str, player_id: str, title: str) -> Room:
         """2-Team secret article pick; flips Start/Target coin once both teams lock in."""
