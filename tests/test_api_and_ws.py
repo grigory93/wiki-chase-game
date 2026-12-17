@@ -1065,33 +1065,48 @@ def test_driver_draft_pick_is_team_private_and_clears_on_lock() -> None:
             client.websocket_connect(f"/ws/{code}") as ws1,
             client.websocket_connect(f"/ws/{code}") as ws2,
             client.websocket_connect(f"/ws/{code}") as ws3,
+            client.websocket_connect(f"/ws/{code}") as ws4,
         ):
             ws1.send_json({"type": "join", "nickname": "Alice", "client_token": "dp-1"})
             _drain_until(ws1, lambda m: m["type"] == "room_state")
             ws2.send_json({"type": "join", "nickname": "Bob", "client_token": "dp-2"})
             _drain_until(ws2, lambda m: m["type"] == "room_state")
             ws3.send_json({"type": "join", "nickname": "Cara", "client_token": "dp-3"})
-            _drain_until(ws1, lambda m: m["type"] == "room_state" and len(m["players"]) == 3)
-            _drain_until(ws2, lambda m: m["type"] == "room_state" and len(m["players"]) == 3)
-            _drain_until(ws3, lambda m: m["type"] == "room_state" and len(m["players"]) == 3)
+            _drain_until(ws3, lambda m: m["type"] == "room_state")
+            ws4.send_json({"type": "join", "nickname": "Dan", "client_token": "dp-4"})
+            for sock in (ws1, ws2, ws3, ws4):
+                _drain_until(sock, lambda m: m["type"] == "room_state" and len(m["players"]) == 4)
 
             ws1.send_json({"type": "host_assign_teams"})
-            _drain_until(ws1, lambda m: m["phase"] == "TEAM_ASSIGNMENT")
-            _drain_until(ws2, lambda m: m["phase"] == "TEAM_ASSIGNMENT")
-            _drain_until(ws3, lambda m: m["phase"] == "TEAM_ASSIGNMENT")
+            for sock in (ws1, ws2, ws3, ws4):
+                _drain_until(sock, lambda m: m["phase"] == "TEAM_ASSIGNMENT")
 
             ws1.send_json({"type": "host_confirm_teams"})
             st1 = _drain_until(ws1, lambda m: m["phase"] == "PAGE_PICK")[-1]
             st2 = _drain_until(ws2, lambda m: m["phase"] == "PAGE_PICK")[-1]
             st3 = _drain_until(ws3, lambda m: m["phase"] == "PAGE_PICK")[-1]
+            st4 = _drain_until(ws4, lambda m: m["phase"] == "PAGE_PICK")[-1]
 
-            sockets = [(ws1, st1["self"]), (ws2, st2["self"]), (ws3, st3["self"])]
-            team_a = [(w, s) for w, s in sockets if s["team_id"] == "A"]
-            team_b = [(w, s) for w, s in sockets if s["team_id"] == "B"]
-            duo, opp = (team_a, team_b) if len(team_a) == 2 else (team_b, team_a)
-            duo_drv_ws, duo_drv_self = next((w, s) for w, s in duo if s["is_driver"])
-            duo_view_ws, _ = next((w, s) for w, s in duo if not s["is_driver"])
-            opp_drv_ws, opp_drv_self = opp[0]
+            sockets = [
+                (ws1, st1["self"], "dp-1"),
+                (ws2, st2["self"], "dp-2"),
+                (ws3, st3["self"], "dp-3"),
+                (ws4, st4["self"], "dp-4"),
+            ]
+            team_a = [(w, s, t) for w, s, t in sockets if s["team_id"] == "A"]
+            team_b = [(w, s, t) for w, s, t in sockets if s["team_id"] == "B"]
+            # Pick the 2-player team without the Host so reconnecting its Viewer never ends the room
+            duo, opp = (
+                (team_a, team_b)
+                if all(not s["is_host"] for _, s, _ in team_a)
+                else (team_b, team_a)
+            )
+            duo_drv_ws, duo_drv_self, _ = next((w, s, t) for w, s, t in duo if s["is_driver"])
+            duo_view_ws, duo_view_self, duo_view_tok = next(
+                (w, s, t) for w, s, t in duo if not s["is_driver"]
+            )
+            assert duo_view_self["is_host"] is False
+            opp_drv_ws, opp_drv_self, _ = next((w, s, t) for w, s, t in opp if s["is_driver"])
             duo_tid = duo_drv_self["team_id"]
             opp_tid = opp_drv_self["team_id"]
 
@@ -1112,13 +1127,8 @@ def test_driver_draft_pick_is_team_private_and_clears_on_lock() -> None:
             )[-1]
             assert view_state["teams"][opp_tid]["draft_pick_title"] is None
 
-            # Reconnecting teammate immediately sees current draft_pick_title
+            # Reconnecting non-host teammate immediately sees current draft_pick_title
             with client.websocket_connect(f"/ws/{code}") as reconnect_ws:
-                duo_view_tok = next(
-                    tok
-                    for tok, nick in (("dp-1", "Alice"), ("dp-2", "Bob"), ("dp-3", "Cara"))
-                    if nick == next(s["nickname"] for _, s in duo if not s["is_driver"])
-                )
                 reconnect_ws.send_json(
                     {
                         "type": "join",
@@ -1131,7 +1141,7 @@ def test_driver_draft_pick_is_team_private_and_clears_on_lock() -> None:
                 opp_during_draft = _drain_until(opp_drv_ws, lambda m: m["type"] == "room_state")[-1]
                 assert opp_during_draft["teams"][duo_tid]["draft_pick_title"] is None
 
-            # Reconnect back on duo_view_ws for subsequent checks
+            # Reconnect back on duo_view_ws2 for subsequent checks
             with client.websocket_connect(f"/ws/{code}") as duo_view_ws2:
                 duo_view_ws2.send_json(
                     {"type": "join", "nickname": "Rejoin", "client_token": duo_view_tok}
