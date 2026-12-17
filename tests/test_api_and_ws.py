@@ -1105,8 +1105,10 @@ def test_driver_draft_pick_is_team_private_and_clears_on_lock() -> None:
             duo_drv_ws.send_json({"type": "pick_draft", "title": "  Closed-loop   controller  "})
             view_state = _drain_until(
                 duo_view_ws,
-                lambda m: m["type"] == "room_state"
-                and m["teams"][duo_tid]["draft_pick_title"] == "Closed-loop controller",
+                lambda m: (
+                    m["type"] == "room_state"
+                    and m["teams"][duo_tid]["draft_pick_title"] == "Closed-loop controller"
+                ),
             )[-1]
             assert view_state["teams"][opp_tid]["draft_pick_title"] is None
 
@@ -1126,9 +1128,7 @@ def test_driver_draft_pick_is_team_private_and_clears_on_lock() -> None:
                 )
                 resynced = _drain_until(reconnect_ws, lambda m: m["type"] == "room_state")[-1]
                 assert resynced["teams"][duo_tid]["draft_pick_title"] == "Closed-loop controller"
-                opp_during_draft = _drain_until(
-                    opp_drv_ws, lambda m: m["type"] == "room_state"
-                )[-1]
+                opp_during_draft = _drain_until(opp_drv_ws, lambda m: m["type"] == "room_state")[-1]
                 assert opp_during_draft["teams"][duo_tid]["draft_pick_title"] is None
 
             # Reconnect back on duo_view_ws for subsequent checks
@@ -1142,8 +1142,10 @@ def test_driver_draft_pick_is_team_private_and_clears_on_lock() -> None:
                 duo_drv_ws.send_json({"type": "pick_draft", "title": "   "})
                 cleared = _drain_until(
                     duo_view_ws2,
-                    lambda m: m["type"] == "room_state"
-                    and m["teams"][duo_tid]["draft_pick_title"] is None,
+                    lambda m: (
+                        m["type"] == "room_state"
+                        and m["teams"][duo_tid]["draft_pick_title"] is None
+                    ),
                 )[-1]
                 assert cleared["teams"][duo_tid]["draft_pick_title"] is None
 
@@ -1151,8 +1153,10 @@ def test_driver_draft_pick_is_team_private_and_clears_on_lock() -> None:
                 duo_drv_ws.send_json({"type": "pick_draft", "title": "Newton's laws"})
                 _drain_until(
                     duo_view_ws2,
-                    lambda m: m["type"] == "room_state"
-                    and m["teams"][duo_tid]["draft_pick_title"] == "Newton's laws",
+                    lambda m: (
+                        m["type"] == "room_state"
+                        and m["teams"][duo_tid]["draft_pick_title"] == "Newton's laws"
+                    ),
                 )
 
                 duo_drv_ws.send_json({"type": "pick_page", "title": "Roger Federer"})
