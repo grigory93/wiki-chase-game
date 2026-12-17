@@ -18,7 +18,6 @@ def _make_app_client(
     *,
     access_code: str = "",
     access_code_file: str = "",
-    allow_query_code_unlock: bool = False,
 ) -> TestClient:
     settings = Settings(
         countdown_seconds=0,
@@ -26,7 +25,6 @@ def _make_app_client(
         min_incoming_links=1,
         access_code=access_code,
         access_code_file=access_code_file,
-        allow_query_code_unlock=allow_query_code_unlock,
     )
     app = create_app(settings=settings, wiki_client=FakeWikiClient())
     return TestClient(app)
@@ -98,58 +96,42 @@ def test_unauthenticated_access_blocked_except_health_and_static() -> None:
         assert traversal.status_code in {401, 404}
 
 
-def test_query_code_unlock_disabled_by_default_and_opt_in_supported() -> None:
+def test_query_code_unlock_unconditionally_rejected_case_insensitively() -> None:
     import re
 
-    # Default (allow_query_code_unlock=False): GET /?code=... rejected with 400 (even with real
-    # code) so passcodes are never accepted via GFE-logged query strings; gate loads access_gate.js.
-    with _make_app_client(access_code="secret-pass-2026") as default_client:
-        rejected = default_client.get("/?code=secret-pass-2026", follow_redirects=False)
-        assert rejected.status_code == 400
-        assert HOST_COOKIE_NAME not in rejected.cookies
-        assert "secret-pass-2026" not in rejected.text
-        assert "/#code=" in rejected.text
-        assert rejected.headers.get("cache-control") == "no-store"
-        assert 'data-gate-mode="passcode"' in rejected.text
-        script_match = re.search(r'src="(/assets/[0-9a-f]{12}/js/access_gate\.js)"', rejected.text)
-        assert script_match is not None
-        js_resp = default_client.get(script_match.group(1))
-        assert js_resp.status_code == 200
-        assert "immutable" in js_resp.headers.get("cache-control", "")
-
-        # Rejected GET /?code=... must NOT burn per-IP unlock failure attempts
-        ok_post = default_client.post("/access/unlock", json={"code": "secret-pass-2026"})
-        assert ok_post.status_code == 200
-
-    # Explicit opt-in (allow_query_code_unlock=True): legacy GET /?code=... redirects 303 + cookie
     settings = Settings(
         countdown_seconds=0,
         min_outgoing_links=1,
         min_incoming_links=1,
         access_code="secret-pass-2026",
-        allow_query_code_unlock=True,
     )
     app = create_app(settings=settings, wiki_client=FakeWikiClient())
     with TestClient(app, base_url="https://testserver") as client:
-        bad = client.get("/?code=wrong-secret-xyz", follow_redirects=False)
-        assert bad.status_code == 401
-        assert "wrong-secret-xyz" not in bad.text
-        assert bad.headers.get("cache-control") == "no-store"
+        for query_variant in ("/?code=secret-pass-2026", "/?CODE=secret-pass-2026"):
+            rejected = client.get(query_variant, follow_redirects=False)
+            assert rejected.status_code == 400
+            assert HOST_COOKIE_NAME not in rejected.cookies
+            assert "secret-pass-2026" not in rejected.text
+            assert "/#code=" in rejected.text
+            assert rejected.headers.get("cache-control") == "no-store"
+            assert 'data-gate-mode="passcode"' in rejected.text
 
-        good = client.get("/?code=secret-pass-2026", follow_redirects=False)
-        assert good.status_code == 303
-        assert good.headers["location"] == "/"
-        assert good.headers.get("cache-control") == "no-store"
-        set_cookie = good.headers.get("set-cookie", "")
+        script_match = re.search(r'src="(/assets/[0-9a-f]{12}/js/access_gate\.js)"', rejected.text)
+        assert script_match is not None
+        js_resp = client.get(script_match.group(1))
+        assert js_resp.status_code == 200
+        assert "immutable" in js_resp.headers.get("cache-control", "")
+
+        # Rejected GET /?code=... must NOT burn per-IP unlock failure attempts, and POST unlock
+        # over HTTPS sets HttpOnly + SameSite=Lax + Secure + Max-Age cookie flags.
+        ok_post = client.post("/access/unlock", json={"code": "secret-pass-2026"})
+        assert ok_post.status_code == 200
+        set_cookie = ok_post.headers.get("set-cookie", "")
         assert f"{HOST_COOKIE_NAME}=" in set_cookie
         assert "HttpOnly" in set_cookie
         assert "samesite=lax" in set_cookie.lower()
         assert "Secure" in set_cookie
         assert "Max-Age=" in set_cookie
-
-        assert client.get("/").status_code == 200
-        assert client.post("/api/rooms", json={"mode": "solo"}).status_code == 201
-        assert client.get("/api/wiki/search?q=Python").status_code == 200
 
 
 def test_unlock_via_post_form_and_json_with_boundary_validation() -> None:
@@ -447,7 +429,7 @@ def test_adversarial_edge_cases_cookies_subresources_and_fail_closed(tmp_path: P
             assert resp.status_code == 401
             assert "default-src 'self'" in resp.headers.get("content-security-policy", "")
 
-        # 2. Cross-site subresource GET /?code=... (e.g. <img> tag) blocked with 403
+        # 2. Cross-site subresource GET /?code=... returns 400 (never verifies or sets cookie)
         sub = client.get(
             "/?code=wrong",
             headers={
@@ -456,7 +438,7 @@ def test_adversarial_edge_cases_cookies_subresources_and_fail_closed(tmp_path: P
                 "sec-fetch-dest": "image",
             },
         )
-        assert sub.status_code == 403
+        assert sub.status_code == 400
 
         # 3. Path traversal under /assets/ must NOT receive immutable Cache-Control
         trav = client.get("/assets/%2e%2e/secret")
@@ -619,20 +601,45 @@ async def test_concurrent_same_subnet_guesses_deduplicated_during_global_surge(
     app = create_app(settings=settings, wiki_client=FakeWikiClient())
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="https://testserver") as aclient:
-        # Trigger global surge (108 failures across 12 /24 blocks)
+        # Cold-start single-flight test: 4 concurrent requests on an uncached secret file must all
+        # wait on _PasscodeProvider._lock and unlock cleanly (200), never racing to a spurious 503.
+        cold_resps = await asyncio.gather(
+            *[
+                aclient.post(
+                    "/access/unlock",
+                    json={"code": "surge-secret-2026"},
+                    headers={"x-forwarded-for": f"192.0.2.{10 + idx}"},
+                )
+                for idx in range(4)
+            ]
+        )
+        assert all(r.status_code == 200 for r in cold_resps)
+
+    # Fresh client without cookies: test pre-surge boundary (98 failures + 2 in-flight == 100)
+    async with httpx.AsyncClient(transport=transport, base_url="https://testserver") as aclient:
+        # Generate exactly 98 failures (11 * 8 + 10 == 98 < 100 global surge threshold)
+        sent = 0
         for s_idx in range(1, 13):
             for att in range(1, 10):
-                await aclient.post(
+                if sent >= 98:
+                    break
+                r = await aclient.post(
                     "/access/unlock",
                     json={"code": f"bad-{s_idx}-{att}"},
                     headers={"x-forwarded-for": f"198.{s_idx}.50.1"},
                 )
+                assert r.status_code == 401
+                sent += 1
+        assert sent == 98
 
-        # Wrap _verify_passcode with an async barrier so Request 1 genuinely suspends mid-flight
-        # while Requests 2..5 from sibling /64s in the SAME /48 submit the VALID passcode.
-        # Without _in_flight_surge_subnets, Requests 2..5 would verify the valid passcode -> 200!
+        # Wrap _verify_passcode with an async barrier:
+        # - Req A (unrelated /48) and Req B (target /48) both enter at 98 (< 100), bringing
+        #   recent_global_failures (98) + _in_flight_total (2) == 100!
+        # - Req C..E arrive from sibling /64s in Req B's /48 WITH VALID PASSCODE and must be
+        #   immediately rejected with 429 (proving both _in_flight_total and unconditional
+        #   _in_flight_subnets tracking across the 98->100 surge boundary!).
         orig_verify = _PasscodeAccessGate._verify_passcode
-        entered = asyncio.Event()
+        both_entered = asyncio.Event()
         release = asyncio.Event()
         verify_calls = 0
 
@@ -641,37 +648,48 @@ async def test_concurrent_same_subnet_guesses_deduplicated_during_global_surge(
         ) -> tuple[bool, str | None]:
             nonlocal verify_calls
             verify_calls += 1
-            entered.set()
+            if verify_calls >= 2:
+                both_entered.set()
             await release.wait()
             return await orig_verify(self_gate, submitted)
 
         monkeypatch.setattr(_PasscodeAccessGate, "_verify_passcode", _controlled_verify)
 
-        task_1 = asyncio.create_task(
+        task_other_48 = asyncio.create_task(
+            aclient.post(
+                "/access/unlock",
+                json={"code": "wrong-in-flight-0"},
+                headers={"x-forwarded-for": "2001:db8:bbbb:0001::1"},
+            )
+        )
+        task_target_48 = asyncio.create_task(
             aclient.post(
                 "/access/unlock",
                 json={"code": "wrong-in-flight-1"},
                 headers={"x-forwarded-for": "2001:db8:aaaa:0001::1"},
             )
         )
-        await entered.wait()
+        try:
+            await asyncio.wait_for(both_entered.wait(), timeout=1.5)
+            sibling_responses = await asyncio.wait_for(
+                asyncio.gather(
+                    *[
+                        aclient.post(
+                            "/access/unlock",
+                            json={"code": "surge-secret-2026"},
+                            headers={"x-forwarded-for": f"2001:db8:aaaa:{i:04x}::1"},
+                        )
+                        for i in range(2, 6)
+                    ]
+                ),
+                timeout=1.5,
+            )
+        finally:
+            release.set()
+        resp_other, resp_target = await asyncio.gather(task_other_48, task_target_48)
 
-        # Requests 2..5 arrive from distinct /64s inside 2001:db8:aaaa::/48 WITH VALID PASSCODE
-        sibling_responses = await asyncio.gather(
-            *[
-                aclient.post(
-                    "/access/unlock",
-                    json={"code": "surge-secret-2026"},
-                    headers={"x-forwarded-for": f"2001:db8:aaaa:{i:04x}::1"},
-                )
-                for i in range(2, 6)
-            ]
-        )
-        release.set()
-        resp_1 = await task_1
-
-        assert verify_calls == 1
-        assert resp_1.status_code == 429
+        assert verify_calls == 2
+        assert {resp_other.status_code, resp_target.status_code} == {401, 429}
         assert all(r.status_code == 429 for r in sibling_responses)
 
 

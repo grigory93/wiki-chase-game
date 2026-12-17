@@ -271,9 +271,10 @@ resource "google_monitoring_alert_policy" "latency_p99_slo" {
   notification_channels = local.effective_notification_channels
 }
 
-# 4. Container Instance Saturation (Warning & Critical)
+# 4. Container Instance Saturation (Warning & Critical — active only when max_instances > 1;
+# on single-instance max_instances = 1 services, 1/1 = 100% would fire during all normal gameplay)
 resource "google_monitoring_alert_policy" "instance_saturation_warning" {
-  for_each     = var.cloud_run_services
+  for_each     = { for svc, cfg in var.cloud_run_services : svc => cfg if cfg.max_instances > 1 }
   project      = var.scoping_project_id
   display_name = "[Cloud Run] Container Instance Saturation Warning (>80% Limit) - ${each.key}"
   combiner     = "OR"
@@ -302,7 +303,7 @@ resource "google_monitoring_alert_policy" "instance_saturation_warning" {
 }
 
 resource "google_monitoring_alert_policy" "instance_saturation_critical" {
-  for_each     = var.cloud_run_services
+  for_each     = { for svc, cfg in var.cloud_run_services : svc => cfg if cfg.max_instances > 1 }
   project      = var.scoping_project_id
   display_name = "[Cloud Run] Container Instance Saturation Critical (>=95% Limit) - ${each.key}"
   combiner     = "OR"
@@ -510,23 +511,18 @@ resource "google_monitoring_alert_policy" "traffic_surge_anomaly" {
 resource "google_monitoring_alert_policy" "billable_instance_time_surge" {
   for_each     = var.cloud_run_services
   project      = var.scoping_project_id
-  display_name = "[Cloud Run] FinOps Billable Instance Time Surge (>3x Baseline) - ${each.key}"
+  display_name = "[Cloud Run] FinOps Sustained Billable Instance Pinning (>80% over 6h) - ${each.key}"
   combiner     = "OR"
 
   conditions {
-    display_name = "Billable Instance Time >3x vs 1h Average on ${each.key}"
+    display_name = "Sustained Billable Instance Time > ${var.billable_pinning_ratio * 100}% over 6h on ${each.key}"
     condition_prometheus_query_language {
       query = <<-EOT
-        (
-          sum(rate(run_googleapis_com:container_billable_instance_time{monitored_resource="cloud_run_revision", service_name="${each.key}"}[5m])) by (service_name, location)
-          /
-          (sum(rate(run_googleapis_com:container_billable_instance_time{monitored_resource="cloud_run_revision", service_name="${each.key}"}[1h])) by (service_name, location) + 0.1)
-          > ${var.billable_time_surge_multiplier}
-        )
-        and
-        (
-          sum(rate(run_googleapis_com:container_billable_instance_time{monitored_resource="cloud_run_revision", service_name="${each.key}"}[5m])) by (service_name, location) > ${var.billable_time_min_rate}
-        )
+        avg_over_time(
+          (
+            sum(rate(run_googleapis_com:container_billable_instance_time{monitored_resource="cloud_run_revision", service_name="${each.key}"}[5m])) by (service_name, location)
+          )[6h:5m]
+        ) > ${var.billable_pinning_ratio}
       EOT
       duration = var.retest_duration_buffer
     }

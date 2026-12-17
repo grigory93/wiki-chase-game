@@ -35,7 +35,7 @@ This runbook governs releasing, monitoring, troubleshooting, rolling back, and t
 - [ ] Single-instance WebSocket configuration verified (`--max-instances=1`, `--min-instances=0`, `--timeout=3600`, `--concurrency=100`, `--workers 1`)
 - [ ] Startup & liveness probes configured on `GET /health` (Cloud Run GFE reserves `/healthz` on external requests)
 - [ ] Cloud Monitoring HTTPS uptime check (`wiki-chase-game-health-uptime`) active
-- [ ] Cloud Monitoring PromQL alert policies active across both `wiki-chase-game` and `wiki-chase-game-staging` (5xx SLO fast burn, P95 latency, OOM memory >= 90%, CPU > 85%, 4xx surge, >3x traffic surge, >3x FinOps billable instance time surge)
+- [ ] Cloud Monitoring PromQL alert policies active across both `wiki-chase-game` and `wiki-chase-game-staging` (5xx SLO fast burn, P95 latency, OOM memory >= 90%, CPU > 85%, 4xx surge, >3x traffic surge, >80% over 6h FinOps sustained billable instance pinning)
 - [ ] Cloud Billing monthly FinOps budget and notification channels configured
 - [ ] Rollback procedure tested / ready (`scripts/gcp/rollback.sh`)
 
@@ -58,7 +58,7 @@ Both Staging and Production are protected by the isolated passcode access gate (
   GCP_PROJECT_ID=wiki-2-teams-game ./scripts/gcp/access-code.sh rotate
   ```
 - **View or rotate via GCP Console:** **Security → Secret Manager → `wiki-chase-access-code` → View secret value / New Version**.
-- **Zero-log fragment links (`/#code=...`):** Share links use RFC 3986 URL fragments (`/#code=<ENCODED>`) rather than query strings (`/?code=...` is rejected with HTTP `400` by default unless `WIKI_CHASE_ALLOW_QUERY_CODE_UNLOCK=true`). Browser fragments are never transmitted in HTTP request lines or recorded in Cloud Run GFE `requests` logs; `static/js/access_gate.js` immediately scrubs the fragment via `history.replaceState` and submits `POST /access/unlock`. Rotate immediately via `./scripts/gcp/access-code.sh rotate` if a link is ever shared publicly.
+- **Zero-log fragment links (`/#code=...`):** Share links use RFC 3986 URL fragments (`/#code=<ENCODED>`) rather than query strings (`/?code=...` is unconditionally rejected with HTTP `400`). Browser fragments are never transmitted in HTTP request lines or recorded in Cloud Run GFE `requests` logs; `static/js/access_gate.js` immediately scrubs the fragment via `history.replaceState` and submits `POST /access/unlock`. Rotate immediately via `./scripts/gcp/access-code.sh rotate` if a link is ever shared publicly.
 
 ---
 

@@ -196,6 +196,23 @@ def _extract_team_settings(raw: dict[str, Any]) -> dict[str, str | None]:
     return {key: str(raw[key]) if raw.get(key) is not None else None for key in keys}
 
 
+def _parse_ws_json(
+    raw_text: str, max_bytes: int
+) -> tuple[dict[str, Any] | None, tuple[str, str] | None]:
+    """Validate and decode a JSON object WebSocket frame with a string 'type' field."""
+    if len(raw_text.encode("utf-8")) > max_bytes:
+        return None, ("MESSAGE_TOO_LARGE", "Message exceeds size limit.")
+    try:
+        parsed = json.loads(raw_text)
+    except ValueError:
+        return None, ("INVALID_MESSAGE", "Malformed JSON.")
+    if not isinstance(parsed, dict):
+        return None, ("INVALID_MESSAGE", "Expected JSON object.")
+    if not isinstance(parsed.get("type"), str):
+        return None, ("INVALID_MESSAGE", "Missing message type.")
+    return parsed, None
+
+
 async def _dispatch_ws_message(
     msg_type: str,
     raw: dict[str, Any],
@@ -357,10 +374,7 @@ def create_app(
     random_rate_limiter = _SimpleRateLimiter(max_requests=20, window_seconds=60.0)
     pick_rate_limiter = _SimpleRateLimiter(max_requests=20, window_seconds=60.0)
     action_rate_limiter = _SimpleRateLimiter(max_requests=60, window_seconds=10.0)
-    ws_connect_rate_limiter = _SimpleRateLimiter(
-        max_requests=cfg.ws_connect_rate_limit_per_minute,
-        window_seconds=60.0,
-    )
+    ws_connect_rate_limiter = _SimpleRateLimiter(max_requests=60, window_seconds=60.0)
 
     # FastAPI lifespan for clean startup/shutdown of background tasks & HTTP client
     # Source: https://fastapi.tiangolo.com/advanced/events/
@@ -408,7 +422,6 @@ def create_app(
         config=AccessGateConfig(
             access_code=cfg.access_code,
             access_code_file=cfg.access_code_file,
-            allow_query_code_unlock=cfg.allow_query_code_unlock,
             access_cookie_ttl_seconds=cfg.access_cookie_ttl_seconds,
             room_access_cookie_ttl_seconds=cfg.room_access_cookie_ttl_seconds,
         ),
@@ -562,6 +575,10 @@ def create_app(
             await websocket.close(code=1008)
             return
 
+        if ws_manager.is_room_at_joined_cap(code, max_per_room=cfg.max_ws_connections_per_room):
+            await websocket.close(code=1008)
+            return
+
         async def _safe_close_ws(close_code: int = 1008) -> None:
             if websocket.application_state != WebSocketState.DISCONNECTED:
                 try:
@@ -569,117 +586,97 @@ def create_app(
                 except (WebSocketDisconnect, WebSocketDisconnected, RuntimeError):
                     pass
 
+        async def _reject_prejoin(err_code: str, err_msg: str) -> None:
+            await ws_manager.send_error(websocket, err_code, err_msg)
+            await _safe_close_ws(1008)
+
+        async def _await_ws_join() -> str | None:
+            """Require a valid 'join' as the first frame within ws_join_timeout_seconds."""
+            try:
+                raw_text = await asyncio.wait_for(
+                    websocket.receive_text(), timeout=cfg.ws_join_timeout_seconds
+                )
+            except TimeoutError:
+                await _reject_prejoin("JOIN_TIMEOUT", "Timed out waiting for room join.")
+                return None
+            except KeyError:
+                await _reject_prejoin("INVALID_MESSAGE", "Text JSON frames are required.")
+                return None
+
+            if (
+                websocket.application_state != WebSocketState.CONNECTED
+                or websocket.client_state == WebSocketState.DISCONNECTED
+                or not ws_manager.is_active_unjoined(websocket)
+            ):
+                return None
+
+            raw, parse_err = _parse_ws_json(raw_text, cfg.max_ws_message_bytes)
+            if parse_err is not None or raw is None:
+                err_code, err_msg = parse_err or ("INVALID_MESSAGE", "Invalid message.")
+                await _reject_prejoin(err_code, err_msg)
+                return None
+
+            if raw["type"] != "join":
+                await _reject_prejoin("NOT_JOINED", "Join the room before sending actions.")
+                return None
+
+            try:
+                player, is_late_join = room_manager.join_room_with_meta(
+                    code,
+                    nickname=str(raw.get("nickname") or ""),
+                    client_token=str(raw.get("client_token") or ""),
+                )
+            except RoomError as exc:
+                await _reject_prejoin(exc.code, exc.message)
+                return None
+
+            await ws_manager.register(code, player.player_id, websocket)
+            room = room_manager.get_room(code)
+            await ws_manager.broadcast_room_state(room, exclude_player_id=player.player_id)
+            await ws_manager.send_resync_to_player(room, player)
+            if is_late_join:
+                await ws_manager.broadcast_player_joined(room, player)
+            return player.player_id
+
         player_id: str | None = None
         try:
+            await websocket.accept()
             acquired = await ws_manager.acquire_unjoined_socket(
                 code,
                 websocket,
                 max_per_room=cfg.max_ws_connections_per_room,
-                max_unjoined_per_room=cfg.max_ws_unjoined_per_room,
-                max_unjoined_global=cfg.max_ws_unjoined_global,
             )
             if not acquired:
                 await _safe_close_ws(1008)
                 return
 
-            join_deadline = time.monotonic() + cfg.ws_join_timeout_seconds
-            prejoin_errors = 0
-
-            async def _emit_ws_error(err_code: str, err_msg: str) -> bool:
-                """Send error frame; return True when an unjoined socket hits the strike cap."""
-                nonlocal prejoin_errors
-                await ws_manager.send_error(websocket, err_code, err_msg)
-                if player_id is None:
-                    prejoin_errors += 1
-                    if prejoin_errors >= cfg.max_ws_prejoin_errors:
-                        await _safe_close_ws(1008)
-                        return True
-                return False
-
-            if websocket.application_state == WebSocketState.DISCONNECTED:
+            player_id = await _await_ws_join()
+            if player_id is None:
                 return
-            await websocket.accept()
+
             while True:
                 try:
-                    if player_id is None:
-                        remaining = join_deadline - time.monotonic()
-                        if remaining <= 0:
-                            raise TimeoutError
-                        raw_text = await asyncio.wait_for(
-                            websocket.receive_text(), timeout=remaining
-                        )
-                    else:
-                        raw_text = await websocket.receive_text()
-                except TimeoutError:
-                    await ws_manager.send_error(
-                        websocket, "JOIN_TIMEOUT", "Timed out waiting for room join."
-                    )
-                    await _safe_close_ws(1008)
-                    return
+                    raw_text = await websocket.receive_text()
                 except KeyError:
-                    if await _emit_ws_error("INVALID_MESSAGE", "Text JSON frames are required."):
-                        return
+                    await ws_manager.send_error(
+                        websocket, "INVALID_MESSAGE", "Text JSON frames are required."
+                    )
                     continue
 
-                if len(raw_text.encode("utf-8")) > cfg.max_ws_message_bytes:
-                    if await _emit_ws_error("MESSAGE_TOO_LARGE", "Message exceeds size limit."):
-                        return
+                raw, parse_err = _parse_ws_json(raw_text, cfg.max_ws_message_bytes)
+                if parse_err is not None or raw is None:
+                    err_code, err_msg = parse_err or ("INVALID_MESSAGE", "Invalid message.")
+                    await ws_manager.send_error(websocket, err_code, err_msg)
                     continue
 
-                try:
-                    raw = json.loads(raw_text)
-                except ValueError:
-                    if await _emit_ws_error("INVALID_MESSAGE", "Malformed JSON."):
-                        return
-                    continue
-
-                if not isinstance(raw, dict):
-                    if await _emit_ws_error("INVALID_MESSAGE", "Expected JSON object."):
-                        return
-                    continue
-
-                msg_type = raw.get("type")
-                if not isinstance(msg_type, str):
-                    if await _emit_ws_error("INVALID_MESSAGE", "Missing message type."):
-                        return
+                msg_type = raw["type"]
+                if msg_type == "join":
+                    await ws_manager.send_error(
+                        websocket, "ALREADY_JOINED", "Already joined this room."
+                    )
                     continue
 
                 try:
-                    if msg_type == "join":
-                        if player_id is not None:
-                            await ws_manager.send_error(
-                                websocket, "ALREADY_JOINED", "Already joined this room."
-                            )
-                            continue
-                        if (
-                            websocket.application_state != WebSocketState.CONNECTED
-                            or websocket.client_state == WebSocketState.DISCONNECTED
-                            or not ws_manager.is_active_unjoined(code, websocket)
-                        ):
-                            return
-                        nickname = str(raw.get("nickname") or "")
-                        token = str(raw.get("client_token") or "")
-                        player, is_late_join = room_manager.join_room_with_meta(
-                            code, nickname=nickname, client_token=token
-                        )
-                        player_id = player.player_id
-                        await ws_manager.register(code, player_id, websocket)
-                        room = room_manager.get_room(code)
-                        await ws_manager.broadcast_room_state(
-                            room, exclude_player_id=player.player_id
-                        )
-                        await ws_manager.send_resync_to_player(room, player)
-                        if is_late_join:
-                            await ws_manager.broadcast_player_joined(room, player)
-                        continue
-
-                    if player_id is None:
-                        if await _emit_ws_error(
-                            "NOT_JOINED", "Join the room before sending actions."
-                        ):
-                            return
-                        continue
-
                     await _dispatch_ws_message(
                         msg_type=msg_type,
                         raw=raw,
@@ -691,11 +688,9 @@ def create_app(
                         pick_limiter=pick_rate_limiter,
                         action_limiter=action_rate_limiter,
                     )
-
                 except RoomError as exc:
-                    if await _emit_ws_error(exc.code, exc.message):
-                        return
-                    if player_id is not None and exc.code in _RESYNC_ERROR_CODES:
+                    await ws_manager.send_error(websocket, exc.code, exc.message)
+                    if exc.code in _RESYNC_ERROR_CODES:
                         try:
                             room = room_manager.get_room(code)
                             player = room.players.get(player_id)
@@ -709,17 +704,16 @@ def create_app(
                     # One bad message must not drop the socket (which would end the room
                     # if the sender is the host); report it and keep serving.
                     logger.exception("Unhandled error processing %r in room %s", msg_type, code)
-                    if await _emit_ws_error(
-                        "INTERNAL_ERROR", "Something went wrong. Please retry."
-                    ):
-                        return
+                    await ws_manager.send_error(
+                        websocket, "INTERNAL_ERROR", "Something went wrong. Please retry."
+                    )
 
         except (WebSocketDisconnect, WebSocketDisconnected):
             pass
         except Exception:
             logger.exception("Unexpected WebSocket error in room %s", code)
         finally:
-            ws_manager.release_unjoined_socket(code, websocket)
+            ws_manager.release_unjoined_socket(websocket)
             if player_id is not None:
                 removed = ws_manager.unregister(code, player_id, websocket)
                 if removed:

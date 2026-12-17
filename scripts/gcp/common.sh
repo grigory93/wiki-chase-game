@@ -134,9 +134,10 @@ scan_for_secrets() {
     exit 1
   fi
 
-  local matches
-  matches="$(
-    grep -rnE \
+  local raw_matches grep_rc redacted
+  set +e
+  raw_matches="$(
+    LC_ALL=C grep -rnaE \
       --exclude-dir=.git \
       --exclude-dir=.venv \
       --exclude-dir=.agents \
@@ -148,11 +149,18 @@ scan_for_secrets() {
       --exclude=uv.lock \
       --exclude=skills-lock.json \
       '("type"[[:space:]]*:[[:space:]]*"(service[_]account|authorized[_]user)"|BEGIN [A-Z0-9 ]*PRIVATE KEY|AIza[0-9A-Za-z_-]{35}|ya29\.[0-9A-Za-z_-]{20,}|gh[pousr]_[0-9A-Za-z]{36}|github_pat_[0-9A-Za-z_]{20,})' \
-      "${REPO_ROOT}" | cut -d: -f1,2 || true
+      "${REPO_ROOT}"
   )"
-  if [[ -n "${matches}" ]]; then
+  grep_rc=$?
+  set -e
+  if [[ "${grep_rc}" -ge 2 ]]; then
+    log_error "Secret scanner grep failed with exit code ${grep_rc} (failing closed)."
+    exit 1
+  fi
+  if [[ "${grep_rc}" -eq 0 || -n "${raw_matches}" ]]; then
+    redacted="$(printf '%s\n' "${raw_matches}" | LC_ALL=C sed -E 's/^([^:]+:[0-9]+):.*$/\1/')"
     log_error "Potential hardcoded secret(s) detected (file:line only, values redacted):"
-    printf '%s\n' "${matches}" >&2
+    printf '%s\n' "${redacted}" >&2
     exit 1
   fi
   log_info "Secret scan clean."

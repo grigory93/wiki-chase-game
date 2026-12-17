@@ -56,7 +56,6 @@ class AccessGateConfig:
 
     access_code: str = ""
     access_code_file: str = ""
-    allow_query_code_unlock: bool = False
     access_cookie_ttl_seconds: int = 2592000  # 30 days
     room_access_cookie_ttl_seconds: int = 14400  # 4 hours
     secret_cache_ttl_seconds: float = 5.0
@@ -180,16 +179,6 @@ def _is_same_origin_post(request: Request) -> bool:
     return parsed.netloc.lower() == host.lower()
 
 
-def _is_allowed_magic_link_get(request: Request) -> bool:
-    """Allow top-level browser navigations to GET /?code=..., block cross-site subresource DoS."""
-    sec_fetch_site = request.headers.get("sec-fetch-site", "").strip().lower()
-    if sec_fetch_site != "cross-site":
-        return True
-    sec_fetch_mode = request.headers.get("sec-fetch-mode", "").strip().lower()
-    sec_fetch_dest = request.headers.get("sec-fetch-dest", "").strip().lower()
-    return sec_fetch_mode == "navigate" and sec_fetch_dest == "document"
-
-
 def _wants_json(request: Request) -> bool:
     content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     if content_type == "application/json":
@@ -270,8 +259,8 @@ class _FailureRateLimiter:
         remaining = self._window - (now - pivot)
         return max(1, int(remaining) + 1)
 
-    def has_recent_failure(self, key: str) -> bool:
-        """Return True if key has at least one unexpired failure recorded."""
+    def has_recent_failure(self, key: str, *, within_seconds: float | None = None) -> bool:
+        """Return True if key has at least one failure within window (or within_seconds)."""
         now = time.monotonic()
         bucket = self._buckets.get(key)
         if bucket is None:
@@ -280,7 +269,8 @@ class _FailureRateLimiter:
         if not bucket:
             self._buckets.pop(key, None)
             return False
-        return True
+        lookback = self._window if within_seconds is None else min(self._window, within_seconds)
+        return (now - bucket[-1]) <= lookback
 
     def retry_after_seconds(self, key: str) -> int:
         """Return max retry-after seconds across global and per-IP buckets, or 0 if not locked."""
@@ -400,9 +390,7 @@ class _PasscodeProvider:
                     now - self._last_forced_refresh_at
                 ) < self._config.secret_refresh_cooldown_seconds:
                     return self._cached_code
-                self._last_forced_refresh_at = now
 
-            self._last_attempt_at = now
             try:
                 loaded, sig = await asyncio.to_thread(
                     self._read_secret_file_sync, bypass_stat_cache=force_refresh
@@ -411,16 +399,25 @@ class _PasscodeProvider:
                 logger.warning("Failed reading access code secret file; failing closed.")
                 self._cached_code = None
                 self._cached_stat = None
+                done_at = time.monotonic()
+                self._last_attempt_at = done_at
+                if force_refresh:
+                    self._last_forced_refresh_at = done_at
                 return None
 
+            done_at = time.monotonic()
+            if force_refresh:
+                self._last_forced_refresh_at = done_at
             if loaded is None:
                 logger.warning("Access code secret file is empty; failing closed.")
                 self._cached_code = None
                 self._cached_stat = sig
+                self._last_attempt_at = done_at
                 return None
 
             self._cached_code = loaded
             self._cached_stat = sig
+            self._last_attempt_at = done_at
             return self._cached_code
 
 
@@ -450,22 +447,15 @@ class _PasscodeAccessGate:
             global_max=config.global_max_failed_attempts,
             global_window_seconds=config.global_failure_window_seconds,
         )
-        # Baseline coarse-subnet (/24 IPv4, /48 IPv6) ceiling enforced at all times to cap
-        # sub-threshold pacing across 65,536 /64s inside a single VPS IPv6 /48 allocation.
+        # Coarse-subnet (/24 IPv4, /48 IPv6) limiter enforces both the baseline 20 / 300s cap
+        # (stopping sub-threshold /48 pacing) and the 1-strike 60s check during global surges.
         self._coarse_subnet_limiter = _FailureRateLimiter(
             max_failures=config.max_failed_attempts_per_coarse_subnet,
             window_seconds=config.failed_attempt_window_seconds,
             max_keys=65536,
         )
-        # Coarse-subnet (/24 IPv4, /48 IPv6) 1-strike limiter enforced during global surges:
-        # prevents single-VPS /48 rotation & botnets while never locking out clean host subnets.
-        self._surge_subnet_limiter = _FailureRateLimiter(
-            max_failures=1,
-            window_seconds=config.global_failure_window_seconds,
-            max_keys=65536,
-        )
-        self._in_flight_surge_subnets: set[str] = set()
-        self._in_flight_verifications: int = 0
+        self._in_flight_subnets: dict[str, int] = {}
+        self._in_flight_total: int = 0
         self._room_404_limiter = _FailureRateLimiter(
             max_failures=config.max_room_404_per_ip,
             window_seconds=config.room_404_window_seconds,
@@ -651,6 +641,36 @@ class _PasscodeAccessGate:
             response.headers["Retry-After"] = str(retry_after)
         return response
 
+    def _unlock_error(
+        self,
+        request: Request,
+        *,
+        as_json: bool,
+        status_code: int,
+        code: str,
+        message: str,
+        retry_after: int | None = None,
+    ) -> Response:
+        if as_json:
+            return self._api_error(status_code, code, message, retry_after=retry_after)
+        return self._render_gate(
+            request,
+            status_code=status_code,
+            error_message=message,
+            retry_after=retry_after,
+        )
+
+    def _unavailable_response(self, request: Request) -> Response:
+        if request.url.path.startswith("/api/"):
+            return self._api_error(
+                503, "ACCESS_GATE_UNAVAILABLE", "Access gate is temporarily unavailable."
+            )
+        return self._render_gate(
+            request,
+            status_code=503,
+            error_message="Access gate is temporarily unavailable. Please try again shortly.",
+        )
+
     async def _verify_passcode(self, submitted: str) -> tuple[bool, str | None]:
         """Verify submitted passcode, refreshing mounted secret file on non-empty mismatch."""
         active = await self._provider.get_active_code(force_refresh=False)
@@ -690,84 +710,88 @@ class _PasscodeAccessGate:
         *,
         as_json: bool,
     ) -> Response:
-        client_key, surge_subnet = _extract_client_and_surge_keys(request)
-        ip_locked_for = self._unlock_limiter.ip_retry_after_seconds(client_key)
-        coarse_locked_for = self._coarse_subnet_limiter.ip_retry_after_seconds(surge_subnet)
-        hard_locked_for = max(ip_locked_for, coarse_locked_for)
+        client_key, coarse_subnet = _extract_client_and_surge_keys(request)
+        hard_locked_for = max(
+            self._unlock_limiter.ip_retry_after_seconds(client_key),
+            self._coarse_subnet_limiter.ip_retry_after_seconds(coarse_subnet),
+        )
         if hard_locked_for > 0:
-            msg = "Too many invalid access code attempts. Please try again later."
-            if as_json:
-                return self._api_error(429, "RATE_LIMITED", msg, retry_after=hard_locked_for)
-            return self._render_gate(
-                request, status_code=429, error_message=msg, retry_after=hard_locked_for
+            return self._unlock_error(
+                request,
+                as_json=as_json,
+                status_code=429,
+                code="RATE_LIMITED",
+                message="Too many invalid access code attempts. Please try again later.",
+                retry_after=hard_locked_for,
             )
 
         global_surge_for = self._unlock_limiter.global_retry_after_seconds()
-        effective_surge = global_surge_for > 0 or (
+        in_surge = global_surge_for > 0 or (
             self._config.global_max_failed_attempts > 0
-            and (self._unlock_limiter.recent_global_failures() + self._in_flight_verifications)
+            and (self._unlock_limiter.recent_global_failures() + self._in_flight_total)
             >= self._config.global_max_failed_attempts
         )
-        if effective_surge:
-            retry_window = (
-                global_surge_for
-                if global_surge_for > 0
-                else max(1, int(self._config.global_failure_window_seconds))
+        if in_surge:
+            retry_window = global_surge_for or max(
+                1, int(self._config.global_failure_window_seconds)
             )
-            subnet_locked = self._surge_subnet_limiter.ip_retry_after_seconds(surge_subnet) > 0
             if (
-                self._unlock_limiter.has_recent_failure(client_key)
-                or subnet_locked
-                or surge_subnet in self._in_flight_surge_subnets
+                self._coarse_subnet_limiter.has_recent_failure(
+                    coarse_subnet, within_seconds=self._config.global_failure_window_seconds
+                )
+                or self._in_flight_subnets.get(coarse_subnet, 0) > 0
             ):
-                msg = "Too many invalid access code attempts. Please try again later."
-                if as_json:
-                    return self._api_error(429, "RATE_LIMITED", msg, retry_after=retry_window)
-                return self._render_gate(
-                    request, status_code=429, error_message=msg, retry_after=retry_window
+                return self._unlock_error(
+                    request,
+                    as_json=as_json,
+                    status_code=429,
+                    code="RATE_LIMITED",
+                    message="Too many invalid access code attempts. Please try again later.",
+                    retry_after=retry_window,
                 )
 
-            self._in_flight_surge_subnets.add(surge_subnet)
-            self._in_flight_verifications += 1
-            try:
-                matched, active_code = await self._verify_passcode(submitted_code.strip())
-            finally:
-                self._in_flight_verifications -= 1
-                self._in_flight_surge_subnets.discard(surge_subnet)
-        else:
-            self._in_flight_verifications += 1
-            try:
-                matched, active_code = await self._verify_passcode(submitted_code.strip())
-            finally:
-                self._in_flight_verifications -= 1
+        self._in_flight_subnets[coarse_subnet] = self._in_flight_subnets.get(coarse_subnet, 0) + 1
+        self._in_flight_total += 1
+        try:
+            matched, active_code = await self._verify_passcode(submitted_code.strip())
+        finally:
+            self._in_flight_total -= 1
+            rem = self._in_flight_subnets.get(coarse_subnet, 1) - 1
+            if rem <= 0:
+                self._in_flight_subnets.pop(coarse_subnet, None)
+            else:
+                self._in_flight_subnets[coarse_subnet] = rem
 
         if active_code is None:
-            msg = "Access gate is temporarily unavailable."
-            if as_json:
-                return self._api_error(503, "ACCESS_GATE_UNAVAILABLE", msg)
-            return self._render_gate(request, status_code=503, error_message=msg)
+            return self._unlock_error(
+                request,
+                as_json=as_json,
+                status_code=503,
+                code="ACCESS_GATE_UNAVAILABLE",
+                message="Access gate is temporarily unavailable.",
+            )
 
         if not matched:
             ip_retry = self._unlock_limiter.record_failure(client_key)
-            coarse_retry = self._coarse_subnet_limiter.record_failure(surge_subnet)
-            subnet_retry = self._surge_subnet_limiter.record_failure(surge_subnet)
+            coarse_retry = self._coarse_subnet_limiter.record_failure(coarse_subnet)
             global_retry = self._unlock_limiter.global_retry_after_seconds()
-            retry_after = max(
-                ip_retry,
-                coarse_retry,
-                max(global_retry, subnet_retry) if global_retry > 0 else 0,
-            )
+            retry_after = max(ip_retry, coarse_retry, global_retry)
             if retry_after > 0:
-                msg = "Too many invalid access code attempts. Please try again later."
-                if as_json:
-                    return self._api_error(429, "RATE_LIMITED", msg, retry_after=retry_after)
-                return self._render_gate(
-                    request, status_code=429, error_message=msg, retry_after=retry_after
+                return self._unlock_error(
+                    request,
+                    as_json=as_json,
+                    status_code=429,
+                    code="RATE_LIMITED",
+                    message="Too many invalid access code attempts. Please try again later.",
+                    retry_after=retry_after,
                 )
-            msg = "Invalid access code. Please check with the host and try again."
-            if as_json:
-                return self._api_error(401, "INVALID_ACCESS_CODE", msg)
-            return self._render_gate(request, status_code=401, error_message=msg)
+            return self._unlock_error(
+                request,
+                as_json=as_json,
+                status_code=401,
+                code="INVALID_ACCESS_CODE",
+                message="Invalid access code. Please check with the host and try again.",
+            )
 
         response: Response
         if as_json:
@@ -789,10 +813,13 @@ class _PasscodeAccessGate:
         as_json = _wants_json(request)
 
         if not _is_same_origin_post(request):
-            msg = "Cross-origin unlock requests are not allowed."
-            if as_json:
-                return self._api_error(403, "FORBIDDEN_ORIGIN", msg)
-            return self._render_gate(request, status_code=403, error_message=msg)
+            return self._unlock_error(
+                request,
+                as_json=as_json,
+                status_code=403,
+                code="FORBIDDEN_ORIGIN",
+                message="Cross-origin unlock requests are not allowed.",
+            )
 
         chunks: list[bytes] = []
         total = 0
@@ -800,10 +827,13 @@ class _PasscodeAccessGate:
             async for chunk in request.stream():
                 total += len(chunk)
                 if total > _MAX_UNLOCK_BODY_BYTES:
-                    msg = "Unlock request body exceeds size limit."
-                    if as_json:
-                        return self._api_error(413, "PAYLOAD_TOO_LARGE", msg)
-                    return self._render_gate(request, status_code=413, error_message=msg)
+                    return self._unlock_error(
+                        request,
+                        as_json=as_json,
+                        status_code=413,
+                        code="PAYLOAD_TOO_LARGE",
+                        message="Unlock request body exceeds size limit.",
+                    )
                 chunks.append(chunk)
         except ClientDisconnect:
             return Response(status_code=499)
@@ -823,18 +853,24 @@ class _PasscodeAccessGate:
             try:
                 form_data = parse_qs(raw_body.decode("utf-8"), keep_blank_values=True)
             except UnicodeDecodeError:
-                msg = "Invalid form encoding."
-                if as_json:
-                    return self._api_error(400, "INVALID_REQUEST", msg)
-                return self._render_gate(request, status_code=400, error_message=msg)
+                return self._unlock_error(
+                    request,
+                    as_json=as_json,
+                    status_code=400,
+                    code="INVALID_REQUEST",
+                    message="Invalid form encoding.",
+                )
             values = form_data.get("code")
             if values:
                 submitted = values[0]
         else:
-            msg = "Unsupported content type."
-            if as_json:
-                return self._api_error(415, "UNSUPPORTED_MEDIA_TYPE", msg)
-            return self._render_gate(request, status_code=415, error_message=msg)
+            return self._unlock_error(
+                request,
+                as_json=as_json,
+                status_code=415,
+                code="UNSUPPORTED_MEDIA_TYPE",
+                message="Unsupported content type.",
+            )
 
         return await self._process_unlock_attempt(request, submitted, as_json=as_json)
 
@@ -865,73 +901,29 @@ class _PasscodeAccessGate:
         # 2. Load active passcode (fail closed if configured secret is unreadable/empty)
         active_code = await self._provider.get_active_code(force_refresh=False)
         if active_code is None:
-            if path.startswith("/api/"):
-                return (
-                    self._api_error(
-                        503, "ACCESS_GATE_UNAVAILABLE", "Access gate is temporarily unavailable."
-                    ),
-                    None,
-                )
+            return self._unavailable_response(request), None
+
+        # 3. Reject legacy GET /?code=... unconditionally (keeps passcodes out of GFE logs)
+        if (
+            method == "GET"
+            and path == "/"
+            and any(k.lower() == "code" for k in request.query_params.keys())
+        ):
             return (
                 self._render_gate(
                     request,
-                    status_code=503,
+                    status_code=400,
                     error_message=(
-                        "Access gate is temporarily unavailable. Please try again shortly."
+                        "URL query unlock (?code=...) is disabled to keep access codes out of "
+                        "server logs. Use a /#code=... link or enter the code below."
                     ),
-                ),
-                None,
-            )
-
-        # 3. Magic link unlock on GET /?code=... (disabled by default to keep secrets out of logs)
-        if method == "GET" and path == "/" and "code" in request.query_params:
-            if not _is_allowed_magic_link_get(request):
-                return (
-                    self._render_gate(
-                        request,
-                        status_code=403,
-                        error_message="Cross-site subresource unlock requests are not allowed.",
-                    ),
-                    None,
-                )
-            if not self._config.allow_query_code_unlock:
-                return (
-                    self._render_gate(
-                        request,
-                        status_code=400,
-                        error_message=(
-                            "URL query unlock (?code=...) is disabled to keep access codes out of "
-                            "server logs. Use a /#code=... link or enter the code below."
-                        ),
-                    ),
-                    None,
-                )
-            return (
-                await self._process_unlock_attempt(
-                    request, request.query_params.get("code", ""), as_json=False
                 ),
                 None,
             )
 
         has_host_access, active_code = await self._check_host_cookie(request, active_code)
         if active_code is None:
-            if path.startswith("/api/"):
-                return (
-                    self._api_error(
-                        503, "ACCESS_GATE_UNAVAILABLE", "Access gate is temporarily unavailable."
-                    ),
-                    None,
-                )
-            return (
-                self._render_gate(
-                    request,
-                    status_code=503,
-                    error_message=(
-                        "Access gate is temporarily unavailable. Please try again shortly."
-                    ),
-                ),
-                None,
-            )
+            return self._unavailable_response(request), None
 
         def _mark_private(resp: Response) -> None:
             resp.headers["Cache-Control"] = "private, no-store"

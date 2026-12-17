@@ -5,10 +5,35 @@
  * GCP Secret Manager passcode out of Cloud Run Google Front End (GFE) request logs.
  */
 
-function findCodeParam(params) {
-  for (const [key, val] of params.entries()) {
-    if (key.toLowerCase() === "code") {
-      return val;
+function decodeUriPartSafe(raw) {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw.replace(/%(?:[0-9A-Fa-f]{2})|%/g, (tok) => {
+      if (tok.length === 3) {
+        try {
+          return decodeURIComponent(tok);
+        } catch {
+          return "\uFFFD";
+        }
+      }
+      return "\uFFFD";
+    });
+  }
+}
+
+function findCodeInFragment(rawHash) {
+  if (typeof rawHash !== "string" || rawHash.length <= 1) {
+    return null;
+  }
+  const body = rawHash.startsWith("#") ? rawHash.slice(1) : rawHash;
+  if (!body.includes("=")) {
+    return null;
+  }
+  for (const seg of body.split("&")) {
+    const eq = seg.indexOf("=");
+    if (eq >= 0 && decodeUriPartSafe(seg.slice(0, eq)).toLowerCase() === "code") {
+      return decodeUriPartSafe(seg.slice(eq + 1));
     }
   }
   return null;
@@ -22,41 +47,33 @@ function stripCodeParam(rawPart, prefix) {
   if (!body.includes("=")) {
     return { stripped: false, value: rawPart };
   }
-  const params = new URLSearchParams(body);
-  const keysToDelete = [];
-  for (const key of params.keys()) {
-    if (key.toLowerCase() === "code") {
-      keysToDelete.push(key);
+  const kept = [];
+  let stripped = false;
+  for (const seg of body.split("&")) {
+    const eq = seg.indexOf("=");
+    if (eq >= 0 && decodeUriPartSafe(seg.slice(0, eq)).toLowerCase() === "code") {
+      stripped = true;
+    } else {
+      kept.push(seg);
     }
   }
-  if (keysToDelete.length === 0) {
+  if (!stripped) {
     return { stripped: false, value: rawPart };
   }
-  for (const key of keysToDelete) {
-    params.delete(key);
-  }
-  const serialized = params.toString();
-  return { stripped: true, value: serialized ? `${prefix}${serialized}` : "" };
+  return { stripped: true, value: kept.length > 0 ? `${prefix}${kept.join("&")}` : "" };
 }
 
 export function hasCodeFragment(rawHash) {
-  if (typeof rawHash !== "string" || rawHash.length <= 1) {
-    return false;
-  }
-  const body = rawHash.startsWith("#") ? rawHash.slice(1) : rawHash;
-  if (!body.includes("=")) {
-    return false;
-  }
-  return findCodeParam(new URLSearchParams(body)) !== null;
+  return findCodeInFragment(rawHash) !== null;
 }
 
 export function extractFragmentAccessCode(rawHash) {
-  if (!hasCodeFragment(rawHash)) {
+  const found = findCodeInFragment(rawHash);
+  if (found === null) {
     return null;
   }
-  const body = rawHash.startsWith("#") ? rawHash.slice(1) : rawHash;
-  const rawCode = (findCodeParam(new URLSearchParams(body)) || "").trim();
-  return rawCode || null;
+  const trimmed = found.trim();
+  return trimmed || null;
 }
 
 export async function runBrowserFragmentUnlock() {
@@ -77,8 +94,12 @@ export async function runBrowserFragmentUnlock() {
   if (!codeFromHash) {
     return;
   }
-  // Only auto-submit on the root passcode prompt (never on /room/<DEAD>#code=... 404 pages)
-  if (document.body?.dataset?.gateMode !== "passcode" || window.location.pathname !== "/") {
+  // Auto-submit strictly on the passcode prompt (/ or /access/unlock), never on 404 room pages
+  const allowedPaths = new Set(["/", "/access/unlock"]);
+  if (
+    document.body?.dataset?.gateMode !== "passcode" ||
+    !allowedPaths.has(window.location.pathname)
+  ) {
     return;
   }
 
@@ -138,6 +159,10 @@ export async function runBrowserFragmentUnlock() {
   }
 }
 
-if (typeof window !== "undefined" && typeof document !== "undefined") {
+if (
+  typeof window !== "undefined" &&
+  typeof document !== "undefined" &&
+  document.getElementById?.("access-unlock-form")
+) {
   void runBrowserFragmentUnlock();
 }

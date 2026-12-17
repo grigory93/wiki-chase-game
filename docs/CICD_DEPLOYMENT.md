@@ -182,7 +182,7 @@ Every automated and manual deployment executes live end-to-end checks against th
 2. **Access Gate, Fragment Script & Query-Unlock Block (when `WIKI_CHASE_ACCESS_CODE` is set):** Verifies unauthenticated `GET /` (`401`) and `POST /api/rooms` (`401`), immutable `200` delivery of hashed `access_gate.js`, JSON + Firefox-style form `POST /access/unlock`, and HTTP `400` rejection of legacy `GET /?code=...`.
 3. **Landing Page & Security Headers:** `GET /` returns HTTP `200` and asserts `Content-Security-Policy`, `Strict-Transport-Security` (on HTTPS), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, and `Permissions-Policy`.
 4. **Immutable Static Assets:** Extracts a content-hashed `/assets/<hash>/...` URL from `/` and verifies HTTP `200` with `Cache-Control` containing `immutable`.
-5. **Room Creation & Guest Invite Cookie:** `POST /api/rooms` (`{"mode":"solo"}`) returns HTTP `201`, and unauthenticated guest access to `/room/<CODE>` grants room-scoped `/api/wiki/*` access while blocking host `POST /api/rooms` (`403`).
+5. **Room Creation & Guest Invite Cookie:** `POST /api/rooms` (`{"mode":"solo"}`) returns HTTP `201`, and unauthenticated guest access to `/room/<CODE>` grants room-scoped `/api/wiki/*` access while blocking host `POST /api/rooms` (`401`).
 6. **Upstream Wikimedia Connectivity:** `GET /api/wiki/search?q=Python&limit=3` returns HTTP `200` with non-empty results (verifying outbound egress and compliant User-Agent).
 7. **Live WebSocket Upgrade & Join:** Opens a TLS RFC 6455 `wss://<host>/ws/<room_code>` connection, sends a `join` frame, and verifies the server responds with an authoritative `room_state` frame.
 

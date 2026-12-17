@@ -45,8 +45,9 @@ steps:
           printf '%s\n' "${forbidden_files}" >&2
           exit 1
         fi
-        secret_matches="$(
-          grep -rnE \
+        set +e
+        raw_matches="$(
+          LC_ALL=C grep -rnaE \
             --exclude-dir=.git \
             --exclude-dir=.venv \
             --exclude-dir=.agents \
@@ -57,11 +58,17 @@ steps:
             --exclude-dir=__pycache__ \
             --exclude=uv.lock \
             --exclude=skills-lock.json \
-            '("type"[[:space:]]*:[[:space:]]*"(service[_]account|authorized[_]user)"|BEGIN [A-Z0-9 ]*PRIVATE KEY|AIza[0-9A-Za-z_-]{35}|ya29\.[0-9A-Za-z_-]{20,}|gh[pousr]_[0-9A-Za-z]{36}|github_pat_[0-9A-Za-z_]{20,})' . | cut -d: -f1,2 || true
+            '("type"[[:space:]]*:[[:space:]]*"(service[_]account|authorized[_]user)"|BEGIN [A-Z0-9 ]*PRIVATE KEY|AIza[0-9A-Za-z_-]{35}|ya29\.[0-9A-Za-z_-]{20,}|gh[pousr]_[0-9A-Za-z]{36}|github_pat_[0-9A-Za-z_]{20,})' .
         )"
-        if [[ -n "${secret_matches}" ]]; then
+        grep_rc=$?
+        set -e
+        if [[ "${grep_rc}" -ge 2 ]]; then
+          echo "ERROR: Secret scanner grep failed with exit code ${grep_rc} (failing closed)." >&2
+          exit 1
+        fi
+        if [[ "${grep_rc}" -eq 0 || -n "${raw_matches}" ]]; then
           echo "ERROR: Potential hardcoded secret detected in build context (file:line):" >&2
-          printf '%s\n' "${secret_matches}" >&2
+          printf '%s\n' "${raw_matches}" | LC_ALL=C sed -E 's/^([^:]+:[0-9]+):.*$/\1/' >&2
           exit 1
         fi
         echo "Secret scan passed."

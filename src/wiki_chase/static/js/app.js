@@ -16,7 +16,7 @@ import {
   RoutePreviewPopoverController,
 } from "./previews.js";
 import { RaceViewController } from "./race.js";
-import { getOrCreateTabToken } from "./session.js";
+import { getOrCreateTabToken, scrubCodeFromLocation } from "./session.js";
 import {
   clampAndScrollTrace,
   formatMs,
@@ -27,24 +27,7 @@ import {
 
 const roomCode = document.body.dataset.roomCode || "";
 const SUPERSEDED_CLOSE_CODE = 4001;
-
-// Scrub any stray ?code= or #code= parameter from room URLs on load.
-(() => {
-  const cleanPart = (raw, prefix) => {
-    if (!raw || raw.length <= 1 || !raw.includes("=")) return { changed: false, out: raw || "" };
-    const params = new URLSearchParams(raw.startsWith(prefix) ? raw.slice(1) : raw);
-    const matches = [...params.keys()].filter((k) => k.toLowerCase() === "code");
-    if (matches.length === 0) return { changed: false, out: raw };
-    for (const k of matches) params.delete(k);
-    const s = params.toString();
-    return { changed: true, out: s ? `${prefix}${s}` : "" };
-  };
-  const sRes = cleanPart(window.location.search, "?");
-  const hRes = cleanPart(window.location.hash, "#");
-  if (sRes.changed || hRes.changed) {
-    window.history.replaceState(null, "", `${window.location.pathname}${sRes.out}${hRes.out}`);
-  }
-})();
+scrubCodeFromLocation();
 
 let ws = null;
 let reconnectTimer = null;

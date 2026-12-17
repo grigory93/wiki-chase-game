@@ -159,7 +159,7 @@ log_info "Configuring least-privilege IAM roles..."
 EXISTING_PROJECT_IAM="$(
   gcloud projects get-iam-policy "${GCP_PROJECT_ID}" \
     --flatten="bindings[].members" \
-    --filter="bindings.condition=None" \
+    --filter="NOT bindings.condition:*" \
     --format="value[separator='|'](bindings.role,bindings.members)" \
     --quiet
 )"
@@ -371,7 +371,20 @@ while True:
         break
 
 with open(policies_path, encoding="utf-8") as fh:
-    desired_policies = json.load(fh)
+    raw_spec = json.load(fh)
+
+if isinstance(raw_spec, dict):
+    desired_policies = []
+    for svc in raw_spec["services"]:
+        for tpl in raw_spec["policyTemplates"]:
+            rendered = (
+                json.dumps(tpl)
+                .replace("__SERVICE_NAME__", svc["name"])
+                .replace("__ROLLBACK_ENV__", svc["env"])
+            )
+            desired_policies.append(json.loads(rendered))
+else:
+    desired_policies = raw_spec
 
 for policy in desired_policies:
     name = policy["displayName"]

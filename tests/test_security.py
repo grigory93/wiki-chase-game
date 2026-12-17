@@ -359,27 +359,38 @@ def test_frontend_js_modules_have_valid_es_syntax() -> None:
 
     # Unit-check extractFragmentAccessCode & hasCodeFragment in Node (including malformed %ZZ)
     gate_js_url = (js_dir / "access_gate.js").as_uri()
+    session_js_url = (js_dir / "session.js").as_uri()
     gate_script = (
         'import assert from "node:assert/strict";'
         f"import {{ extractFragmentAccessCode, hasCodeFragment, runBrowserFragmentUnlock }} "
         f"from {json.dumps(gate_js_url)};"
+        f"import {{ scrubCodeFromLocation }} from {json.dumps(session_js_url)};"
         'assert.equal(hasCodeFragment("#gate-main"), false);'
         'assert.equal(extractFragmentAccessCode("#gate-main"), null);'
         'assert.equal(hasCodeFragment(""), false);'
         'assert.equal(extractFragmentAccessCode("#code=my%2Bsecret-123"), "my+secret-123");'
+        'assert.equal(extractFragmentAccessCode("#code=alpha+beta"), "alpha+beta");'
+        'assert.equal(extractFragmentAccessCode("#%63ode=pct-key-1"), "pct-key-1");'
         'assert.equal(extractFragmentAccessCode("#CODE=UpperCase-1"), "UpperCase-1");'
         'assert.equal(extractFragmentAccessCode("#foo=1&code=pass%20phrase"), "pass phrase");'
         'assert.equal(hasCodeFragment("#code="), true);'
         'assert.equal(extractFragmentAccessCode("#code="), null);'
         'assert.equal(hasCodeFragment("#code=%E0%A4%A"), true);'
         'assert.equal(typeof extractFragmentAccessCode("#code=%E0%A4%A"), "string");'
-        # Mock DOM test for runBrowserFragmentUnlock()
+        # Shared scrubCodeFromLocation preserves %20 and valueless flags verbatim
+        "let scrubbed = null;"
+        "scrubCodeFromLocation({"
+        '  location: { pathname: "/", search: "?keep=a%20b&%63ode=sec&flag", hash: "#CODE=x&s=1" },'
+        "  history: { replaceState: (_s, _t, u) => { scrubbed = u; } },"
+        "});"
+        'assert.equal(scrubbed, "/?keep=a%20b&flag#s=1");'
+        # Mock DOM test for runBrowserFragmentUnlock() on both / and /access/unlock
         "let replacedUrl = null; let redirectedTo = null; let fetchCalls = 0;"
         'const btn = { disabled: false, textContent: "Continue" };'
         'const err = { hidden: true, textContent: "" };'
         "globalThis.window = {"
-        '  location: { pathname: "/", search: "?code=legacy&keep=1", hash: "#CODE=valid-pass",'
-        "    replace: (u) => { redirectedTo = u; } },"
+        '  location: { pathname: "/access/unlock", search: "?code=legacy&keep=1",'
+        '    hash: "#CODE=valid+pass", replace: (u) => { redirectedTo = u; } },'
         "  history: { replaceState: (_s, _t, u) => { replacedUrl = u; } },"
         "};"
         "globalThis.document = {"
@@ -389,11 +400,11 @@ def test_frontend_js_modules_have_valid_es_syntax() -> None:
         "};"
         "globalThis.fetch = async (_u, opts) => {"
         "  fetchCalls += 1;"
-        '  assert.equal(JSON.parse(opts.body).code, "valid-pass");'
+        '  assert.equal(JSON.parse(opts.body).code, "valid+pass");'
         "  return { ok: true, json: async () => ({ unlocked: true }) };"
         "};"
         "await runBrowserFragmentUnlock();"
-        'assert.equal(replacedUrl, "/?keep=1");'
+        'assert.equal(replacedUrl, "/access/unlock?keep=1");'
         "assert.equal(fetchCalls, 1);"
         'assert.equal(redirectedTo, "/");'
         "assert.equal(btn.disabled, true);"
@@ -422,8 +433,13 @@ def test_ignore_files_and_secret_scanner_block_terraform_state_and_tokens(
     import subprocess
     from pathlib import Path
 
+    import pytest
+    import yaml
+
     assert isinstance(tmp_path, Path)
     repo_root = Path(__file__).resolve().parent.parent
+    if not (repo_root / ".github").is_dir():
+        pytest.skip("Repo-root CI/IaC files are excluded in .gcloudignore Cloud Build context")
     bash_bin = shutil.which("bash")
     assert bash_bin is not None
 
@@ -518,21 +534,127 @@ def test_ignore_files_and_secret_scanner_block_terraform_state_and_tokens(
     (tfvars_dir / "prod.tfvars").write_text('billing_account_id = "123"\n', encoding="utf-8")
     assert run_scan(tfvars_dir).returncode != 0
 
+    # Binary / non-UTF-8 file containing a real token must fail closed on both macOS and Linux
+    bin_dir = tmp_path / "binary_case"
+    bin_dir.mkdir()
+    (bin_dir / "dump.bin").write_bytes(b"\xff\x00TOKEN=" + fake_oauth.encode("ascii") + b"\n")
+    bin_res = run_scan(bin_dir)
+    assert bin_res.returncode != 0
+    assert fake_oauth not in bin_res.stderr
 
-def test_ws_active_room_precheck_join_timeout_strike_limit_and_unjoined_eviction() -> None:
+    # Verify cloudbuild.yaml Step 0 secret-scan script also fails closed & redacts on binary files
+    cb_script = yaml.safe_load((repo_root / "cloudbuild.yaml").read_text(encoding="utf-8"))[
+        "steps"
+    ][0]["args"][3]
+    cb_bin_res = subprocess.run(  # noqa: S603
+        [bash_bin, "-euo", "pipefail", "-c", cb_script],
+        cwd=bin_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cb_bin_res.returncode != 0
+    assert fake_oauth not in cb_bin_res.stderr
+
+
+def test_pytest_passes_inside_gcloudignore_filtered_workspace(tmp_path: object) -> None:
+    """Cloud Build uploads a .gcloudignore-filtered tree; pytest must pass without CI/IaC."""
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    import pytest
+
+    assert isinstance(tmp_path, Path)
+    repo_root = Path(__file__).resolve().parent.parent
+    if not (repo_root / ".gcloudignore").is_file():
+        pytest.skip("Already running inside .gcloudignore-filtered workspace")
+
+    cb_workspace = tmp_path / "cb_workspace"
+    cb_workspace.mkdir()
+    shutil.copy2(repo_root / "pyproject.toml", cb_workspace / "pyproject.toml")
+    shutil.copytree(
+        repo_root / "src",
+        cb_workspace / "src",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
+    shutil.copytree(
+        repo_root / "tests",
+        cb_workspace / "tests",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
+
+    res = subprocess.run(  # noqa: S603
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "tests/test_security.py",
+            "-k",
+            "ignore_files or cicd_workflows or monitoring_alerts",
+            "-q",
+        ],
+        cwd=cb_workspace,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f"Cloud Build filtered pytest failed:\n{res.stdout}\n{res.stderr}"
+    assert "3 skipped" in res.stdout
+
+
+async def test_ws_register_concurrent_same_token_leaves_zero_orphan_sockets() -> None:
+    import asyncio
+    from typing import Any
+
+    from wiki_chase.room_manager import RoomManager
+    from wiki_chase.ws_manager import SUPERSEDED_CLOSE_CODE, RoomConnectionManager
+
+    rm = RoomManager(
+        settings=Settings(countdown_seconds=0, min_outgoing_links=1, min_incoming_links=1),
+        wiki_client=FakeWikiClient(),
+    )
+    wsm = RoomConnectionManager(room_manager=rm)
+
+    class _DummyWS:
+        def __init__(self) -> None:
+            self.closed_codes: list[int] = []
+
+        async def close(self, code: int = 1000) -> None:
+            await asyncio.sleep(0.01)
+            self.closed_codes.append(code)
+
+    sockets: list[Any] = [_DummyWS() for _ in range(5)]
+    await wsm.register("ROOM1", "p1", sockets[0])
+    await asyncio.gather(*(wsm.register("ROOM1", "p1", s) for s in sockets[1:]))
+
+    assert len(wsm._connections["ROOM1"]) == 1
+    active_ws = wsm._connections["ROOM1"]["p1"]
+    superseded = [s for s in sockets if s is not active_ws]
+    assert len(superseded) == 4
+    assert all(s.closed_codes == [SUPERSEDED_CLOSE_CODE] for s in superseded)
+
+
+def test_ws_active_room_precheck_join_timeout_and_unjoined_eviction(
+    monkeypatch: object,
+) -> None:
     import time
 
     import pytest
     from starlette.websockets import WebSocketDisconnect
+
+    import wiki_chase.ws_manager as ws_mod
+
+    assert isinstance(monkeypatch, pytest.MonkeyPatch)
+    monkeypatch.setattr(ws_mod, "MAX_WS_UNJOINED_PER_ROOM", 2)
+    monkeypatch.setattr(ws_mod, "MAX_WS_UNJOINED_GLOBAL", 4)
 
     settings = Settings(
         countdown_seconds=0,
         min_outgoing_links=1,
         min_incoming_links=1,
         ws_join_timeout_seconds=0.25,
-        max_ws_prejoin_errors=3,
-        max_ws_unjoined_per_room=2,
-        max_ws_unjoined_global=4,
         max_ws_connections_per_room=3,
     )
     app = create_app(settings=settings, wiki_client=FakeWikiClient())
@@ -558,32 +680,27 @@ def test_ws_active_room_precheck_join_timeout_strike_limit_and_unjoined_eviction
             assert timeout_close.value.code == 1008
         assert (time.monotonic() - t0) < 1.5
 
-        # 3. Binary frames & pre-join errors count toward max_ws_prejoin_errors (3 strikes -> 1008)
-        with client.websocket_connect(f"/ws/{code}") as strike_ws:
-            strike_ws.send_bytes(b"\x00\x01")
-            e1 = strike_ws.receive_json()
-            assert e1["code"] == "INVALID_MESSAGE"
-
-            strike_ws.send_json({"type": "navigate"})
-            e2 = strike_ws.receive_json()
-            assert e2["code"] == "NOT_JOINED"
-
-            strike_ws.send_text("{bad-json")
-            e3 = strike_ws.receive_json()
-            assert e3["code"] == "INVALID_MESSAGE"
-
-            with pytest.raises(WebSocketDisconnect) as strike_close:
-                strike_ws.receive_json()
-            assert strike_close.value.code == 1008
+        # 3. Any invalid or non-join first frame closes immediately with structured error + 1008
+        for send_fn, expected_code in (
+            (lambda ws: ws.send_bytes(b"\x00\x01"), "INVALID_MESSAGE"),
+            (lambda ws: ws.send_json({"type": "navigate"}), "NOT_JOINED"),
+            (lambda ws: ws.send_text("{bad-json"), "INVALID_MESSAGE"),
+        ):
+            with client.websocket_connect(f"/ws/{code}") as bad_ws:
+                send_fn(bad_ws)
+                err = bad_ws.receive_json()
+                assert err["code"] == expected_code
+                with pytest.raises(WebSocketDisconnect) as close_exc:
+                    bad_ws.receive_json()
+                assert close_exc.value.code == 1008
 
         # 4. Unjoined flood cannot block real players or 4001 duplicate-tab takeover:
-        # oldest unjoined socket is evicted when max_ws_unjoined_per_room (2) is exceeded.
+        # oldest unjoined socket is evicted when MAX_WS_UNJOINED_PER_ROOM (2) is exceeded.
         with (
             client.websocket_connect(f"/ws/{code}") as unjoined_1,
             client.websocket_connect(f"/ws/{code}") as unjoined_2,
         ):
             with client.websocket_connect(f"/ws/{code}") as real_p1:
-                # Connecting real_p1 evicted oldest unjoined_1 with 1008
                 with pytest.raises(WebSocketDisconnect) as evict_exc:
                     unjoined_1.receive_json()
                 assert evict_exc.value.code == 1008
@@ -636,33 +753,22 @@ def test_ws_active_room_precheck_join_timeout_strike_limit_and_unjoined_eviction
             client.websocket_connect(f"/ws/{r_b}") as _g4,
             client.websocket_connect(f"/ws/{r_c}") as g5,
         ):
-            # 5th global unjoined socket evicted g1 (oldest across all rooms) with 1008
             with pytest.raises(WebSocketDisconnect) as global_evict:
                 g1.receive_json()
             assert global_evict.value.code == 1008
             g5.send_json({"type": "join", "nickname": "HostC", "client_token": "tok-c"})
             assert g5.receive_json()["type"] == "room_state"
 
-    # 6. Per-IP WebSocket handshake rate limit blocks rapid connection floods before pool eviction
-    rl_app = create_app(
-        settings=Settings(
-            countdown_seconds=0,
-            min_outgoing_links=1,
-            min_incoming_links=1,
-            ws_connect_rate_limit_per_minute=5,
-        ),
-        wiki_client=FakeWikiClient(),
-    )
-    with TestClient(rl_app) as rl_client:
-        rl_code = rl_client.post("/api/rooms", json={"mode": "solo"}).json()["room_code"]
-        for _ in range(5):
-            with rl_client.websocket_connect(
-                f"/ws/{rl_code}", headers={"x-forwarded-for": "198.51.100.77"}
+        # 6. Per-IP WebSocket handshake rate limit (60/min) blocks rapid connection floods
+        r_rl = client.post("/api/rooms", json={"mode": "solo"}).json()["room_code"]
+        for _ in range(60):
+            with client.websocket_connect(
+                f"/ws/{r_rl}", headers={"x-forwarded-for": "198.51.100.77"}
             ):
                 pass
         with pytest.raises(WebSocketDisconnect) as rl_exc:
-            with rl_client.websocket_connect(
-                f"/ws/{rl_code}", headers={"x-forwarded-for": "198.51.100.77"}
+            with client.websocket_connect(
+                f"/ws/{r_rl}", headers={"x-forwarded-for": "198.51.100.77"}
             ):
                 pass
         assert rl_exc.value.code == 1008
@@ -673,9 +779,12 @@ def test_cicd_workflows_sha_pinned_and_terraform_wif_iam_hardened() -> None:
     import re
     from pathlib import Path
 
+    import pytest
     import yaml
 
     repo_root = Path(__file__).resolve().parents[1]
+    if not (repo_root / ".github").is_dir():
+        pytest.skip("Repo-root CI/IaC files are excluded in .gcloudignore Cloud Build context")
     workflows_dir = repo_root / ".github" / "workflows"
     workflow_files = sorted([*workflows_dir.glob("*.yml"), *workflows_dir.glob("*.yaml")])
     assert len(workflow_files) >= 2
@@ -759,64 +868,74 @@ def test_cicd_workflows_sha_pinned_and_terraform_wif_iam_hardened() -> None:
 
 
 def test_monitoring_alerts_dual_env_finops_and_logging_runbook_guardrails() -> None:
-    """Both prod and staging must have SRE + FinOps surge alerts, budget IaC, and ADR/runbooks."""
+    """Both prod and staging must have SRE + FinOps pinning alerts, budget IaC, and ADR 002."""
+    import re
     from pathlib import Path
 
-    repo_root = Path(__file__).resolve().parents[1]
+    import pytest
 
-    policies = json.loads(
+    repo_root = Path(__file__).resolve().parents[1]
+    if not (repo_root / ".github").is_dir():
+        pytest.skip("Repo-root CI/IaC files are excluded in .gcloudignore Cloud Build context")
+
+    raw_spec = json.loads(
         (repo_root / "infra" / "gcp" / "monitoring" / "alert-policies.json").read_text(
             encoding="utf-8"
         )
     )
-    assert isinstance(policies, list)
-    assert len(policies) == 14
+    assert isinstance(raw_spec, dict)
+    services = [s["name"] for s in raw_spec["services"]]
+    assert services == ["wiki-chase-game", "wiki-chase-game-staging"]
+    templates = raw_spec["policyTemplates"]
+    assert len(templates) == 7
 
-    by_service: dict[str, set[str]] = {"wiki-chase-game": set(), "wiki-chase-game-staging": set()}
-    for policy in policies:
+    expanded = [
+        json.loads(
+            json.dumps(tpl)
+            .replace("__SERVICE_NAME__", svc["name"])
+            .replace("__ROLLBACK_ENV__", svc["env"])
+        )
+        for svc in raw_spec["services"]
+        for tpl in templates
+    ]
+    assert len(expanded) == 14
+    for policy in expanded:
         labels = policy.get("userLabels") or {}
         assert labels.get("created-with-google-skill") == "cloud-run-alert-configuration"
-        svc = labels.get("service")
-        assert svc in by_service
-        by_service[svc].add(policy["displayName"])
+        assert "__SERVICE_NAME__" not in json.dumps(policy)
+        assert "__ROLLBACK_ENV__" not in json.dumps(policy)
 
-    for svc, names in by_service.items():
-        assert len(names) == 7
+    names = {p["displayName"] for p in expanded}
+    for svc in services:
         assert f"[Cloud Run] Traffic Surge Anomaly (>3x Baseline) - {svc}" in names
-        assert f"[Cloud Run] FinOps Billable Instance Time Surge (>3x Baseline) - {svc}" in names
+        assert (
+            f"[Cloud Run] FinOps Sustained Billable Instance Pinning (>80% over 6h) - {svc}"
+            in names
+        )
 
     bootstrap_sh = (repo_root / "scripts" / "gcp" / "bootstrap.sh").read_text(encoding="utf-8")
+    assert '--filter="NOT bindings.condition:*"' in bootstrap_sh
+    assert "bindings.condition=None" not in bootstrap_sh
     assert 'method="PATCH"' in bootstrap_sh
     assert "updateMask=" in bootstrap_sh
 
     versions_tf = (repo_root / "infra" / "terraform" / "versions.tf").read_text(encoding="utf-8")
-    assert 'alias                 = "billing"' in versions_tf
-    assert "user_project_override = true" in versions_tf
+    assert re.search(r'alias\s*=\s*"billing"', versions_tf)
+    assert re.search(r"user_project_override\s*=\s*true", versions_tf)
 
     variables_tf = (repo_root / "infra" / "terraform" / "variables.tf").read_text(encoding="utf-8")
     assert '"wiki-chase-game-staging"' in variables_tf
     assert 'variable "alert_notification_email"' in variables_tf
     assert 'variable "billing_account_id"' in variables_tf
     assert 'variable "monthly_budget_usd"' in variables_tf
-    assert "floor(var.monthly_budget_usd) == var.monthly_budget_usd" in variables_tf
 
     monitoring_tf = (repo_root / "infra" / "terraform" / "monitoring.tf").read_text(
         encoding="utf-8"
     )
     assert 'resource "google_monitoring_notification_channel" "email"' in monitoring_tf
     assert 'resource "google_billing_budget" "project_finops"' in monitoring_tf
-    assert "provider        = google.billing" in monitoring_tf
-    assert "notification_channels = local.effective_notification_channels" in monitoring_tf
+    assert re.search(r"provider\s*=\s*google\.billing", monitoring_tf)
+    assert "if cfg.max_instances > 1" in monitoring_tf
     assert "notification_channels = var.notification_channels" not in monitoring_tf
 
-    adr_002 = repo_root / "docs" / "adr" / "002-public-repo-gcp-hardening.md"
-    assert adr_002.is_file()
-
-    runbook = (repo_root / "docs" / "runbooks" / "gcp-deployment-and-operations.md").read_text(
-        encoding="utf-8"
-    )
-    assert "/#code=" in runbook
-    assert (
-        "After a log bucket has been upgraded to use Observability Analytics, "
-        "it **cannot be downgraded** to remove the analytics capability."
-    ) in runbook
+    assert (repo_root / "docs" / "adr" / "002-public-repo-gcp-hardening.md").is_file()

@@ -177,16 +177,10 @@ variable "traffic_surge_min_rate" {
   default     = 15.0
 }
 
-variable "billable_time_surge_multiplier" {
-  description = "Billable compute time surge multiplier vs 1h moving average baseline."
+variable "billable_pinning_ratio" {
+  description = "6h moving-average billable instance-seconds/sec threshold detecting non-scale-to-zero pinning on min_instances=0 services."
   type        = number
-  default     = 3.0
-}
-
-variable "billable_time_min_rate" {
-  description = "Minimum 5m billable instance-seconds rate guard for FinOps anomaly."
-  type        = number
-  default     = 5.0
+  default     = 0.80
 }
 
 variable "retest_duration_buffer" {

@@ -4,27 +4,9 @@
  * operate as independent players without session collision.
  */
 
-import { getOrCreateTabToken } from "./session.js";
+import { getOrCreateTabToken, scrubCodeFromLocation } from "./session.js";
 
-// If an already-authenticated host opens a bookmarked /#code=... link (or legacy ?code=),
-// scrub any code parameter immediately so it never lingers in the address bar or browser history.
-function scrubUrlCodeParams() {
-  const cleanPart = (raw, prefix) => {
-    if (!raw || raw.length <= 1 || !raw.includes("=")) return { changed: false, out: raw || "" };
-    const params = new URLSearchParams(raw.startsWith(prefix) ? raw.slice(1) : raw);
-    const matches = [...params.keys()].filter((k) => k.toLowerCase() === "code");
-    if (matches.length === 0) return { changed: false, out: raw };
-    for (const k of matches) params.delete(k);
-    const s = params.toString();
-    return { changed: true, out: s ? `${prefix}${s}` : "" };
-  };
-  const sRes = cleanPart(window.location.search, "?");
-  const hRes = cleanPart(window.location.hash, "#");
-  if (sRes.changed || hRes.changed) {
-    window.history.replaceState(null, "", `${window.location.pathname}${sRes.out}${hRes.out}`);
-  }
-}
-scrubUrlCodeParams();
+scrubCodeFromLocation();
 
 const createForm = document.getElementById("create-room-form");
 const createBtn = document.getElementById("create-btn");

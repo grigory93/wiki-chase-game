@@ -17,7 +17,7 @@ The GCP environment is a **single-region (`us-central1`), serverless, zero-trust
 2. **Build & Artifact Supply Chain (Cloud Build + Artifact Registry):** Source code is uploaded to a private regional GCS staging bucket and built remotely by Cloud Build using a dedicated builder identity, producing **SLSA Build Level 3** provenance and immutable `@sha256` container images stored in regional Artifact Registry with automated retention policies.
 3. **Admission Control (Binary Authorization):** Cloud Build automatically signs a `built-by-cloud-build` attestation on every built digest. Staging bypasses admission control for fast iteration; Production enforces attestation verification (`ENFORCED_BLOCK_AND_AUDIT_LOG`) on immutable digests so unverified images cannot deploy.
 4. **Keyless Identity & Least Privilege (IAM + WIF):** Three dedicated user-managed service accounts isolate build, deploy, and runtime responsibilities (the default Compute Engine SA is unused, and zero JSON keys exist). External CI/CD authenticates via **OIDC Workload Identity Federation (WIF)** locked to `grigory93/wiki-chase-game`, `refs/heads/main` / `refs/tags/v*`, and `.github/workflows/cd.yml`, with Cloud Run `roles/run.admin` scoped strictly to `wiki-chase-game-staging` and `wiki-chase-game`.
-5. **Observability & FinOps (Cloud Monitoring + Cloud Logging + Billing Budgets):** Cloud Build writes exclusively to Cloud Logging; Cloud Run exports revision logs and telemetry to Cloud Monitoring, backed by 14 PromQL SRE/FinOps alert policies (7 policies × 2 services, including `>3x` Traffic Surge and `>3x` Billable Instance Time Surge), an HTTPS `/health` uptime check, and optional Cloud Billing budget IaC.
+5. **Observability & FinOps (Cloud Monitoring + Cloud Logging + Billing Budgets):** Cloud Build writes exclusively to Cloud Logging; Cloud Run exports revision logs and telemetry to Cloud Monitoring, backed by 14 PromQL SRE/FinOps alert policies (7 policies × 2 services, including `>3x` Traffic Surge and `>80%` over `6h` Sustained Billable Instance Pinning), an HTTPS `/health` uptime check, and optional Cloud Billing budget IaC.
 
 ### Overall GCP Topology
 
@@ -83,7 +83,7 @@ flowchart TB
 
 | GCP Layer | Resource(s) | Live State |
 | :--- | :--- | :--- |
-| **APIs** | 11 core GCP APIs enabled (`run`, `cloudbuild`, `artifactregistry`, `iam`, `iamcredentials`, `sts`, `logging`, `monitoring`, `containeranalysis`, `binaryauthorization`, `storage`) | **LIVE** (`containerscanning` optional/pending for SPDX SBOM) |
+| **APIs** | 13 core GCP APIs enabled (`run`, `cloudbuild`, `artifactregistry`, `iam`, `iamcredentials`, `sts`, `logging`, `monitoring`, `containeranalysis`, `containerscanning`, `binaryauthorization`, `secretmanager`, `storage`) | **LIVE** |
 | **Storage** | `gs://wiki-2-teams-game-cb-source` (`us-central1`) | **LIVE** |
 | **Identity & WIF** | 3 dedicated SAs + `github-pool` / `github-provider` OIDC WIF | **LIVE** |
 | **Artifact Registry** | `us-central1-docker.pkg.dev/wiki-2-teams-game/wiki-chase` + 3 cleanup rules | **LIVE** |
@@ -230,13 +230,13 @@ Provisioned in `wiki-2-teams-game` from [`infra/gcp/monitoring/alert-policies.js
 | **Container CPU Saturation** | `warning` | `run.googleapis.com/container/cpu/utilizations` | P95 CPU `> 85%` (`duration: 300s`, throttling guard) |
 | **Client Error Surge (4xx)** | `warning` | `run.googleapis.com/request_count` | 4xx ratio `> 10%` with `> 5 req/s` min-volume guard (`duration: 300s`) |
 | **Traffic Surge Anomaly (>3x)** | `warning` | `run.googleapis.com/request_count` | 5m rate `> 3x` 1h baseline with `> 15 req/s` guard (`duration: 300s`) |
-| **FinOps Billable Instance Time Surge (>3x)** | `warning` | `run.googleapis.com/container/billable_instance_time` | 5m billable rate `> 3x` 1h baseline with `> 5s/s` guard (`duration: 300s`) |
+| **FinOps Sustained Billable Instance Pinning (>80% / 6h)** | `warning` | `run.googleapis.com/container/billable_instance_time` | 6h moving average `> 80%` continuous billable time (`duration: 300s`, scale-to-zero denial guard) |
 
 #### Extended SRE Alerting & FinOps Budget Suite (Terraform IaC)
-[`infra/terraform/monitoring.tf`](../infra/terraform/monitoring.tf) extends the 14-policy direct-bootstrap baseline (7 policies × 2 services) to a full 24-policy dual-environment Cloud Run SRE suite (12 policies × 2 services) plus an optional Cloud Billing monthly FinOps budget (`google_billing_budget.project_finops`), adding:
+[`infra/terraform/monitoring.tf`](../infra/terraform/monitoring.tf) extends the 14-policy direct-bootstrap baseline (7 policies × 2 services) with multi-window SLO and capacity policies plus an optional Cloud Billing monthly FinOps budget (`google_billing_budget.project_finops`), adding:
 - Availability SLO Slow Burn (3d & 6h lookbacks, omitting `duration` per Cloud Monitoring >25h lookback rule)
 - P99 Latency SLO (`> 1000ms`)
-- Container Instance Ceiling Saturation Warning (`> 80%`) and Critical (`>= 95%`) against `max_instances = 1`
+- Container Instance Ceiling Saturation Warning (`> 80%`) and Critical (`>= 95%`) automatically enabled when `max_instances > 1`
 - Traffic Drop (`> 80%` drop vs. 1h baseline)
 
 #### Uptime Monitoring (LIVE)
