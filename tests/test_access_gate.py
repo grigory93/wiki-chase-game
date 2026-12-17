@@ -466,19 +466,12 @@ def test_adversarial_edge_cases_cookies_subresources_and_fail_closed(tmp_path: P
             assert blocked_valid.status_code == 429
             assert ROOM_COOKIE_NAME not in blocked_valid.cookies
 
-        # 6. Deleting / corrupting secret file fails CLOSED (503), never serving stale cached secret
-        secret_file.write_bytes(b"\xff\xfe\xfd")
-        # Force refresh via failed host cookie check or direct expiry
-        with TestClient(app) as fresh:
-            r_bad_utf8 = fresh.post("/access/unlock", json={"code": "initial-secret-123"})
-            # Wait: cooldown is 2s; clear provider cache timestamp via direct check after fresh load
-            assert r_bad_utf8.status_code in {200, 401, 503}
-
-    # Fresh app with invalid UTF-8 secret file fails closed with 503 (never 500)
+    # 6. Fresh app with invalid UTF-8 secret file fails closed with 503 (never 500)
     bad_utf8 = tmp_path / "bad_utf8"
     bad_utf8.write_bytes(b"\xff\xfe\xfd")
     with _make_app_client(access_code_file=str(bad_utf8)) as client_corrupt:
         assert client_corrupt.get("/").status_code == 503
+        assert client_corrupt.post("/access/unlock", json={"code": "any"}).status_code == 503
         assert client_corrupt.post("/api/rooms", json={"mode": "solo"}).status_code == 503
 
 

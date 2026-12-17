@@ -353,6 +353,18 @@ class _PasscodeProvider:
             return None, sig
         return cleaned, sig
 
+    def _is_cache_fresh(self, now: float, *, force_refresh: bool) -> bool:
+        if force_refresh:
+            return (
+                now - self._last_forced_refresh_at
+            ) < self._config.secret_refresh_cooldown_seconds
+        window = (
+            self._config.secret_cache_ttl_seconds
+            if self._cached_code is not None
+            else self._config.secret_refresh_cooldown_seconds
+        )
+        return (now - self._last_attempt_at) < window
+
     async def get_active_code(self, *, force_refresh: bool = False) -> str | None:
         """Return active passcode, or None if configured secret is unavailable (fail-closed)."""
         if self._direct_code:
@@ -360,64 +372,31 @@ class _PasscodeProvider:
         if not self._file_path:
             return None
 
-        now = time.monotonic()
-        if not force_refresh:
-            # Fast path: reuse cached result within TTL (or short error retry window)
-            window = (
-                self._config.secret_cache_ttl_seconds
-                if self._cached_code is not None
-                else self._config.secret_refresh_cooldown_seconds
-            )
-            if (now - self._last_attempt_at) < window:
-                # Quick stat check only if cache is older than cooldown? No, avoid sync stat on
-                # event loop; check via force_refresh on cookie/passcode mismatch.
-                return self._cached_code
-        elif (now - self._last_forced_refresh_at) < self._config.secret_refresh_cooldown_seconds:
+        if self._is_cache_fresh(time.monotonic(), force_refresh=force_refresh):
             return self._cached_code
 
         async with self._lock:
-            now = time.monotonic()
-            if not force_refresh:
-                window = (
-                    self._config.secret_cache_ttl_seconds
-                    if self._cached_code is not None
-                    else self._config.secret_refresh_cooldown_seconds
-                )
-                if (now - self._last_attempt_at) < window:
-                    return self._cached_code
-            else:
-                if (
-                    now - self._last_forced_refresh_at
-                ) < self._config.secret_refresh_cooldown_seconds:
-                    return self._cached_code
+            if self._is_cache_fresh(time.monotonic(), force_refresh=force_refresh):
+                return self._cached_code
 
+            loaded: str | None = None
+            sig: tuple[int, int, int] | None = None
             try:
                 loaded, sig = await asyncio.to_thread(
                     self._read_secret_file_sync, bypass_stat_cache=force_refresh
                 )
             except (OSError, UnicodeDecodeError):
                 logger.warning("Failed reading access code secret file; failing closed.")
-                self._cached_code = None
-                self._cached_stat = None
-                done_at = time.monotonic()
-                self._last_attempt_at = done_at
-                if force_refresh:
-                    self._last_forced_refresh_at = done_at
-                return None
+            else:
+                if loaded is None:
+                    logger.warning("Access code secret file is empty; failing closed.")
 
             done_at = time.monotonic()
-            if force_refresh:
-                self._last_forced_refresh_at = done_at
-            if loaded is None:
-                logger.warning("Access code secret file is empty; failing closed.")
-                self._cached_code = None
-                self._cached_stat = sig
-                self._last_attempt_at = done_at
-                return None
-
             self._cached_code = loaded
             self._cached_stat = sig
             self._last_attempt_at = done_at
+            if force_refresh:
+                self._last_forced_refresh_at = done_at
             return self._cached_code
 
 

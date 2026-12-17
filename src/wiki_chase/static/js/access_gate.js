@@ -5,6 +5,8 @@
  * GCP Secret Manager passcode out of Cloud Run Google Front End (GFE) request logs.
  */
 
+import { scrubCodeFromLocation } from "./session.js";
+
 function decodeUriPartSafe(raw) {
   try {
     return decodeURIComponent(raw);
@@ -39,30 +41,6 @@ function findCodeInFragment(rawHash) {
   return null;
 }
 
-function stripCodeParam(rawPart, prefix) {
-  if (typeof rawPart !== "string" || rawPart.length <= 1) {
-    return { stripped: false, value: rawPart || "" };
-  }
-  const body = rawPart.startsWith(prefix) ? rawPart.slice(1) : rawPart;
-  if (!body.includes("=")) {
-    return { stripped: false, value: rawPart };
-  }
-  const kept = [];
-  let stripped = false;
-  for (const seg of body.split("&")) {
-    const eq = seg.indexOf("=");
-    if (eq >= 0 && decodeUriPartSafe(seg.slice(0, eq)).toLowerCase() === "code") {
-      stripped = true;
-    } else {
-      kept.push(seg);
-    }
-  }
-  if (!stripped) {
-    return { stripped: false, value: rawPart };
-  }
-  return { stripped: true, value: kept.length > 0 ? `${prefix}${kept.join("&")}` : "" };
-}
-
 export function hasCodeFragment(rawHash) {
   return findCodeInFragment(rawHash) !== null;
 }
@@ -77,19 +55,8 @@ export function extractFragmentAccessCode(rawHash) {
 }
 
 export async function runBrowserFragmentUnlock() {
-  const hash = window.location.hash || "";
-  const search = window.location.search || "";
-  const codeFromHash = extractFragmentAccessCode(hash);
-  const cleanedSearch = stripCodeParam(search, "?");
-  const cleanedHash = stripCodeParam(hash, "#");
-
-  if (cleanedSearch.stripped || cleanedHash.stripped) {
-    window.history.replaceState(
-      null,
-      "",
-      `${window.location.pathname}${cleanedSearch.value}${cleanedHash.value}`
-    );
-  }
+  const codeFromHash = extractFragmentAccessCode(window.location.hash || "");
+  scrubCodeFromLocation(window);
 
   if (!codeFromHash) {
     return;

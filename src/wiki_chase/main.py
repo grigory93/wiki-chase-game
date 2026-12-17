@@ -129,25 +129,14 @@ def _normalize_client_ip(raw_ip: str) -> str:
     return addr.compressed
 
 
-def _extract_client_ip(request: Request) -> str:
-    """Extract client IP safely (using rightmost forwarded hop when behind Cloud Run GFE)."""
-    forwarded = ", ".join(request.headers.getlist("x-forwarded-for"))
+def _extract_client_ip(conn: Request | WebSocket) -> str:
+    """Extract client IP safely (coalescing multiple X-Forwarded-For headers behind GFE)."""
+    forwarded = ", ".join(conn.headers.getlist("x-forwarded-for"))
     if forwarded:
         parts = [part.strip() for part in forwarded.split(",") if part.strip()]
         if parts:
             return _normalize_client_ip(parts[-1])
-    raw_host = request.client.host if request.client else "unknown"
-    return _normalize_client_ip(raw_host)
-
-
-def _extract_ws_client_ip(websocket: WebSocket) -> str:
-    """Extract WebSocket client IP safely (coalescing multiple X-Forwarded-For headers)."""
-    forwarded = ", ".join(websocket.headers.getlist("x-forwarded-for"))
-    if forwarded:
-        parts = [part.strip() for part in forwarded.split(",") if part.strip()]
-        if parts:
-            return _normalize_client_ip(parts[-1])
-    raw_host = websocket.client.host if websocket.client else "unknown"
+    raw_host = conn.client.host if conn.client else "unknown"
     return _normalize_client_ip(raw_host)
 
 
@@ -571,7 +560,7 @@ def create_app(
             await websocket.close(code=1008)
             return
 
-        if not ws_connect_rate_limiter.allow(_extract_ws_client_ip(websocket)):
+        if not ws_connect_rate_limiter.allow(_extract_client_ip(websocket)):
             await websocket.close(code=1008)
             return
 

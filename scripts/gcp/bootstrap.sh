@@ -422,8 +422,9 @@ for policy in desired_policies:
             try:
                 with urllib.request.urlopen(patch_req, timeout=30) as resp:
                     updated = json.load(resp)
+                    updated_name = updated.get("displayName")
                     print(
-                        f"[INFO] Updated alert policy: {updated.get(\"displayName\")} ({resource_name})",
+                        f"[INFO] Updated alert policy: {updated_name} ({resource_name})",
                         file=sys.stderr,
                     )
             except urllib.error.HTTPError as exc:
