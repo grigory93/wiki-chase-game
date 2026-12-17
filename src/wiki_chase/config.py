@@ -31,6 +31,8 @@ class Settings(BaseSettings):
         )
     )
     wiki_request_timeout_seconds: float = Field(default=10.0, gt=0)
+    wiki_max_retries: int = Field(default=2, ge=0, le=5)
+    wiki_retry_backoff_seconds: float = Field(default=0.3, ge=0.0, le=5.0)
     wiki_cache_max_entries: int = Field(default=200, ge=10)
     wiki_cache_ttl_seconds: int = Field(default=1800, ge=60)
 

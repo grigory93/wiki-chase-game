@@ -470,3 +470,123 @@ async def test_fetch_preview_sanitizes_thumbnail_description_errors_and_caches()
         with pytest.raises(WikiClientError) as exc_info:
             await client.fetch_preview("MaxLagPage")
         assert not isinstance(exc_info.value, WikiNotFoundError)
+
+
+@pytest.mark.asyncio
+async def test_request_retries_on_transient_timeout_and_succeeds() -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls < 3:
+            raise httpx.ReadTimeout("upstream timed out", request=request)
+        return httpx.Response(
+            200,
+            json={
+                "parse": {
+                    "title": "Rome",
+                    "displaytitle": "Rome",
+                    "text": _make_links_html(12),
+                }
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as http_client:
+        client = MediaWikiClient(
+            Settings(wiki_max_retries=2, wiki_retry_backoff_seconds=0.0),
+            http_client=http_client,
+        )
+        article = await client.fetch_article("Rome")
+
+    assert article.canonical_title == "Rome"
+    assert calls == 3
+
+
+@pytest.mark.asyncio
+async def test_request_retries_on_transient_status_and_protocol_error() -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(503, text="Service Unavailable")
+        if calls == 2:
+            raise httpx.RemoteProtocolError("Server disconnected without sending a response")
+        return httpx.Response(
+            200,
+            json={
+                "query": {
+                    "pages": [
+                        {
+                            "ns": 0,
+                            "title": "Rome",
+                            "description": "Capital city of Italy",
+                        }
+                    ]
+                }
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as http_client:
+        client = MediaWikiClient(
+            Settings(wiki_max_retries=2, wiki_retry_backoff_seconds=0.0),
+            http_client=http_client,
+        )
+        preview = await client.fetch_preview("Rome")
+
+    assert preview.title == "Rome"
+    assert preview.description == "Capital city of Italy"
+    assert calls == 3
+
+
+@pytest.mark.asyncio
+async def test_request_does_not_retry_non_retryable_4xx_and_logs_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    calls = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(403, text="Forbidden")
+
+    transport = httpx.MockTransport(handler)
+    with caplog.at_level("WARNING", logger="wiki_chase.wiki_client"):
+        async with httpx.AsyncClient(transport=transport) as http_client:
+            client = MediaWikiClient(
+                Settings(wiki_max_retries=2, wiki_retry_backoff_seconds=0.0),
+                http_client=http_client,
+            )
+            with pytest.raises(WikiClientError):
+                await client.fetch_article("Rome")
+
+    assert calls == 1
+    assert any("403" in rec.message and "parse" in rec.message for rec in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_request_does_not_persist_wikimedia_cookies_across_requests() -> None:
+    seen_cookie_headers: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_cookie_headers.append(request.headers.get("cookie"))
+        return httpx.Response(
+            200,
+            headers={"Set-Cookie": "WMF-Uniq=session-token; Path=/; Secure; HttpOnly"},
+            json=["q", ["Rome"], [""], ["https://en.wikipedia.org/wiki/Rome"]],
+        )
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as http_client:
+        client = MediaWikiClient(
+            Settings(wiki_max_retries=0, wiki_retry_backoff_seconds=0.0),
+            http_client=http_client,
+        )
+        await client.search_titles("rom")
+        await client.search_titles("rome")
+
+    assert seen_cookie_headers == [None, None]

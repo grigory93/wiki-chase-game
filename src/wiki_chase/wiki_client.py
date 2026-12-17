@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import math
 import time
 from collections import OrderedDict
 from typing import Any, Protocol
@@ -20,6 +22,34 @@ from wiki_chase.wiki_sanitizer import (
 )
 
 _ILLEGAL_TITLE_CHARS = frozenset("|<>[]{}")
+_RETRYABLE_STATUS_CODES = frozenset({429, 502, 503, 504})
+_RETRYABLE_EXCEPTIONS = (
+    httpx.TimeoutException,
+    httpx.NetworkError,
+    httpx.RemoteProtocolError,
+)
+_MAX_RETRY_DELAY_SECONDS = 2.0
+
+logger = logging.getLogger(__name__)
+
+
+def _retry_delay_seconds(
+    attempt: int,
+    base_backoff: float,
+    response: httpx.Response | None = None,
+) -> float:
+    if base_backoff <= 0:
+        return 0.0
+    if response is not None:
+        retry_after = response.headers.get("retry-after", "").strip()
+        if retry_after:
+            try:
+                parsed = float(retry_after)
+                if math.isfinite(parsed) and parsed >= 0:
+                    return min(parsed, _MAX_RETRY_DELAY_SECONDS)
+            except ValueError:
+                pass
+    return min(base_backoff * (2**attempt), _MAX_RETRY_DELAY_SECONDS)
 
 
 class WikiClientError(Exception):
@@ -176,20 +206,58 @@ class MediaWikiClient:
             await self._http.aclose()
 
     async def _request_json(self, params: dict[str, Any]) -> Any:
-        try:
-            response = await self._http.get(
-                self._api_url,
-                params=params,
-                headers={"User-Agent": self._settings.wiki_user_agent},
-            )
-            response.raise_for_status()
-            if len(response.content) > self._settings.max_wiki_response_bytes:
-                raise WikiClientError("Wikipedia response exceeded size limit.")
-            return response.json()
-        except WikiClientError:
-            raise
-        except (httpx.HTTPError, ValueError) as exc:
-            raise WikiClientError("Failed to fetch data from Wikipedia.") from exc
+        action = str(params.get("action") or "unknown")
+        max_attempts = self._settings.wiki_max_retries + 1
+        for attempt in range(max_attempts):
+            try:
+                self._http.cookies.clear()
+                response = await self._http.get(
+                    self._api_url,
+                    params=params,
+                    headers={"User-Agent": self._settings.wiki_user_agent},
+                )
+                response.raise_for_status()
+                if len(response.content) > self._settings.max_wiki_response_bytes:
+                    raise WikiClientError("Wikipedia response exceeded size limit.")
+                return response.json()
+            except WikiClientError:
+                raise
+            except (httpx.HTTPError, ValueError) as exc:
+                is_status_err = isinstance(exc, httpx.HTTPStatusError)
+                status_code = exc.response.status_code if is_status_err else None
+                retryable = (
+                    status_code in _RETRYABLE_STATUS_CODES
+                    if status_code is not None
+                    else isinstance(exc, _RETRYABLE_EXCEPTIONS)
+                )
+                reason = f"HTTP {status_code}" if status_code is not None else type(exc).__name__
+                if retryable and attempt + 1 < max_attempts:
+                    delay = _retry_delay_seconds(
+                        attempt,
+                        self._settings.wiki_retry_backoff_seconds,
+                        exc.response if is_status_err else None,
+                    )
+                    logger.warning(
+                        "Wikipedia API %s failed with %s (attempt %d/%d); retrying in %.2fs",
+                        action,
+                        reason,
+                        attempt + 1,
+                        max_attempts,
+                        delay,
+                    )
+                    if delay > 0:
+                        await asyncio.sleep(delay)
+                    continue
+                logger.warning(
+                    "Wikipedia API %s failed with %s after %d attempt(s)",
+                    action,
+                    reason,
+                    attempt + 1,
+                )
+                raise WikiClientError("Failed to fetch data from Wikipedia.") from exc
+            finally:
+                self._http.cookies.clear()
+        raise WikiClientError("Failed to fetch data from Wikipedia.")
 
     async def fetch_article(self, title: str) -> ArticleData:
         """Fetch, resolve redirects, sanitize, redact, and cache a Wikipedia article.
