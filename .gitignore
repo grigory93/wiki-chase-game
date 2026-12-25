@@ -17,6 +17,7 @@ dist/
 .mypy_cache/
 .coverage
 htmlcov/
+.playwright-cli/
 
 # Environment & secrets
 .env
