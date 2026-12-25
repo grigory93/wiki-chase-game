@@ -78,3 +78,7 @@ The following former backlog items were promoted and shipped in [`005-group-play
 ### 8. Mega-Article Sanitization Latency
 - V1 optimized `sanitize_article_html` by 2.24× (`746 ms → 333 ms` p50 on `United States`, 1.5 MB raw HTML) and relies on `uvicorn`'s default WebSocket `per-message-deflate` compression (~250 KB → ~45 KB on the wire).
 - If synchronous HTML parsing on very large articles ever blocks the asyncio event loop under high concurrency, offload `sanitize_article_html` + `redact_article_for_opponent` via `asyncio.to_thread(...)`.
+
+### 9. Deduplicate CI Runs on `feat/*` PRs (`.github/workflows/ci.yml`)
+- **Current behavior:** `ci.yml` triggers on both `pull_request: branches: [main]` and `push: branches: [main, "feat/**"]`, causing every push to an open `feat/*` PR to run two pairs of checks (`(push)` + `(pull_request)` for both `lint-and-test` and `docker-build`).
+- **Candidate improvement:** Trim `push.branches` to `[main]` so PRs run once via `pull_request` consistently across all branch prefixes (`feat/`, `fix/`, `chore/`, `docs/`), and optionally add a `concurrency` group (`cancel-in-progress: true` on non-`main` refs) to cancel superseded runs on rapid pushes.
