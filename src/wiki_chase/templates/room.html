@@ -680,7 +680,7 @@
         >
           <div class="treemap-toolbar">
             <div class="treemap-toolbar-left">
-              <span class="treemap-summary" id="treemap-summary">0 sections · 0 links</span>
+              <span class="treemap-summary" id="treemap-summary">0 sections, 0 links</span>
               <div class="treemap-sibling-rail" id="treemap-sibling-rail" hidden>
                 <button
                   type="button"
@@ -693,6 +693,7 @@
                   </svg>
                   <span>All</span>
                 </button>
+                <span class="treemap-rail-divider" aria-hidden="true"></span>
                 <div class="treemap-rail-scroll-wrap" id="treemap-rail-scroll-wrap">
                   <div
                     class="treemap-rail-list"
@@ -727,7 +728,10 @@
                 hidden
               >
                 <div class="treemap-option-group">
-                  <span class="treemap-option-label" id="tm-color-label">Color</span>
+                  <div class="treemap-option-header">
+                    <span class="treemap-option-label" id="tm-color-label">Color</span>
+                    <span class="treemap-option-hint">Grouping vs. ink wash</span>
+                  </div>
                   <div class="treemap-segmented" role="group" aria-labelledby="tm-color-label">
                     <button
                       type="button"
@@ -748,7 +752,10 @@
                   </div>
                 </div>
                 <div class="treemap-option-group">
-                  <span class="treemap-option-label" id="tm-scale-label">Scale</span>
+                  <div class="treemap-option-header">
+                    <span class="treemap-option-label" id="tm-scale-label">Area scale</span>
+                    <span class="treemap-option-hint">By page mentions</span>
+                  </div>
                   <div class="treemap-segmented" role="group" aria-labelledby="tm-scale-label">
                     <button
                       type="button"

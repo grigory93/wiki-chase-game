@@ -35,6 +35,46 @@ function truncateText(text, maxChars) {
   return `${str.slice(0, Math.max(1, maxChars - 1))}…`;
 }
 
+/**
+ * Wrap a tile label cleanly at word boundaries into up to 2 lines so multi-word
+ * titles like "South Sudan" or "Nile River" read in full without ugly mid-word splits.
+ */
+function wrapLabelLines(text, maxChars, maxLines) {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (!clean || maxChars <= 1) return [];
+  if (maxLines <= 1 || clean.length <= maxChars) {
+    return [truncateText(clean, maxChars)];
+  }
+  const words = clean.split(" ");
+  if (words.length === 1) {
+    return [truncateText(clean, maxChars)];
+  }
+  const line1Words = [];
+  let len1 = 0;
+  let idx = 0;
+  while (idx < words.length) {
+    const word = words[idx];
+    const nextLen = len1 === 0 ? word.length : len1 + 1 + word.length;
+    if (nextLen <= maxChars) {
+      line1Words.push(word);
+      len1 = nextLen;
+      idx += 1;
+    } else {
+      break;
+    }
+  }
+  // Never slice a single long word mid-word; truncate cleanly on line 1 and put remaining words on line 2
+  if (line1Words.length === 0) {
+    const rest = words.slice(1).join(" ");
+    return rest
+      ? [truncateText(words[0], maxChars), truncateText(rest, maxChars)]
+      : [truncateText(words[0], maxChars)];
+  }
+  const line1 = line1Words.join(" ");
+  const rest = words.slice(idx).join(" ");
+  return rest ? [line1, truncateText(rest, maxChars)] : [line1];
+}
+
 function computeProminenceTier(termCount, maxCount) {
   const count = Math.max(1, Number(termCount) || 1);
   if (maxCount <= 1 || count <= 1) return 0;
@@ -111,6 +151,7 @@ export class TreemapController {
     this.activeSectionId = null;
     this.rovingSectionId = null;
     this.rovingTileId = null;
+    this.selectedTileId = null;
     this.inspectedLinkId = null;
     this.locatedLinkId = null;
     this._locateTimer = null;
@@ -389,6 +430,7 @@ export class TreemapController {
     this.activeSectionId = null;
     this.rovingSectionId = null;
     this.rovingTileId = null;
+    this.selectedTileId = null;
     this.inspectedLinkId = null;
     this.sectionOrder = [];
     this.tileOrder = [];
@@ -407,7 +449,7 @@ export class TreemapController {
     if (this.siblingRailEl) this.siblingRailEl.hidden = true;
     if (this.summaryEl) {
       this.summaryEl.hidden = false;
-      this.summaryEl.textContent = "0 sections · 0 links";
+      this.summaryEl.textContent = "0 sections, 0 links";
     }
     this._renderIdleInspector();
   }
@@ -483,6 +525,7 @@ export class TreemapController {
     this.activeSectionId = this.sections.length === 1 ? this.sections[0].section_id : null;
     this.rovingSectionId = this.sections[0]?.section_id || null;
     this.rovingTileId = null;
+    this.selectedTileId = null;
     this.inspectedLinkId = null;
     this._lastWidth = 0;
     this._lastHeight = 0;
@@ -580,6 +623,7 @@ export class TreemapController {
     this.activeSectionId = sectionId;
     this.rovingSectionId = sectionId;
     this.rovingTileId = focusLinkId || null;
+    this.selectedTileId = focusLinkId || null;
     this.onActiveSectionChange(sectionId);
     this.render();
 
@@ -604,6 +648,7 @@ export class TreemapController {
     this.activeSectionId = null;
     this.rovingSectionId = previousSectionId;
     this.rovingTileId = null;
+    this.selectedTileId = null;
     this.inspectedLinkId = null;
     this.onActiveSectionChange(null);
     this.render();
@@ -695,7 +740,12 @@ export class TreemapController {
 
     const secPill = document.createElement("span");
     secPill.className = "tm-inspector-pill tm-inspector-section";
-    secPill.textContent = section.title;
+    const secSwatch = document.createElement("span");
+    secSwatch.className = `tm-inspector-swatch tm-swatch-${meta.sectionIdx % HUE_COUNT}`;
+    secSwatch.setAttribute("aria-hidden", "true");
+    const secName = document.createElement("span");
+    secName.textContent = section.title;
+    secPill.append(secSwatch, secName);
     metaWrap.appendChild(secPill);
 
     const countPill = document.createElement("span");
@@ -733,6 +783,10 @@ export class TreemapController {
   inspectTile(linkId, { triggerPeek = true } = {}) {
     const meta = this.tileMetaByLinkId.get(linkId);
     if (!meta || !this.inspectorMainEl) return;
+    if (this.selectedTileId && this.selectedTileId !== linkId) {
+      this.tileElsByLinkId.get(this.selectedTileId)?.classList.remove("is-selected");
+      this.selectedTileId = null;
+    }
     this.inspectedLinkId = linkId;
 
     this._renderInspectorMeta(linkId);
@@ -871,11 +925,15 @@ export class TreemapController {
     this.railListEl.textContent = "";
     this.railBtnBySectionId.clear();
 
-    for (const sec of this.sections) {
+    this.sections.forEach((sec, secIdx) => {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "treemap-rail-pill";
       btn.dataset.sectionId = sec.section_id;
+
+      const swatch = document.createElement("span");
+      swatch.className = `treemap-rail-swatch tm-swatch-${secIdx % HUE_COUNT}`;
+      swatch.setAttribute("aria-hidden", "true");
 
       const titleSpan = document.createElement("span");
       titleSpan.className = "treemap-rail-pill-title";
@@ -892,13 +950,13 @@ export class TreemapController {
       srCount.textContent = `, ${sec.links.length} ${linkWord}`;
       countSpan.append(visCount, srCount);
 
-      btn.append(titleSpan, countSpan);
+      btn.append(swatch, titleSpan, countSpan);
       btn.addEventListener("click", () => {
         this.zoomToSection(sec.section_id, { moveFocus: false });
       });
       this.railListEl.appendChild(btn);
       this.railBtnBySectionId.set(sec.section_id, btn);
-    }
+    });
   }
 
   _syncToolbarChrome() {
@@ -910,7 +968,7 @@ export class TreemapController {
     if (this.summaryEl) {
       this.summaryEl.hidden = isLevel2;
       this.summaryEl.textContent = hasSections
-        ? `${this.sections.length} ${secWord} · ${this.totalLinkCount} ${linkWord}`
+        ? `${this.sections.length} ${secWord}, ${this.totalLinkCount} ${linkWord}`
         : "0 links";
     }
 
@@ -1042,7 +1100,8 @@ export class TreemapController {
     const suggestion = this.suggestionByNavId.get(linkId) || null;
     const isSuggested = Boolean(suggestion);
     const isLocated = this.locatedLinkId === linkId;
-    return { isVisited, isDead, isSuggested, suggestion, isLocated };
+    const isSelected = Boolean(this.activeSectionId && this.selectedTileId === linkId);
+    return { isVisited, isDead, isSuggested, suggestion, isLocated, isSelected };
   }
 
   _stateGlyphString({ isSuggested, isVisited, isDead }) {
@@ -1053,9 +1112,23 @@ export class TreemapController {
     return parts.join(" ");
   }
 
-  _formatSingleLineLabel(label, glyph, maxChars) {
-    const full = glyph ? `${glyph} ${label}` : label;
-    return truncateText(full, maxChars);
+  _renderLabelTspans(labelEl, text, x, maxChars, maxLines, lineStep) {
+    labelEl.textContent = "";
+    const lines = wrapLabelLines(text, maxChars, maxLines);
+    if (lines.length <= 1) {
+      labelEl.textContent = lines[0] || "";
+      return 1;
+    }
+    lines.forEach((line, idx) => {
+      const tspan = document.createElementNS(SVG_NS, "tspan");
+      tspan.setAttribute("x", String(x));
+      if (idx > 0) {
+        tspan.setAttribute("dy", String(lineStep));
+      }
+      tspan.textContent = line;
+      labelEl.appendChild(tspan);
+    });
+    return lines.length;
   }
 
   _buildTileAriaLabel(link, section) {
@@ -1078,12 +1151,12 @@ export class TreemapController {
 
   _appendTileLabels(tileGroup, defs, clipId, link, tx, ty, tw, th, st, isLevel2) {
     const minLabelW = isLevel2 ? 40 : 44;
-    const minMetaW = isLevel2 ? 58 : 68;
+    const minMetaW = isLevel2 ? 54 : 68;
     const minMetaH = isLevel2 ? 36 : 32;
     const glyph = this._stateGlyphString(st);
 
     if (tw >= minLabelW && th >= 18) {
-      const padX = isLevel2 ? 4 : 3;
+      const padX = isLevel2 ? 5 : 3;
       const padY = isLevel2 ? 2 : 1;
       this._addClipRect(
         defs,
@@ -1097,27 +1170,47 @@ export class TreemapController {
       const showMeta = tw >= minMetaW && th >= minMetaH;
       const maxChars = Math.max(
         2,
-        Math.floor((tw - (isLevel2 ? 14 : 10)) / (isLevel2 ? 7.2 : 6.6))
+        Math.floor((tw - (isLevel2 ? 14 : 10)) / (isLevel2 ? 7.0 : 6.5))
       );
+      const canWrapTwoLines = isLevel2 ? th >= (showMeta ? 52 : 36) : th >= (showMeta ? 46 : 34);
+      const maxLines = canWrapTwoLines ? 2 : 1;
+      const labelX = tx + (isLevel2 ? 7 : 5);
+      const labelY = ty + (isLevel2 ? 17 : 13);
+      const lineStep = isLevel2 ? 14 : 12.5;
 
       const labelEl = document.createElementNS(SVG_NS, "text");
       labelEl.setAttribute("class", isLevel2 ? "tm-tile-label tm-tile-label-l2" : "tm-tile-label");
-      labelEl.setAttribute("x", String(tx + (isLevel2 ? 7 : 5)));
-      labelEl.setAttribute("y", String(ty + (isLevel2 ? 17 : 13)));
+      labelEl.setAttribute("x", String(labelX));
+      labelEl.setAttribute("y", String(labelY));
       labelEl.setAttribute("clip-path", `url(#${clipId})`);
       if (isLevel2) labelEl.setAttribute("aria-hidden", "true");
       labelEl.dataset.maxChars = String(maxChars);
+      labelEl.dataset.maxLines = String(maxLines);
+      labelEl.dataset.lineStep = String(lineStep);
+      labelEl.dataset.labelX = String(labelX);
       labelEl.dataset.inlineGlyph = showMeta ? "0" : "1";
-      labelEl.textContent = showMeta
-        ? truncateText(link.label, maxChars)
-        : this._formatSingleLineLabel(link.label, glyph, maxChars);
+
+      const displaySource = showMeta
+        ? link.label
+        : glyph
+          ? `${glyph} ${link.label}`
+          : link.label;
+      const renderedLines = this._renderLabelTspans(
+        labelEl,
+        displaySource,
+        labelX,
+        maxChars,
+        maxLines,
+        lineStep
+      );
       tileGroup.appendChild(labelEl);
 
       if (showMeta) {
         const metaText = document.createElementNS(SVG_NS, "text");
         metaText.setAttribute("class", "tm-tile-meta");
-        metaText.setAttribute("x", String(tx + (isLevel2 ? 7 : 5)));
-        metaText.setAttribute("y", String(ty + (isLevel2 ? 33 : 27)));
+        metaText.setAttribute("x", String(labelX));
+        const metaY = labelY + (renderedLines - 1) * lineStep + (isLevel2 ? 15.5 : 13.5);
+        metaText.setAttribute("y", String(metaY));
         metaText.setAttribute("clip-path", `url(#${clipId})`);
         if (isLevel2) metaText.setAttribute("aria-hidden", "true");
         const sep = isLevel2 ? "  " : " ";
@@ -1165,7 +1258,7 @@ export class TreemapController {
       const secIdx = this.sectionIndexById.get(section.section_id) || 0;
       const hueIdx = secIdx % HUE_COUNT;
 
-      const gap = 2;
+      const gap = 4;
       const sx = secBox.x + gap / 2;
       const sy = secBox.y + gap / 2;
       const sw = Math.max(0, secBox.width - gap);
@@ -1192,37 +1285,40 @@ export class TreemapController {
       frame.setAttribute("y", String(sy));
       frame.setAttribute("width", String(sw));
       frame.setAttribute("height", String(sh));
-      frame.setAttribute("rx", "4");
+      frame.setAttribute("rx", "5");
       secGroup.appendChild(frame);
 
       const showHeader = sh >= 28 && sw >= 54;
-      const headerH = showHeader ? 20 : 0;
+      const headerH = showHeader ? 21 : 0;
 
       if (showHeader) {
         const hdrBg = document.createElementNS(SVG_NS, "rect");
         hdrBg.setAttribute("class", "tm-section-header-bg");
-        hdrBg.setAttribute("x", String(sx + 0.5));
-        hdrBg.setAttribute("y", String(sy + 0.5));
-        hdrBg.setAttribute("width", String(Math.max(0, sw - 1)));
+        hdrBg.setAttribute("x", String(sx + 0.75));
+        hdrBg.setAttribute("y", String(sy + 0.75));
+        hdrBg.setAttribute("width", String(Math.max(0, sw - 1.5)));
         hdrBg.setAttribute("height", String(headerH));
-        hdrBg.setAttribute("rx", "3");
+        hdrBg.setAttribute("rx", "4");
         secGroup.appendChild(hdrBg);
 
         clipIdx += 1;
         const hdrClipId = `${clipPrefix}-h${clipIdx}`;
-        this._addClipRect(defs, hdrClipId, sx + 4, sy, Math.max(0, sw - 8), headerH);
+        this._addClipRect(defs, hdrClipId, sx + 5, sy, Math.max(0, sw - 10), headerH);
 
         const hdrText = document.createElementNS(SVG_NS, "text");
         hdrText.setAttribute("class", "tm-section-header-text");
-        hdrText.setAttribute("x", String(sx + 6));
-        hdrText.setAttribute("y", String(sy + 14));
+        hdrText.setAttribute("x", String(sx + 7));
+        hdrText.setAttribute("y", String(sy + 14.5));
         hdrText.setAttribute("clip-path", `url(#${hdrClipId})`);
         hdrText.setAttribute("aria-hidden", "true");
-        const maxHdrChars = Math.max(3, Math.floor((sw - 12) / 6.5));
-        hdrText.textContent = truncateText(
-          `${section.title} · ${section.links.length}`,
-          maxHdrChars
-        );
+        const countStr = String(section.links.length);
+        const maxTitleChars = Math.max(3, Math.floor((sw - 16) / 6.7) - countStr.length - 1);
+        const titleSpan = document.createElementNS(SVG_NS, "tspan");
+        titleSpan.textContent = truncateText(section.title, maxTitleChars);
+        const countSpan = document.createElementNS(SVG_NS, "tspan");
+        countSpan.setAttribute("class", "tm-section-header-count");
+        countSpan.textContent = ` ${countStr}`;
+        hdrText.append(titleSpan, countSpan);
         secGroup.appendChild(hdrText);
       }
 
@@ -1378,6 +1474,7 @@ export class TreemapController {
     if (st.isVisited) classes.push("is-visited");
     if (st.isDead) classes.push("is-dead-end");
     if (st.isSuggested) classes.push("is-suggested");
+    if (st.isSelected) classes.push("is-selected");
     if (st.isLocated) classes.push("is-located");
     return classes.join(" ");
   }
@@ -1405,7 +1502,11 @@ export class TreemapController {
       const labelEl = tileEl.querySelector(".tm-tile-label");
       if (labelEl && labelEl.dataset.inlineGlyph === "1") {
         const maxChars = Number(labelEl.dataset.maxChars) || 12;
-        labelEl.textContent = this._formatSingleLineLabel(meta.link.label, glyph, maxChars);
+        const maxLines = Number(labelEl.dataset.maxLines) || 1;
+        const lineStep = Number(labelEl.dataset.lineStep) || 13;
+        const labelX = Number(labelEl.dataset.labelX) || 0;
+        const displaySource = glyph ? `${glyph} ${meta.link.label}` : meta.link.label;
+        this._renderLabelTspans(labelEl, displaySource, labelX, maxChars, maxLines, lineStep);
       }
       const glyphEl = tileEl.querySelector(".tm-tile-glyph");
       if (glyphEl) {
