@@ -129,12 +129,17 @@ function showView(name) {
   }
   if (skipLinkEl) {
     if (name === "race") {
-      skipLinkEl.setAttribute("href", "#own-scroll");
-      skipLinkEl.textContent = "Skip to article content";
+      const isTreemap = raceView?.viewMode === "treemap";
+      skipLinkEl.setAttribute("href", isTreemap ? "#own-treemap-view" : "#own-scroll");
+      skipLinkEl.textContent = isTreemap ? "Skip to page treemap" : "Skip to article content";
     } else {
       skipLinkEl.setAttribute("href", "#room-main");
       skipLinkEl.textContent = "Skip to main content";
     }
+  }
+  if (name !== "race") {
+    raceView?.treemap?.cancelPendingPeek();
+    raceView?.treemap?.setDisplayPopoverOpen(false, { restoreFocus: false });
   }
   if (viewChanged) {
     queueMicrotask(() => {

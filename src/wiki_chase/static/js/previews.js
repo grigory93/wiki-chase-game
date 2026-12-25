@@ -62,6 +62,12 @@ export function seedPreviewCache(preview) {
   cacheSetBounded(normalizeKey(preview.display_title), preview);
 }
 
+export function getCachedArticlePreview(title) {
+  const key = normalizeKey(title);
+  if (!key) return null;
+  return previewCache.get(key) || null;
+}
+
 export async function fetchArticlePreview(title, { signal } = {}) {
   const cleaned = String(title || "").trim();
   const key = normalizeKey(cleaned);
@@ -70,6 +76,9 @@ export async function fetchArticlePreview(title, { signal } = {}) {
     return previewCache.get(key);
   }
   const resp = await fetch(`/api/wiki/preview?title=${encodeURIComponent(cleaned)}`, { signal });
+  if (resp.status === 429) {
+    return { rateLimited: true };
+  }
   if (resp.status === 404 || resp.status === 422) {
     return { notFound: true };
   }
@@ -305,7 +314,7 @@ export class PagePickPreviewController {
         slot.cardEl.hidden = true;
         return;
       }
-      if (preview) {
+      if (preview && !preview.rateLimited) {
         renderPreviewMediaAndCopy(slot.cardEl, preview, { fallbackTitle: cleaned });
         slot.cardEl.hidden = false;
       }
@@ -374,7 +383,7 @@ export class CountdownPreviewController {
     if (cached || !title) return;
     try {
       const fetched = await fetchArticlePreview(title, { signal });
-      if (!signal.aborted && fetched && !fetched.notFound) {
+      if (!signal.aborted && fetched && !fetched.notFound && !fetched.rateLimited) {
         this._mountStopDom(hostEl, strongId, title, fetched);
       }
     } catch {
@@ -556,7 +565,8 @@ export class RoutePreviewPopoverController {
         !controller.signal.aborted &&
         this.activeKind === kind &&
         preview &&
-        !preview.notFound
+        !preview.notFound &&
+        !preview.rateLimited
       ) {
         renderPreviewMediaAndCopy(this.popoverEl, preview, {
           fallbackTitle: title,

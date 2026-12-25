@@ -596,7 +596,10 @@ export class LinkNavigator {
       if (wasMobileDrawer) {
         this._setMobileDrawerOpen(false, { restoreFocus: false });
       }
-      this.onLocate(item.link_id, { moveFocus: wasMobileDrawer || event.detail === 0 });
+      this.onLocate(item.link_id, {
+        moveFocus: wasMobileDrawer || event.detail === 0,
+        sectionId,
+      });
     });
 
     const driverActive = this._permState.isDriver && this._permState.canNavigate;
@@ -756,6 +759,26 @@ export class LinkNavigator {
     }
   }
 
+  setActiveSection(sectionId) {
+    const matchedId = sectionId && this.sectionMap.has(sectionId) ? sectionId : null;
+    if (matchedId === this.activeSectionId) {
+      return;
+    }
+    this.activeSectionId = matchedId;
+    for (const [sid, el] of this.sectionMap.entries()) {
+      const isCurrent = sid === matchedId;
+      el.classList.toggle("is-active", isCurrent);
+      const jumpBtn = this.jumpBtnMap.get(sid);
+      if (jumpBtn) {
+        if (isCurrent) {
+          jumpBtn.setAttribute("aria-current", "location");
+        } else {
+          jumpBtn.removeAttribute("aria-current");
+        }
+      }
+    }
+  }
+
   updateActiveSectionFromScroll() {
     if (this.sectionMap.size === 0 || !this.scrollContainer || !this.articleBody) {
       return;
@@ -778,21 +801,6 @@ export class LinkNavigator {
       }
     }
 
-    if (matchedId === this.activeSectionId) {
-      return;
-    }
-    this.activeSectionId = matchedId;
-    for (const [sid, el] of this.sectionMap.entries()) {
-      const isCurrent = sid === matchedId;
-      el.classList.toggle("is-active", isCurrent);
-      const jumpBtn = this.jumpBtnMap.get(sid);
-      if (jumpBtn) {
-        if (isCurrent) {
-          jumpBtn.setAttribute("aria-current", "location");
-        } else {
-          jumpBtn.removeAttribute("aria-current");
-        }
-      }
-    }
+    this.setActiveSection(matchedId);
   }
 }
