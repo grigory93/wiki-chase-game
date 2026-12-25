@@ -397,3 +397,154 @@ def test_section_extraction_when_overview_empty_or_no_eligible_links() -> None:
         "<p><a href='/wiki/Alpha'>Alpha</a></p></div>",
     )
     assert [(s.section_id, s.title) for s in only_body.link_sections] == [("sec-1", "Details")]
+
+
+def test_term_count_whole_page_cross_section_possessives_and_boundaries() -> None:
+    html = """
+    <div class="mw-parser-output">
+      <p>
+        <a href="/wiki/Sudan">Sudan</a> borders the Nile. Sudan's capital is Khartoum.
+        In modern history, SUDAN and Sudan\u2019s neighbors shaped regional trade.
+        This article celebrates art, though heart and cartoon are unrelated.
+        <a href="/wiki/Art">art</a> is vital.
+      </p>
+      <h2>History</h2>
+      <p>
+        Earlier maps showed <a href="/wiki/Sudan">the country</a> and Sudan again.
+      </p>
+    </div>
+    """
+    article = sanitize_wikipedia_html("Nile Basin", "Nile Basin", html)
+    by_sec = {
+        s.section_id: {item.target_title: item.term_count for item in s.links}
+        for s in article.link_sections
+    }
+
+    # "Sudan" appears 5 times total across sanitized page:
+    # 1 linked + "Sudan's" + "SUDAN" + "Sudan’s" + "Sudan" in History
+    assert by_sec["sec-overview"]["Sudan"] == 5
+    # Cross-section duplicate receives the exact same whole-page term_count
+    assert by_sec["sec-1"]["Sudan"] == 5
+    # Whole-word boundaries: "art" appears twice ("celebrates art" + linked "art"),
+    # NOT in "article", "heart", or "cartoon"
+    assert by_sec["sec-overview"]["Art"] == 2
+
+
+def test_term_count_canonical_first_disambiguator_fallback_and_floor() -> None:
+    html = """
+    <div class="mw-parser-output">
+      <p>
+        The <a href="/wiki/Second_Sudanese_Civil_War">war</a> followed a long war,
+        another war, and yet another war. Scholars cite the Second Sudanese Civil War once more.
+        <a href="/wiki/Mercury_(planet)">Mercury</a> orbits closest to the Sun.
+        Mercury has no moons, and Mercury's core is dense.
+        <a href="/wiki/United_Kingdom">Britain</a> influenced trade; Britain grew fast.
+        <a href="/wiki/Obscure_Target">a</a> and <a href="/wiki/Another_Target">the</a>.
+      </p>
+    </div>
+    """
+    article = sanitize_wikipedia_html("Astronomy and History", "Astronomy and History", html)
+    counts = {item.target_title: item.term_count for item in article.link_sections[0].links}
+
+    # Canonical title ("Second Sudanese Civil War") matches 1 time in prose -> canonical wins,
+    # generic piped label "war" (4 occurrences) must NOT inflate the tile.
+    assert counts["Second Sudanese Civil War"] == 1
+    # Parenthetical disambiguator stripped ("Mercury (planet)" -> "Mercury"): 3 mentions
+    assert counts["Mercury (planet)"] == 3
+    # Canonical title "United Kingdom" occurs 0 times -> falls back to eligible label "Britain" (2)
+    assert counts["United Kingdom"] == 2
+    # 1-char / stop-word labels with 0 canonical mentions clamp to floor of 1
+    assert counts["Obscure Target"] == 1
+    assert counts["Another Target"] == 1
+
+
+def test_term_count_does_not_strip_disambiguator_to_current_article_title() -> None:
+    html = """
+    <div class="mw-parser-output">
+      <p>
+        For other uses, see <a href="/wiki/Sudan_(disambiguation)">Sudan (disambiguation)</a>.
+        Sudan is a country in Africa. Sudan borders Egypt and Sudan has the Nile.
+        Sudan's capital is Khartoum.
+        <a href="/wiki/Egypt">Egypt</a> lies to the north.
+      </p>
+    </div>
+    """
+    article = sanitize_wikipedia_html("Sudan", "Sudan", html)
+    counts = {item.target_title: item.term_count for item in article.link_sections[0].links}
+
+    # Stripping "(disambiguation)" yields the current article's own title ("Sudan"),
+    # so it must NOT inherit the 4+ mentions of the current page's title.
+    assert counts["Sudan (disambiguation)"] == 1
+    assert counts["Egypt"] == 2
+
+    # Same guard when the current article itself is parenthetically disambiguated:
+    # on "Mercury (planet)", "Mercury (disambiguation)" must NOT inherit mentions of "Mercury".
+    planet_html = """
+    <div class="mw-parser-output">
+      <p>
+        See <a href="/wiki/Mercury_(disambiguation)">Mercury (disambiguation)</a> and
+        <a href="/wiki/Mercury_(element)">Mercury (element)</a>.
+        Mercury is the smallest planet. Mercury orbits the Sun quickly, and Mercury has craters.
+        <a href="/wiki/Venus">Venus</a> is next.
+      </p>
+    </div>
+    """
+    planet_article = sanitize_wikipedia_html("Mercury (planet)", "Mercury (planet)", planet_html)
+    planet_counts = {
+        item.target_title: item.term_count for item in planet_article.link_sections[0].links
+    }
+    assert planet_counts["Mercury (disambiguation)"] == 1
+    assert planet_counts["Mercury (element)"] == 1
+    assert planet_counts["Venus"] == 1
+
+
+def test_term_count_overlapping_multiword_phrases_counted_independently() -> None:
+    html = """
+    <div class="mw-parser-output">
+      <p>
+        The <a href="/wiki/United_States">United States</a> formed the
+        <a href="/wiki/United_States_Army">United States Army</a>.
+        Later, the United States Army expanded across the United States.
+      </p>
+    </div>
+    """
+    article = sanitize_wikipedia_html("Military History", "Military History", html)
+    counts = {item.target_title: item.term_count for item in article.link_sections[0].links}
+
+    # "United States" occurs 4 times (including inside both "United States Army" phrases)
+    assert counts["United States"] == 4
+    # "United States Army" occurs 2 times independently
+    assert counts["United States Army"] == 2
+
+
+def test_term_count_added_latency_under_50ms_on_synthetic_mega_article() -> None:
+    import statistics
+    import time
+
+    from bs4 import BeautifulSoup
+
+    from wiki_chase.wiki_sanitizer import _populate_link_term_counts
+
+    # Build a synthetic ~10,000-word article with 500 unique links across 10 sections
+    section_parts = []
+    for s in range(10):
+        links_html = " ".join(f'<a href="/wiki/Topic_{s}_{i}">Topic {s} {i}</a>' for i in range(50))
+        prose = " ".join(
+            f"Topic {s} {i % 50} appears in regional history and science commentary."
+            for i in range(110)
+        )
+        section_parts.append(f"<h2>Section {s}</h2><p>{links_html} {prose}</p>")
+    raw_html = f'<div class="mw-parser-output">{"".join(section_parts)}</div>'
+
+    article = sanitize_wikipedia_html("Mega Topic", "Mega Topic", raw_html)
+    assert len(article.normalized_targets) == 500
+    assert all(item.term_count >= 1 for sec in article.link_sections for item in sec.links)
+
+    # Measure ONLY the term-counting pass (median of 5 runs) to enforce the < 50 ms budget
+    root = BeautifulSoup(article.own_html, "lxml")
+    elapsed_ms: list[float] = []
+    for _ in range(5):
+        t0 = time.perf_counter()
+        _populate_link_term_counts(root, article.link_sections)
+        elapsed_ms.append((time.perf_counter() - t0) * 1000.0)
+    assert statistics.median(elapsed_ms) < 50.0, f"Median term count took {elapsed_ms} ms"

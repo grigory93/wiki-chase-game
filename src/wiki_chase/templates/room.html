@@ -628,6 +628,38 @@
 
       <article class="wiki-pane own-pane" aria-label="Current Wikipedia article">
         <div class="pane-error" id="own-pane-error" role="alert" hidden></div>
+        <header class="article-header article-pane-header">
+          <h1 class="article-title" id="own-article-title" tabindex="-1">Loading…</h1>
+          <div class="article-meta">
+            <div class="view-mode-toggle" role="group" aria-label="Page view mode">
+              <button
+                type="button"
+                class="view-mode-btn"
+                id="btn-view-article"
+                aria-pressed="true"
+              >
+                Article
+              </button>
+              <button
+                type="button"
+                class="view-mode-btn"
+                id="btn-view-treemap"
+                aria-pressed="false"
+              >
+                Treemap
+              </button>
+            </div>
+            <a
+              id="own-source-link"
+              class="source-link"
+              href="https://en.wikipedia.org/"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              View on Wikipedia ↗
+            </a>
+          </div>
+        </header>
         <div
           class="pane-scroll"
           id="own-scroll"
@@ -636,23 +668,137 @@
           aria-label="Wikipedia article content"
         >
           <div class="article-container">
-            <header class="article-header">
-              <h1 class="article-title" id="own-article-title" tabindex="-1">Loading…</h1>
-              <div class="article-meta">
-                <a
-                  id="own-source-link"
-                  class="source-link"
-                  href="https://en.wikipedia.org/"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  View on Wikipedia ↗
-                </a>
-              </div>
-            </header>
             <div class="wiki-content" id="own-article-body"></div>
           </div>
         </div>
+        <section
+          class="treemap-view"
+          id="own-treemap-view"
+          tabindex="-1"
+          aria-label="Wikipedia page treemap"
+          hidden
+        >
+          <div class="treemap-toolbar">
+            <div class="treemap-toolbar-left">
+              <span class="treemap-summary" id="treemap-summary">0 sections, 0 links</span>
+              <div class="treemap-sibling-rail" id="treemap-sibling-rail" hidden>
+                <button
+                  type="button"
+                  class="btn btn-xs btn-secondary treemap-all-btn"
+                  id="btn-treemap-all"
+                  aria-label="Back to all sections"
+                >
+                  <svg class="icon-svg icon-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M10 3.5L5.5 8 10 12.5" />
+                  </svg>
+                  <span>All</span>
+                </button>
+                <span class="treemap-rail-divider" aria-hidden="true"></span>
+                <div class="treemap-rail-scroll-wrap" id="treemap-rail-scroll-wrap">
+                  <div
+                    class="treemap-rail-list"
+                    id="treemap-rail-list"
+                    role="group"
+                    aria-label="Page sections"
+                  ></div>
+                </div>
+              </div>
+            </div>
+            <div class="treemap-display-wrap" id="treemap-display-wrap">
+              <button
+                type="button"
+                class="btn btn-xs btn-secondary treemap-display-btn"
+                id="btn-treemap-display"
+                aria-expanded="false"
+                aria-controls="treemap-display-popover"
+              >
+                <svg class="icon-svg icon-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" />
+                  <circle cx="5.5" cy="4.5" r="1.4" fill="currentColor" />
+                  <circle cx="10.5" cy="8" r="1.4" fill="currentColor" />
+                  <circle cx="6.5" cy="11.5" r="1.4" fill="currentColor" />
+                </svg>
+                <span>Display</span>
+              </button>
+              <div
+                class="treemap-display-popover"
+                id="treemap-display-popover"
+                role="region"
+                aria-label="Treemap display options"
+                hidden
+              >
+                <div class="treemap-option-group">
+                  <div class="treemap-option-header">
+                    <span class="treemap-option-label" id="tm-color-label">Color</span>
+                    <span class="treemap-option-hint">Grouping vs. ink wash</span>
+                  </div>
+                  <div class="treemap-segmented" role="group" aria-labelledby="tm-color-label">
+                    <button
+                      type="button"
+                      class="treemap-seg-btn"
+                      id="btn-tm-color-sections"
+                      aria-pressed="true"
+                    >
+                      Sections
+                    </button>
+                    <button
+                      type="button"
+                      class="treemap-seg-btn"
+                      id="btn-tm-color-mono"
+                      aria-pressed="false"
+                    >
+                      Monochrome
+                    </button>
+                  </div>
+                </div>
+                <div class="treemap-option-group">
+                  <div class="treemap-option-header">
+                    <span class="treemap-option-label" id="tm-scale-label">Area scale</span>
+                    <span class="treemap-option-hint">By page mentions</span>
+                  </div>
+                  <div class="treemap-segmented" role="group" aria-labelledby="tm-scale-label">
+                    <button
+                      type="button"
+                      class="treemap-seg-btn"
+                      id="btn-tm-scale-balanced"
+                      aria-pressed="true"
+                    >
+                      Balanced
+                    </button>
+                    <button
+                      type="button"
+                      class="treemap-seg-btn"
+                      id="btn-tm-scale-exact"
+                      aria-pressed="false"
+                    >
+                      Exact
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="treemap-stage-wrap" id="treemap-stage-wrap">
+            <span id="treemap-kbd-help" class="sr-only">
+              Arrow keys move between items. Enter opens a section or activates a link. Escape returns to all sections.
+            </span>
+            <div class="treemap-svg-host" id="treemap-svg-host"></div>
+            <div class="treemap-empty" id="treemap-empty" hidden>
+              No links on this page. Use Back to return.
+            </div>
+          </div>
+
+          <div class="treemap-inspector" id="treemap-inspector" aria-live="off">
+            <div class="tm-inspector-main" id="treemap-inspector-main"></div>
+            <p
+              class="tm-inspector-desc is-empty"
+              id="treemap-inspector-desc"
+              aria-live="polite"
+              aria-atomic="true"
+            ></p>
+          </div>
+        </section>
       </article>
     </div>
   </section>

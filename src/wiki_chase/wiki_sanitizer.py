@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from urllib.parse import quote, unquote, urlparse
 
 from bs4 import BeautifulSoup, Comment, Tag
@@ -235,6 +236,36 @@ ALLOWED_CLASSES: frozenset[str] = frozenset(
 
 _WHITESPACE_RE = re.compile(r"\s+")
 _FORMAT_CHARS_RE = re.compile(r"[\u200b-\u200f\ufeff\u00ad]+")
+_POSSESSIVE_RE = re.compile(r"([^\W_])['’]s(?![^\W_])", re.UNICODE | re.IGNORECASE)
+_WORD_TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
+_PAREN_DISAMBIG_RE = re.compile(r"\s*\([^()]+\)\s*$")
+_LABEL_STOP_WORDS: frozenset[str] = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "by",
+        "for",
+        "from",
+        "in",
+        "is",
+        "it",
+        "of",
+        "on",
+        "or",
+        "that",
+        "the",
+        "this",
+        "to",
+        "was",
+        "were",
+        "with",
+    }
+)
 
 
 def normalize_wiki_title(title: str) -> str:
@@ -598,6 +629,148 @@ def _extract_link_sections(
     return sections, link_section_ids, section_primary_links, section_prose_links
 
 
+def _tokenize_for_count(text: str) -> tuple[str, ...]:
+    """Tokenize text into lowercase Unicode word tokens, stripping English possessive clitics."""
+    cleaned = _FORMAT_CHARS_RE.sub("", text)
+    cleaned = _POSSESSIVE_RE.sub(r"\1", cleaned)
+    return tuple(_WORD_TOKEN_RE.findall(cleaned.lower()))
+
+
+def _is_eligible_fallback_label(label: str, label_tokens: tuple[str, ...]) -> bool:
+    """Reject empty, 1-char, or pure stop-word labels as term-count fallbacks."""
+    if len(label.strip()) <= 1 or not label_tokens:
+        return False
+    return any(tok not in _LABEL_STOP_WORDS for tok in label_tokens)
+
+
+def _count_term_tokens(
+    phrase: tuple[str, ...],
+    tokens: list[str],
+    unigram_counts: Counter[str],
+    token_positions: dict[str, list[int]],
+) -> int:
+    """Count every matching start position of a tokenized phrase across page tokens."""
+    k = len(phrase)
+    if k == 0:
+        return 0
+    if k == 1:
+        return unigram_counts.get(phrase[0], 0)
+    rarest_idx = min(range(k), key=lambda idx: unigram_counts.get(phrase[idx], 0))
+    rarest_tok = phrase[rarest_idx]
+    if unigram_counts.get(rarest_tok, 0) == 0:
+        return 0
+    positions = token_positions.get(rarest_tok)
+    if not positions:
+        return 0
+    phrase_list = list(phrase)
+    n_tokens = len(tokens)
+    hits = 0
+    for pos in positions:
+        start = pos - rarest_idx
+        if start >= 0 and start + k <= n_tokens and tokens[start : start + k] == phrase_list:
+            hits += 1
+    return hits
+
+
+def _populate_link_term_counts(
+    root: Tag,
+    sections: list[ArticleLinkSection],
+    article_canonical_title: str = "",
+) -> None:
+    """Compute whole-page whole-word term_count once per target and assign across sections."""
+    if not sections:
+        return
+
+    excluded_base_norms: set[str] = set()
+    if article_canonical_title:
+        excluded_base_norms.add(normalize_wiki_title(article_canonical_title))
+        article_base = _PAREN_DISAMBIG_RE.sub("", article_canonical_title).strip()
+        if article_base:
+            excluded_base_norms.add(normalize_wiki_title(article_base))
+
+    grouped_items: dict[str, list[ArticleLinkItem]] = {}
+    for section in sections:
+        for item in section.links:
+            target_norm = normalize_wiki_title(item.target_title)
+            grouped_items.setdefault(target_norm, []).append(item)
+
+    if not grouped_items:
+        return
+
+    tokens = list(_tokenize_for_count(root.get_text(" ", strip=True)))
+    unigram_counts = Counter(tokens)
+
+    # Pre-compute canonical phrases (full + disambiguator-stripped) and eligible fallback labels
+    canonical_phrases_by_target: dict[str, list[tuple[str, ...]]] = {}
+    fallback_phrases_by_target: dict[str, list[tuple[str, ...]]] = {}
+    rarest_tokens_needed: set[str] = set()
+
+    def _register_phrase(phrase: tuple[str, ...]) -> None:
+        if len(phrase) >= 2 and all(unigram_counts.get(t, 0) > 0 for t in phrase):
+            rarest_tok = min(phrase, key=lambda t: unigram_counts.get(t, 0))
+            rarest_tokens_needed.add(rarest_tok)
+
+    for target_norm, items in grouped_items.items():
+        canonical_title = items[0].target_title
+        canon_tokens = _tokenize_for_count(canonical_title)
+        canon_list: list[tuple[str, ...]] = []
+        if canon_tokens:
+            canon_list.append(canon_tokens)
+            _register_phrase(canon_tokens)
+        base_title = _PAREN_DISAMBIG_RE.sub("", canonical_title).strip()
+        if (
+            base_title
+            and base_title != canonical_title
+            and normalize_wiki_title(base_title) not in excluded_base_norms
+        ):
+            base_tokens = _tokenize_for_count(base_title)
+            if base_tokens and base_tokens != canon_tokens:
+                canon_list.append(base_tokens)
+                _register_phrase(base_tokens)
+        canonical_phrases_by_target[target_norm] = canon_list
+
+        seen_labels: set[tuple[str, ...]] = set()
+        fallback_list: list[tuple[str, ...]] = []
+        for item in items:
+            lbl_tokens = _tokenize_for_count(item.label)
+            if lbl_tokens in seen_labels or not _is_eligible_fallback_label(item.label, lbl_tokens):
+                continue
+            seen_labels.add(lbl_tokens)
+            fallback_list.append(lbl_tokens)
+            _register_phrase(lbl_tokens)
+        fallback_phrases_by_target[target_norm] = fallback_list
+
+    # Index token positions ONLY for rarest tokens needed by multi-word phrases
+    token_positions: dict[str, list[int]] = {}
+    if rarest_tokens_needed:
+        for idx, tok in enumerate(tokens):
+            if tok in rarest_tokens_needed:
+                token_positions.setdefault(tok, []).append(idx)
+
+    for target_norm, items in grouped_items.items():
+        canonical_hits = max(
+            (
+                _count_term_tokens(phrase, tokens, unigram_counts, token_positions)
+                for phrase in canonical_phrases_by_target[target_norm]
+            ),
+            default=0,
+        )
+        if canonical_hits > 0:
+            term_count = canonical_hits
+        else:
+            label_hits = max(
+                (
+                    _count_term_tokens(phrase, tokens, unigram_counts, token_positions)
+                    for phrase in fallback_phrases_by_target[target_norm]
+                ),
+                default=0,
+            )
+            term_count = max(1, label_hits)
+
+        for item in items:
+            item.term_count = term_count
+
+
 def sanitize_wikipedia_html(
     canonical_title: str,
     display_title: str,
@@ -670,6 +843,7 @@ def sanitize_wikipedia_html(
         section_primary_links,
         section_prose_links,
     ) = _extract_link_sections(root, link_map, link_labels)
+    _populate_link_term_counts(root, link_sections, canonical_title)
 
     clean_display_title = (
         _WHITESPACE_RE.sub(" ", BeautifulSoup(display_title, "lxml").get_text()).strip()

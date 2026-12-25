@@ -9,6 +9,7 @@
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.playwright-cli/
 __pycache__/
 *.py[cod]
 .env

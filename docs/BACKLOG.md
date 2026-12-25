@@ -56,6 +56,11 @@ When we create a Game Room we pick 2-Team Play with such option enabled (disable
 
 ### 10. Race to the Middle
 Instead of each team racing from the same page to a target, make the teams race from different starting pages. As before, each team picks a page and that page will be either a starting page for the opposite team or a target - the selection is based on chance. The 3d page is randomly chosen by the game itself. Now, that I formulated the rules I think they introduce some assymetric side-effects that may disadvantage one team against another: thus this logic should be re-visited and refined.
+
+### 11. Treemap Cross-Section Hub Highlighter (Follow-up to Issue #20)
+- **Idea:** In the Level 1 full-page Treemap overview, hovering or focusing a link tile (or hovering a row in `Page Links`) simultaneously highlights **all sibling instances of that same canonical link across every section** where it appears, turning cross-section duplication into an instant visual signal for article-wide hub concepts.
+- **Also candidate follow-ups:** Bi-directional hover sync between Treemap tiles and `Page Links` rows; optional visual badge for links appearing in 3+ sections.
+- **Why deferred:** Deferred from Treemap V1 (`010-wiki-page-treemap`) to keep the first shipping slice focused on 2-step Spotlight Zoom, `Page Links` parity, and Hover-Intent Concept Peek.
 ---
 
 ## Shipped / Promoted to Specs
@@ -73,3 +78,7 @@ The following former backlog items were promoted and shipped in [`005-group-play
 ### 8. Mega-Article Sanitization Latency
 - V1 optimized `sanitize_article_html` by 2.24× (`746 ms → 333 ms` p50 on `United States`, 1.5 MB raw HTML) and relies on `uvicorn`'s default WebSocket `per-message-deflate` compression (~250 KB → ~45 KB on the wire).
 - If synchronous HTML parsing on very large articles ever blocks the asyncio event loop under high concurrency, offload `sanitize_article_html` + `redact_article_for_opponent` via `asyncio.to_thread(...)`.
+
+### 9. Deduplicate CI Runs on `feat/*` PRs (`.github/workflows/ci.yml`)
+- **Current behavior:** `ci.yml` triggers on both `pull_request: branches: [main]` and `push: branches: [main, "feat/**"]`, causing every push to an open `feat/*` PR to run two pairs of checks (`(push)` + `(pull_request)` for both `lint-and-test` and `docker-build`).
+- **Candidate improvement:** Trim `push.branches` to `[main]` so PRs run once via `pull_request` consistently across all branch prefixes (`feat/`, `fix/`, `chore/`, `docs/`), and optionally add a `concurrency` group (`cancel-in-progress: true` on non-`main` refs) to cancel superseded runs on rapid pushes.

@@ -12,6 +12,7 @@
 import { LinkNavigator } from "./link_nav.js";
 import { TargetMatchesController } from "./target_matches.js";
 import { clearTraceCache, formatMs, safeWikiUrl } from "./trace.js";
+import { TreemapController } from "./treemap.js";
 
 const ALERT_PRIORITY = {
   move: 1,
@@ -31,6 +32,7 @@ const SCROLL_KEYS = new Set([
 ]);
 
 const FOLLOW_DRIVER_KEY = "wiki_chase_follow_driver";
+const VIEW_MODE_KEY = "wiki_chase_article_view_mode";
 
 export class RaceViewController {
   constructor({ sendMessage }) {
@@ -49,6 +51,7 @@ export class RaceViewController {
     this._pendingUnlockTimer = null;
 
     this.followDriverScroll = sessionStorage.getItem(FOLLOW_DRIVER_KEY) === "1";
+    this.viewMode = sessionStorage.getItem(VIEW_MODE_KEY) === "treemap" ? "treemap" : "article";
     this._lastDriverScrollRatio = null;
     this.lastScrollSentAt = 0;
     this._viewerScrollPausedUntil = 0;
@@ -74,6 +77,8 @@ export class RaceViewController {
     this.backBtn = document.getElementById("btn-back");
     this.hopProgressEl = document.getElementById("hop-progress");
     this.liveAnnouncerEl = document.getElementById("sr-live-announcer");
+    this.viewArticleBtn = document.getElementById("btn-view-article");
+    this.viewTreemapBtn = document.getElementById("btn-view-treemap");
 
     this.oppStatusPillEl = document.getElementById("rival-status");
     this.toastStackEl = document.getElementById("drama-toast-stack");
@@ -89,11 +94,39 @@ export class RaceViewController {
       articleBody: this.ownBodyEl,
     });
 
+    this.treemap = new TreemapController({
+      canHop: () => this.isDriver && this.canNavigate,
+      canSuggest: () => this.canViewerSuggest(),
+      isBusy: () => this.pendingActionNodeId !== null,
+      onHop: (linkId) => this.requestNavigate(linkId),
+      onSuggest: (linkId) => this.requestSuggestLink(linkId),
+      onActiveSectionChange: (sectionId) => {
+        if (this.viewMode === "treemap") {
+          this.linkNav.setActiveSection(sectionId);
+        }
+      },
+      canHandleEscape: () => {
+        if (this.linkNav._isMobileViewport() && this.linkNav.isMobileOpen) return false;
+        const handoff = document.getElementById("driver-handoff-menu");
+        const routePreview = document.getElementById("hud-route-preview");
+        const notes = document.getElementById("hud-team-notes-wrap");
+        return Boolean(
+          (!handoff || handoff.hidden) &&
+            (!routePreview || routePreview.hidden) &&
+            (!notes || !notes.open)
+        );
+      },
+      liveAnnouncerEl: this.liveAnnouncerEl,
+    });
+
     this.targetMatches = new TargetMatchesController({
       scrollContainer: this.ownScrollEl,
       articleBody: this.ownBodyEl,
       liveAnnouncerEl: this.liveAnnouncerEl,
       onWillJumpToMatch: () => {
+        if (this.viewMode === "treemap") {
+          this.setViewMode("article");
+        }
         this._pauseViewerScrollSync();
         const wasMobileOpen =
           this.linkNav._isMobileViewport() && this.linkNav.isMobileOpen;
@@ -103,6 +136,7 @@ export class RaceViewController {
     });
 
     this._bindEvents();
+    this.setViewMode(this.viewMode, { persist: false });
   }
 
   canViewerSuggest() {
@@ -136,6 +170,14 @@ export class RaceViewController {
 
     this.backBtn.addEventListener("click", () => {
       this.requestRollback(null);
+    });
+
+    this.viewArticleBtn?.addEventListener("click", () => {
+      this.setViewMode("article");
+    });
+
+    this.viewTreemapBtn?.addEventListener("click", () => {
+      this.setViewMode("treemap");
     });
 
     // Driver outgoing scroll sync (throttled)
@@ -175,6 +217,43 @@ export class RaceViewController {
     });
   }
 
+  setViewMode(mode, { persist = true } = {}) {
+    const next = mode === "treemap" ? "treemap" : "article";
+    const changed = this.viewMode !== next;
+    this.viewMode = next;
+    const isTreemap = next === "treemap";
+
+    this.viewArticleBtn?.setAttribute("aria-pressed", String(!isTreemap));
+    this.viewTreemapBtn?.setAttribute("aria-pressed", String(isTreemap));
+    if (this.ownScrollEl) {
+      this.ownScrollEl.hidden = isTreemap;
+    }
+    this.treemap.setVisible(isTreemap);
+
+    if (persist) {
+      sessionStorage.setItem(VIEW_MODE_KEY, next);
+    }
+
+    const skipLink = document.getElementById("room-skip-link");
+    if (skipLink && document.body.dataset.view === "race") {
+      skipLink.setAttribute("href", isTreemap ? "#own-treemap-view" : "#own-scroll");
+      skipLink.textContent = isTreemap ? "Skip to page treemap" : "Skip to article content";
+    }
+
+    if (isTreemap) {
+      this.linkNav.setActiveSection(this.treemap.activeSectionId);
+    } else if (changed) {
+      if (
+        !this.isDriver &&
+        this.followDriverScroll &&
+        typeof this._lastDriverScrollRatio === "number"
+      ) {
+        this._applyScrollRatio(this._lastDriverScrollRatio);
+      }
+      this.linkNav.updateActiveSectionFromScroll();
+    }
+  }
+
   _pauseViewerScrollSync(durationMs = 4000) {
     this._viewerScrollPausedUntil = Date.now() + durationMs;
   }
@@ -184,7 +263,7 @@ export class RaceViewController {
     sessionStorage.setItem(FOLLOW_DRIVER_KEY, this.followDriverScroll ? "1" : "0");
     if (this.followDriverScroll) {
       this._viewerScrollPausedUntil = 0;
-      if (typeof this._lastDriverScrollRatio === "number") {
+      if (this.viewMode === "article" && typeof this._lastDriverScrollRatio === "number") {
         this._applyScrollRatio(this._lastDriverScrollRatio);
       }
     }
@@ -329,6 +408,7 @@ export class RaceViewController {
       isSolo: this.isSolo,
       isBusy,
     });
+    this.treemap.syncPermissions();
   }
 
   _syncArticleLinkInteractivity(linksInteractive) {
@@ -372,6 +452,7 @@ export class RaceViewController {
     this.linkNav.reset();
     this.linkNav.setActiveTab("links");
     this.targetMatches.reset();
+    this.treemap.reset();
 
     clearTraceCache(document.getElementById("minimap-own"));
     this._syncInteractiveControls();
@@ -445,6 +526,7 @@ export class RaceViewController {
         (activeEl === document.body ||
           focusInPingToast ||
           this.ownBodyEl.contains(activeEl) ||
+          this.treemap.rootEl?.contains(activeEl) ||
           this.linkNav.bodyEl?.contains(activeEl) ||
           minimapOwnEl?.contains(activeEl) ||
           activeEl === this.backBtn)
@@ -487,6 +569,12 @@ export class RaceViewController {
       linkStates: this.currentLinkStates,
       suggestions: this.currentSuggestions,
     });
+    this.treemap.setArticle({
+      articleTitle,
+      linkSections: msg.link_sections || [],
+      linkStates: this.currentLinkStates,
+      suggestions: this.currentSuggestions,
+    });
     this.targetMatches.indexArticle();
     this._syncInteractiveControls();
 
@@ -505,6 +593,10 @@ export class RaceViewController {
     this.currentSuggestions = Array.isArray(msg.suggestions) ? msg.suggestions : [];
     this.applyProseBadges();
     this.linkNav.updateLinkBadges({
+      linkStates: this.currentLinkStates,
+      suggestions: this.currentSuggestions,
+    });
+    this.treemap.updateLinkBadges({
       linkStates: this.currentLinkStates,
       suggestions: this.currentSuggestions,
     });
@@ -556,7 +648,15 @@ export class RaceViewController {
     locateBtn.textContent = "Locate";
     locateBtn.setAttribute("aria-label", `Locate suggested link ${ping.label} in article`);
     locateBtn.addEventListener("click", () => {
-      this.locateLinkInArticle(ping.clicked_link_id || ping.nav_link_id, { moveFocus: true });
+      if (this.viewMode === "treemap") {
+        this.locateLinkInArticle(ping.nav_link_id || ping.clicked_link_id, {
+          moveFocus: true,
+          sectionId: ping.section_id || null,
+          fallbackTargetTitle: ping.target_title || null,
+        });
+      } else {
+        this.locateLinkInArticle(ping.clicked_link_id || ping.nav_link_id, { moveFocus: true });
+      }
     });
 
     toast.append(copySpan, locateBtn);
@@ -620,9 +720,45 @@ export class RaceViewController {
     this._scrollContainerToOffset(targetEl, this.ownScrollEl.clientHeight * verticalRatio);
   }
 
-  locateLinkInArticle(linkId, { moveFocus = false } = {}) {
+  locateLinkInArticle(
+    linkId,
+    { moveFocus = false, sectionId = null, fallbackTargetTitle = null } = {}
+  ) {
     if (!linkId) return;
     this.linkNav.closeMobileDrawerIfOpen();
+
+    if (this.viewMode === "treemap") {
+      let resolvedId = linkId;
+      let resolvedSectionId = sectionId;
+      let resolvedTarget = fallbackTargetTitle;
+      if (!this.treemap.tileMetaByLinkId.has(linkId)) {
+        const matchSuggestion = this.currentSuggestions.find(
+          (s) =>
+            s.clicked_link_id === linkId ||
+            (Array.isArray(s.prose_link_ids) && s.prose_link_ids.includes(linkId))
+        );
+        if (matchSuggestion) {
+          resolvedId = matchSuggestion.nav_link_id || linkId;
+          resolvedSectionId = resolvedSectionId || matchSuggestion.section_id || null;
+          resolvedTarget = resolvedTarget || matchSuggestion.target_title || null;
+        }
+        if (!resolvedTarget) {
+          const proseAnchor = this.ownBodyEl.querySelector(
+            `a.wiki-link[data-link-id="${CSS.escape(linkId)}"]`
+          );
+          if (proseAnchor) {
+            resolvedTarget = proseAnchor.textContent?.trim() || null;
+          }
+        }
+      }
+      this.treemap.locateTile(resolvedId, {
+        sectionId: resolvedSectionId,
+        fallbackTargetTitle: resolvedTarget,
+        moveFocus,
+      });
+      return;
+    }
+
     const target = this.ownBodyEl.querySelector(
       `a.wiki-link[data-link-id="${CSS.escape(linkId)}"]`
     );
@@ -672,7 +808,13 @@ export class RaceViewController {
   }
 
   jumpToSection(sectionId) {
-    if (!sectionId || !this.ownScrollEl) return;
+    if (!sectionId) return;
+    if (this.viewMode === "treemap") {
+      this.linkNav.closeMobileDrawerIfOpen();
+      this.treemap.zoomToSection(sectionId, { moveFocus: true });
+      return;
+    }
+    if (!this.ownScrollEl) return;
     this._pauseViewerScrollSync();
     if (sectionId === "sec-overview") {
       const prefersReduced = Boolean(
@@ -696,7 +838,7 @@ export class RaceViewController {
   applyTeammateScroll(ratio) {
     if (typeof ratio !== "number" || !Number.isFinite(ratio)) return;
     this._lastDriverScrollRatio = Math.max(0, Math.min(1, ratio));
-    if (this.isDriver || !this.followDriverScroll) return;
+    if (this.isDriver || !this.followDriverScroll || this.viewMode !== "article") return;
     if (Date.now() < this._viewerScrollPausedUntil) return;
     this._applyScrollRatio(this._lastDriverScrollRatio);
   }

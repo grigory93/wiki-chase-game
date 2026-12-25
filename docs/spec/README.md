@@ -32,3 +32,4 @@ docs/
 | 007 | [007-editorial-copy-simplification](./007-editorial-copy-simplification/SPEC.md) | Editorial copy simplification implemented, tested, and reviewed |
 | 008 | [008-ui-clarity-and-target-matches](./008-ui-clarity-and-target-matches/SPEC.md) | Lobby clarity, player identity, Driver draft broadcast & target-word Matches tab implemented and tested |
 | 009 | [009-gcp-public-repo-hardening](./009-gcp-public-repo-hardening/SPEC.md) | Public-repository GCP security, supply-chain, WIF/IAM, access-gate, WebSocket & FinOps hardening implemented, audited, and verified |
+| 010 | [010-wiki-page-treemap](./010-wiki-page-treemap/SPEC.md) | Implemented, audited, and browser-verified (2-layer Spotlight Treemap, whole-page term counting, Sibling Rail, Display popover, Hover-Intent Peek — Issue #20) |

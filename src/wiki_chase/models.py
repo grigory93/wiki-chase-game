@@ -70,6 +70,7 @@ class ArticleLinkItem(BaseModel):
     link_id: str
     label: str
     target_title: str
+    term_count: int = Field(default=1, ge=1)
 
 
 class ArticleLinkSection(BaseModel):

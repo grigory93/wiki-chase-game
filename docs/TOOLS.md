@@ -54,10 +54,14 @@ Installed globally via `npx skills add <package> -g`:
 
 - **`find-skills`** (`vercel-labs/skills`) — Discover and install skills from `skills.sh`
 - **`playwright-cli`** (`microsoft/playwright-cli`) — Browser automation and Playwright test workflows
+- **`frontend-design`** (`anthropics/skills`) — Visual craft, typography, layout, and intentional aesthetic direction for web UIs
+- **`web-design-guidelines`** (`vercel-labs/agent-skills`) — 100+ rule UI/UX audit checklist (forms, focus states, motion, dark mode, micro-interactions)
 
 ```bash
 npx -y skills add vercel-labs/skills@find-skills -g -y
 npx -y skills add microsoft/playwright-cli@playwright-cli -g -y
+npx -y skills add anthropics/skills@frontend-design -g -y
+npx -y skills add vercel-labs/agent-skills@web-design-guidelines -g -y
 ```
 
 ---
