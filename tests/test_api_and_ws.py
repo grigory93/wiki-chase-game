@@ -235,6 +235,22 @@ def test_html_templates_dom_contract_aria_and_js_element_id_parity() -> None:
     assert panel_matches is not None and panel_matches.get("role") == "tabpanel"
     assert panel_matches.get("aria-labelledby") == "tab-matches"
     assert panel_matches.has_attr("hidden")
+
+    # Treemap V1 DOM contract: toggle, hidden view, Display popover, zero inputs
+    btn_article = room_soup.find(id="btn-view-article")
+    btn_treemap = room_soup.find(id="btn-view-treemap")
+    treemap_view = room_soup.find(id="own-treemap-view")
+    display_btn = room_soup.find(id="btn-treemap-display")
+    display_pop = room_soup.find(id="treemap-display-popover")
+    assert btn_article is not None and btn_article.get("aria-pressed") == "true"
+    assert btn_treemap is not None and btn_treemap.get("aria-pressed") == "false"
+    assert treemap_view is not None and treemap_view.has_attr("hidden")
+    assert treemap_view.find_all("input") == []
+    assert display_btn is not None and display_btn.get("aria-expanded") == "false"
+    assert display_btn.get("aria-controls") == "treemap-display-popover"
+    assert display_pop is not None and display_pop.has_attr("hidden")
+    assert room_soup.find(id="treemap-inspector") is not None
+    assert room_soup.find(id="treemap-empty") is not None
     # Assets load from a content-hashed path so browsers never mix fresh HTML with stale JS
     for soup in (landing_soup, room_soup, gate_soup):
         scripts = [s.get("src", "") for s in soup.find_all("script")]
@@ -1202,3 +1218,26 @@ def test_driver_draft_pick_is_team_private_and_clears_on_lock() -> None:
                     lambda m: m["type"] == "room_state" and m["phase"] == "RACING",
                 )[-1]
                 assert opp_state["teams"][duo_tid]["draft_pick_title"] is None
+
+
+def test_ws_own_article_includes_term_count_on_all_section_links() -> None:
+    with _make_client() as client:
+        code = client.post("/api/rooms", json={"mode": "solo"}).json()["room_code"]
+        with client.websocket_connect(f"/ws/{code}") as ws:
+            ws.send_json({"type": "join", "nickname": "SoloRacer", "client_token": "tok-solo-tm"})
+            _drain_until(ws, lambda m: m["type"] == "room_state")
+            ws.send_json(
+                {
+                    "type": "pick_page",
+                    "start_title": "Roger Federer",
+                    "target_title": "Banana",
+                }
+            )
+            article_msg = _drain_until(ws, lambda m: m["type"] == "own_article")[-1]
+            sections = article_msg["link_sections"]
+            assert len(sections) >= 1
+            for section in sections:
+                for item in section["links"]:
+                    assert "term_count" in item
+                    assert isinstance(item["term_count"], int)
+                    assert item["term_count"] >= 1
