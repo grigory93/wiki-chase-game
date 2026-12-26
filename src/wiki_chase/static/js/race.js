@@ -41,6 +41,9 @@ export class RaceViewController {
     this.activeDepth = 0;
     this.isDriver = false;
     this.canNavigate = false;
+    this.isRaceActive = false;
+    this.isChess = false;
+    this.isOwnTurn = true;
     this.isSolo = false;
     this.ownTeamId = "A";
     this.oppTeamId = "B";
@@ -98,6 +101,8 @@ export class RaceViewController {
       canHop: () => this.isDriver && this.canNavigate,
       canSuggest: () => this.canViewerSuggest(),
       isBusy: () => this.pendingActionNodeId !== null,
+      isWaitingTurn: () =>
+        this.isDriver && this.isChess && !this.isOwnTurn && this.isRaceActive,
       onHop: (linkId) => this.requestNavigate(linkId),
       onSuggest: (linkId) => this.requestSuggestLink(linkId),
       onActiveSectionChange: (sectionId) => {
@@ -140,7 +145,7 @@ export class RaceViewController {
   }
 
   canViewerSuggest() {
-    return Boolean(!this.isDriver && this.canNavigate && !this.isSolo && this.currentNodeId);
+    return Boolean(!this.isDriver && this.isRaceActive && !this.isSolo && this.currentNodeId);
   }
 
   _bindEvents() {
@@ -150,6 +155,7 @@ export class RaceViewController {
       event.preventDefault();
       const linkId = link.getAttribute("data-link-id");
       if (!linkId) return;
+      if (this.currentLinkStates[linkId] === "blocked") return;
       if (this.isDriver && this.canNavigate) {
         this.requestNavigate(linkId);
       } else if (this.canViewerSuggest()) {
@@ -184,7 +190,7 @@ export class RaceViewController {
     this.ownScrollEl.addEventListener(
       "scroll",
       () => {
-        if (!this.isDriver || !this.canNavigate) return;
+        if (!this.isDriver || !this.isRaceActive) return;
         const now = Date.now();
         if (now - this.lastScrollSentAt < 150) return;
         this.lastScrollSentAt = now;
@@ -279,9 +285,10 @@ export class RaceViewController {
   _lockPendingAction(nodeId) {
     window.clearTimeout(this._pendingUnlockTimer);
     this.pendingActionNodeId = nodeId;
+    const timeoutMs = this.isChess ? 16000 : 5000;
     this._pendingUnlockTimer = window.setTimeout(() => {
       this.clearPendingAction();
-    }, 5000);
+    }, timeoutMs);
     this._syncInteractiveControls();
   }
 
@@ -297,6 +304,7 @@ export class RaceViewController {
   requestNavigate(linkId) {
     if (!this.isDriver || !this.canNavigate || !this.currentNodeId) return false;
     if (this.pendingActionNodeId !== null || !linkId) return false;
+    if (this.currentLinkStates[linkId] === "blocked") return false;
 
     this.clearPaneError();
     const expectedNodeId = this.currentNodeId;
@@ -330,6 +338,7 @@ export class RaceViewController {
 
   requestSuggestLink(linkId) {
     if (!this.canViewerSuggest() || !linkId) return false;
+    if (this.currentLinkStates[linkId] === "blocked") return false;
     return this.sendMessage({
       type: "suggest_link",
       expected_node_id: this.currentNodeId,
@@ -337,9 +346,19 @@ export class RaceViewController {
     });
   }
 
-  setPermissions({ isDriver, canNavigate, isSolo = false }) {
+  setPermissions({
+    isDriver,
+    canNavigate,
+    isRaceActive = undefined,
+    isChess = false,
+    isOwnTurn = true,
+    isSolo = false,
+  }) {
     this.isDriver = Boolean(isDriver);
     this.canNavigate = Boolean(canNavigate);
+    this.isRaceActive = isRaceActive === undefined ? this.canNavigate : Boolean(isRaceActive);
+    this.isChess = Boolean(isChess);
+    this.isOwnTurn = Boolean(isOwnTurn);
     this.isSolo = Boolean(isSolo);
     if (!this.isDriver || !this.canNavigate) {
       this.clearPendingAction();
@@ -385,7 +404,7 @@ export class RaceViewController {
 
   _syncInteractiveControls() {
     const driverActive = this.isDriver && this.canNavigate;
-    const viewerSuggestActive = !this.isDriver && this.canNavigate && !this.isSolo;
+    const viewerSuggestActive = !this.isDriver && this.isRaceActive && !this.isSolo;
     const isBusy = this.pendingActionNodeId !== null;
 
     if (this.hopProgressEl) {
@@ -400,11 +419,16 @@ export class RaceViewController {
     this.ownBodyEl.classList.toggle("viewer-suggestable", viewerSuggestActive);
     this.ownBodyEl.classList.toggle("viewer-readonly", !driverActive && !viewerSuggestActive);
     this.backBtn.disabled = !(driverActive && this.activeDepth > 0 && !isBusy);
+    this.backBtn.title =
+      this.isDriver && this.isChess && !this.isOwnTurn && this.isRaceActive
+        ? "Wait for your turn"
+        : "";
     this._syncArticleLinkInteractivity(driverActive || viewerSuggestActive);
 
     this.linkNav.setPermissions({
       isDriver: this.isDriver,
       canNavigate: this.canNavigate,
+      isRaceActive: this.isRaceActive,
       isSolo: this.isSolo,
       isBusy,
     });
@@ -412,12 +436,14 @@ export class RaceViewController {
   }
 
   _syncArticleLinkInteractivity(linksInteractive) {
-    if (this._lastSyncedLinkMode === linksInteractive) {
-      return;
-    }
     this._lastSyncedLinkMode = linksInteractive;
     for (const link of this.ownBodyEl.querySelectorAll("a.wiki-link")) {
-      if (linksInteractive) {
+      const lid = link.getAttribute("data-link-id");
+      const isBlocked = Boolean(lid && this.currentLinkStates[lid] === "blocked");
+      if (isBlocked) {
+        link.setAttribute("tabindex", linksInteractive ? "0" : "-1");
+        link.setAttribute("aria-disabled", "true");
+      } else if (linksInteractive) {
         link.setAttribute("tabindex", "0");
         link.removeAttribute("aria-disabled");
       } else {
@@ -455,6 +481,9 @@ export class RaceViewController {
     this.treemap.reset();
 
     clearTraceCache(document.getElementById("minimap-own"));
+    clearTraceCache(document.getElementById("minimap-rival"));
+    const rivalBox = document.getElementById("minimap-rival-box");
+    if (rivalBox) rivalBox.hidden = true;
     this._syncInteractiveControls();
   }
 
@@ -487,16 +516,25 @@ export class RaceViewController {
       const baseTitle = link.getAttribute("data-base-title") || "";
       const state = this.currentLinkStates[lid] || "";
       const suggestion = suggestedByProseId.get(lid) || null;
-      const isVisited = state === "visited";
-      const isDead = !isVisited && state === "dead_end";
-      const isSuggested = Boolean(suggestion);
+      const isBlocked = state === "blocked";
+      const isVisited = !isBlocked && state === "visited";
+      const isDead = !isBlocked && !isVisited && state === "dead_end";
+      const isSuggested = !isBlocked && Boolean(suggestion);
 
+      link.classList.toggle("is-blocked", isBlocked);
       link.classList.toggle("is-visited", isVisited);
       link.classList.toggle("is-dead-end", isDead);
       link.classList.toggle("is-suggested", isSuggested);
+      if (isBlocked) {
+        link.setAttribute("data-blocked", "true");
+        link.setAttribute("aria-disabled", "true");
+      } else {
+        link.removeAttribute("data-blocked");
+      }
 
       const notes = [];
-      if (isVisited) notes.push("Visited");
+      if (isBlocked) notes.push("Claimed by the other team");
+      else if (isVisited) notes.push("Visited");
       else if (isDead) notes.push("Dead end");
       if (isSuggested) notes.push(`Suggested by ${suggestion.suggested_by}`);
 
@@ -584,6 +622,40 @@ export class RaceViewController {
     if (shouldMoveFocusToTitle && document.body.dataset.view === "race") {
       this.ownTitleEl?.focus({ preventScroll: true });
     }
+  }
+
+  handleLinkStatesUpdate(msg) {
+    if (!msg || !this.currentNodeId || msg.node_id !== this.currentNodeId) {
+      return;
+    }
+    this.currentLinkStates = msg.link_states || {};
+    if (Array.isArray(msg.suggestions)) {
+      this.currentSuggestions = msg.suggestions;
+      const validNavIds = new Set(
+        this.currentSuggestions.map((s) => s.nav_link_id || s.clicked_link_id).filter(Boolean)
+      );
+      if (this.toastStackEl) {
+        for (const toast of this.toastStackEl.querySelectorAll("[data-ping-nav-id]")) {
+          const navId = toast.dataset.pingNavId;
+          if (navId && !validNavIds.has(navId)) {
+            toast.remove();
+          }
+        }
+      }
+    }
+    this.applyProseBadges();
+    const linksInteractive =
+      (this.isDriver && this.canNavigate) ||
+      (!this.isDriver && this.isRaceActive && !this.isSolo);
+    this._syncArticleLinkInteractivity(linksInteractive);
+    this.linkNav.updateLinkBadges({
+      linkStates: this.currentLinkStates,
+      suggestions: this.currentSuggestions,
+    });
+    this.treemap.updateLinkBadges({
+      linkStates: this.currentLinkStates,
+      suggestions: this.currentSuggestions,
+    });
   }
 
   handleTeammateLinkPing(msg) {

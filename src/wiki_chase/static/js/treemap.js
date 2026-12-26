@@ -90,6 +90,7 @@ export class TreemapController {
     canHop,
     canSuggest,
     isBusy,
+    isWaitingTurn = () => false,
     onHop,
     onSuggest,
     onActiveSectionChange,
@@ -99,6 +100,7 @@ export class TreemapController {
     this.canHop = canHop || (() => false);
     this.canSuggest = canSuggest || (() => false);
     this.isBusy = isBusy || (() => false);
+    this.isWaitingTurn = isWaitingTurn || (() => false);
     this.onHop = onHop || (() => {});
     this.onSuggest = onSuggest || (() => {});
     this.onActiveSectionChange = onActiveSectionChange || (() => {});
@@ -568,8 +570,9 @@ export class TreemapController {
   syncPermissions() {
     const interactiveL2 = (this.canHop() && !this.isBusy()) || this.canSuggest();
     if (this.activeSectionId) {
-      for (const tileEl of this.tileElsByLinkId.values()) {
-        if (interactiveL2) {
+      for (const [linkId, tileEl] of this.tileElsByLinkId.entries()) {
+        const isBlocked = this.linkStates[linkId] === "blocked";
+        if (interactiveL2 && !isBlocked) {
           tileEl.removeAttribute("aria-disabled");
         } else {
           tileEl.setAttribute("aria-disabled", "true");
@@ -707,9 +710,10 @@ export class TreemapController {
 
     const { link, section } = meta;
     const state = this.linkStates[link.link_id] || "";
-    const isVisited = state === "visited";
-    const isDead = !isVisited && state === "dead_end";
-    const suggestion = this.suggestionByNavId.get(link.link_id) || null;
+    const isBlocked = state === "blocked";
+    const isVisited = !isBlocked && state === "visited";
+    const isDead = !isBlocked && !isVisited && state === "dead_end";
+    const suggestion = !isBlocked ? this.suggestionByNavId.get(link.link_id) || null : null;
     const count = Math.max(1, Number(link.term_count) || 1);
 
     this.inspectorMainEl.textContent = "";
@@ -753,6 +757,12 @@ export class TreemapController {
     countPill.textContent = `×${count} across page`;
     metaWrap.appendChild(countPill);
 
+    if (isBlocked) {
+      const blkPill = document.createElement("span");
+      blkPill.className = "link-state-pill pill-blocked";
+      blkPill.textContent = "⊘ Claimed by the other team";
+      metaWrap.appendChild(blkPill);
+    }
     if (suggestion) {
       const sugPill = document.createElement("span");
       sugPill.className = "link-state-pill pill-suggested";
@@ -773,7 +783,7 @@ export class TreemapController {
 
     const hintEl = document.createElement("span");
     hintEl.className = "tm-inspector-hint";
-    hintEl.textContent = this._actionHintText();
+    hintEl.textContent = isBlocked ? "Unavailable" : this._actionHintText();
     metaWrap.appendChild(hintEl);
 
     topRow.append(titleWrap, metaWrap);
@@ -822,7 +832,11 @@ export class TreemapController {
       return;
     }
 
-    // Level 2: Driver hops (when not busy), Viewer suggests, read-only inspects
+    // Level 2: blocked tiles are inspect-only; Driver hops (when not busy), Viewer suggests
+    if (this.linkStates[linkId] === "blocked") {
+      this.inspectTile(linkId, { triggerPeek: true });
+      return;
+    }
     if (this.canHop()) {
       if (this.isBusy()) return;
       this.cancelPendingPeek();
@@ -843,6 +857,9 @@ export class TreemapController {
     }
     if (this.canSuggest()) {
       return "Click to suggest";
+    }
+    if (this.isWaitingTurn()) {
+      return "Wait for your turn";
     }
     return "Inspect only";
   }
@@ -1095,16 +1112,18 @@ export class TreemapController {
 
   _tileStateClasses(linkId) {
     const state = this.linkStates[linkId] || "";
-    const isVisited = state === "visited";
-    const isDead = !isVisited && state === "dead_end";
-    const suggestion = this.suggestionByNavId.get(linkId) || null;
+    const isBlocked = state === "blocked";
+    const isVisited = !isBlocked && state === "visited";
+    const isDead = !isBlocked && !isVisited && state === "dead_end";
+    const suggestion = !isBlocked ? this.suggestionByNavId.get(linkId) || null : null;
     const isSuggested = Boolean(suggestion);
     const isLocated = this.locatedLinkId === linkId;
     const isSelected = Boolean(this.activeSectionId && this.selectedTileId === linkId);
-    return { isVisited, isDead, isSuggested, suggestion, isLocated, isSelected };
+    return { isBlocked, isVisited, isDead, isSuggested, suggestion, isLocated, isSelected };
   }
 
-  _stateGlyphString({ isSuggested, isVisited, isDead }) {
+  _stateGlyphString({ isBlocked, isSuggested, isVisited, isDead }) {
+    if (isBlocked) return "⊘";
     const parts = [];
     if (isSuggested) parts.push("★");
     if (isVisited) parts.push("↺");
@@ -1132,7 +1151,7 @@ export class TreemapController {
   }
 
   _buildTileAriaLabel(link, section) {
-    const { isVisited, isDead, suggestion } = this._tileStateClasses(link.link_id);
+    const { isBlocked, isVisited, isDead, suggestion } = this._tileStateClasses(link.link_id);
     const count = Math.max(1, Number(link.term_count) || 1);
     const parts = [link.label];
     if (
@@ -1143,6 +1162,7 @@ export class TreemapController {
     }
     parts.push(`${count} ${count === 1 ? "mention" : "mentions"}`);
     parts.push(`in ${section.title}`);
+    if (isBlocked) parts.push("claimed by the other team, unavailable");
     if (suggestion) parts.push(`suggested by ${suggestion.suggested_by}`);
     if (isVisited) parts.push("visited");
     else if (isDead) parts.push("dead end");
@@ -1436,7 +1456,7 @@ export class TreemapController {
         link.link_id === this.rovingTileId ? "0" : "-1"
       );
       tileGroup.setAttribute("aria-label", this._buildTileAriaLabel(link, section));
-      if (!interactive) {
+      if (!interactive || st.isBlocked) {
         tileGroup.setAttribute("aria-disabled", "true");
       }
 
@@ -1471,6 +1491,7 @@ export class TreemapController {
   _tileClassList(hueIdx, tier, st, isLevel2) {
     const classes = ["tm-tile", `tm-hue-${hueIdx}`, `tm-tier-${tier}`];
     if (isLevel2) classes.push("tm-tile-l2");
+    if (st.isBlocked) classes.push("is-blocked");
     if (st.isVisited) classes.push("is-visited");
     if (st.isDead) classes.push("is-dead-end");
     if (st.isSuggested) classes.push("is-suggested");
@@ -1480,17 +1501,24 @@ export class TreemapController {
   }
 
   _patchTileStates() {
+    const interactiveL2 = (this.canHop() && !this.isBusy()) || this.canSuggest();
     for (const [linkId, tileEl] of this.tileElsByLinkId.entries()) {
       const meta = this.tileMetaByLinkId.get(linkId);
       if (!meta) continue;
       const st = this._tileStateClasses(linkId);
       const glyph = this._stateGlyphString(st);
+      tileEl.classList.toggle("is-blocked", st.isBlocked);
       tileEl.classList.toggle("is-visited", st.isVisited);
       tileEl.classList.toggle("is-dead-end", st.isDead);
       tileEl.classList.toggle("is-suggested", st.isSuggested);
       tileEl.classList.toggle("is-located", st.isLocated);
       if (this.activeSectionId) {
         tileEl.setAttribute("aria-label", this._buildTileAriaLabel(meta.link, meta.section));
+        if (interactiveL2 && !st.isBlocked) {
+          tileEl.removeAttribute("aria-disabled");
+        } else {
+          tileEl.setAttribute("aria-disabled", "true");
+        }
       }
       const metaText = tileEl.querySelector(".tm-tile-meta");
       if (metaText) {

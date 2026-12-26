@@ -2450,9 +2450,19 @@ progress.hop-progress:indeterminate::-moz-progress-bar {
   transition: background-color 120ms ease, border-color 120ms ease;
 }
 
-.link-nav-ping-btn:hover {
+.link-nav-ping-btn:hover:not(:disabled) {
   background: #fde68a;
   border-color: #d97706;
+}
+
+.link-nav-item.is-blocked .link-nav-hop-btn:disabled,
+.link-nav-ping-btn:disabled {
+  background: var(--bg-subtle);
+  border-color: var(--border-default);
+  color: var(--text-muted);
+  opacity: 0.72;
+  text-decoration: line-through;
+  cursor: not-allowed;
 }
 
 .link-nav-item.is-suggested .link-nav-ping-btn {
@@ -4241,11 +4251,40 @@ mark.target-word-mark.is-active-match {
   stroke-width: 2.2;
 }
 
-.treemap-view .tm-tile.is-located .tm-tile-rect {
+/* Scorched-Earth Blocked Tiles (both Sections & Monochrome — placed BEFORE .is-located & :focus-visible) */
+.treemap-view .tm-tile.is-blocked {
+  cursor: not-allowed;
+}
+
+.treemap-view .tm-tile.is-blocked .tm-tile-rect,
+.treemap-view.tm-mode-mono .tm-tile.is-blocked .tm-tile-rect {
+  fill: #e2e8f0;
+  stroke: #475569;
+  stroke-width: 1.25;
+  stroke-dasharray: 4 3;
+  stroke-opacity: 1;
+}
+
+.treemap-view .tm-tile.is-blocked .tm-tile-label,
+.treemap-view.tm-mode-mono .tm-tile.is-blocked .tm-tile-label {
+  fill: #334155;
+  text-decoration: line-through;
+}
+
+.treemap-view .tm-tile.is-blocked .tm-tile-meta,
+.treemap-view .tm-tile.is-blocked .tm-tile-glyph,
+.treemap-view.tm-mode-mono .tm-tile.is-blocked .tm-tile-meta,
+.treemap-view.tm-mode-mono .tm-tile.is-blocked .tm-tile-glyph {
+  fill: #334155;
+}
+
+.treemap-view .tm-tile.is-located .tm-tile-rect,
+.treemap-view.tm-mode-mono .tm-tile.is-located .tm-tile-rect {
   fill: var(--locate-bg);
   stroke: var(--goal-text-light);
   stroke-width: 2.8;
   stroke-dasharray: none;
+  stroke-opacity: 1;
   animation: tm-locate-pulse 0.85s ease-in-out 3;
 }
 
@@ -4274,7 +4313,9 @@ mark.target-word-mark.is-active-match {
 
 .treemap-view .tm-section:focus-visible .tm-section-frame,
 .treemap-view .tm-tile:focus-visible .tm-tile-rect,
-.treemap-view .tm-tile:is(.is-visited, .is-dead-end, .is-suggested, .is-located, .is-selected):focus-visible .tm-tile-rect {
+.treemap-view.tm-mode-mono .tm-tile:focus-visible .tm-tile-rect,
+.treemap-view .tm-tile:is(.is-blocked, .is-visited, .is-dead-end, .is-suggested, .is-located, .is-selected):focus-visible .tm-tile-rect,
+.treemap-view.tm-mode-mono .tm-tile:is(.is-blocked, .is-visited, .is-dead-end, .is-suggested, .is-located, .is-selected):focus-visible .tm-tile-rect {
   stroke: #0f172a;
   stroke-width: 3;
   stroke-dasharray: none;
@@ -4416,6 +4457,255 @@ mark.target-word-mark.is-active-match {
 
 .tm-inspector-desc.is-empty {
   visibility: hidden;
+}
+
+/* ==========================================================================
+   Team Chess Mode (Spec 011 — Clocks, Turn Banner, Open Board & Blocked Links)
+   ========================================================================== */
+
+.lobby-kicker-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.mode-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.14rem 0.55rem;
+  border-radius: var(--radius-pill);
+  background: var(--chrome-bg);
+  color: var(--chrome-text);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+/* Dual HUD Chess Clocks */
+.chess-clocks {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.chess-clock-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: var(--radius-sm);
+  background: var(--chrome-surface);
+  border: 1.5px solid var(--chrome-border);
+  color: var(--chrome-secondary);
+  font-size: 0.8rem;
+  line-height: 1.2;
+}
+
+.chess-clock-turn-mark {
+  font-size: 0.65rem;
+  opacity: 0.25;
+  color: var(--chrome-muted);
+}
+
+.chess-clock-low-mark {
+  font-size: 0.78rem;
+  line-height: 1;
+  color: #fef2f2;
+}
+
+.chess-clock-team {
+  max-width: 7rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.chess-clock-time {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  font-size: 0.88rem;
+  color: var(--chrome-text);
+}
+
+.chess-clock-pill.is-active-turn {
+  background: var(--chrome-elevated);
+  border-color: var(--goal-border-light);
+  color: var(--chrome-text);
+  box-shadow: 0 0 0 1px var(--goal-border-light);
+}
+
+.chess-clock-pill.is-active-turn .chess-clock-turn-mark {
+  opacity: 1;
+  color: var(--goal-border-light);
+}
+
+.chess-clock-pill.is-low-time {
+  border-color: #f87171;
+  background: #450a0a;
+  color: #fecaca;
+}
+
+.chess-clock-pill.is-low-time .chess-clock-time,
+.chess-clock-pill.is-low-time .chess-clock-turn-mark {
+  color: #fef2f2;
+}
+
+/* Slim Chess Turn & Final Move Banner */
+.chess-turn-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 1rem;
+  padding: 0.42rem 1rem;
+  border-bottom: 1px solid var(--border-default);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-size: 0.85rem;
+  line-height: 1.35;
+}
+
+.chess-turn-primary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.chess-turn-indicator {
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.chess-turn-sub {
+  color: var(--text-secondary);
+}
+
+.chess-turn-last-move {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 34rem;
+}
+
+.chess-turn-banner.is-own-turn {
+  background: var(--team-a-soft);
+  border-bottom-color: #93c5fd;
+  color: #1e3a8a;
+}
+
+.chess-turn-banner.is-own-turn .chess-turn-sub,
+.chess-turn-banner.is-own-turn .chess-turn-last-move {
+  color: #1e40af;
+}
+
+.chess-turn-banner.is-waiting {
+  background: var(--bg-subtle);
+  border-bottom-color: var(--border-default);
+  color: var(--text-primary);
+}
+
+.chess-turn-banner.is-final-move {
+  background: var(--goal-bg-light);
+  border-bottom-color: var(--goal-border-light);
+  color: #78350f;
+}
+
+.chess-turn-banner.is-final-move .chess-turn-sub,
+.chess-turn-banner.is-final-move .chess-turn-last-move {
+  color: #92400e;
+}
+
+/* Open Board live rival Trace panel inside minimap */
+.minimap-rival-box {
+  margin-top: 0.5rem;
+  border-top: 1px dashed var(--border-default);
+  padding-top: 0.45rem;
+}
+
+.minimap-panel:has(.minimap-rival-box:not([hidden])) .minimap-svg-host {
+  max-height: 92px;
+}
+
+.open-board-pill {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-pill);
+  padding: 0.08rem 0.5rem;
+}
+
+.reveal-outcome-detail {
+  margin: 0.2rem 0 0;
+  font-size: 0.98rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* Scorched-Earth Blocked Links (WCAG 2.2 AA, non-color cues across prose & Page Links) */
+.wiki-content a.wiki-link.is-blocked:not(.is-located) {
+  color: var(--text-secondary);
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+  background: rgba(100, 116, 139, 0.14);
+  border-radius: 3px;
+  padding: 0 0.2rem;
+  cursor: not-allowed;
+}
+
+.wiki-content a.wiki-link.is-blocked::after {
+  content: " ⊘";
+  content: " ⊘" / ", claimed by the other team";
+  font-size: 0.78em;
+  text-decoration: none;
+  display: inline-block;
+  margin-left: 0.12rem;
+  color: var(--text-secondary);
+}
+
+.wiki-content a.wiki-link.is-blocked:not(.is-located):hover,
+.wiki-content.viewer-suggestable a.wiki-link.is-blocked:not(.is-located):hover {
+  color: var(--text-secondary);
+  background: rgba(100, 116, 139, 0.2);
+}
+
+.link-nav-item.is-blocked {
+  background: rgba(100, 116, 139, 0.08);
+}
+
+.link-nav-item.is-blocked .link-nav-label {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+.link-state-pill.pill-blocked {
+  background: #e2e8f0;
+  color: #334155;
+  border: 1px solid #94a3b8;
+  font-weight: 600;
+}
+
+@media (max-width: 767px) {
+  .chess-clock-team {
+    max-width: 4.5rem;
+  }
+
+  .chess-turn-banner {
+    padding: 0.35rem 0.65rem;
+    font-size: 0.8rem;
+  }
+
+  .chess-turn-last-move {
+    max-width: 100%;
+    white-space: normal;
+  }
 }
 
 @media (max-width: 480px) {
