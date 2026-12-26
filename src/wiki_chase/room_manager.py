@@ -51,12 +51,17 @@ _ACTIVE_TEAM_PHASES = frozenset(
 
 
 class RoomError(Exception):
-    """Structured domain error returned cleanly to clients."""
+    """Structured domain error returned cleanly to clients.
 
-    def __init__(self, code: str, message: str) -> None:
+    ``clock_resynced`` marks chess errors raised after the active clock was paused and
+    resumed, so callers know every client must re-anchor its clock display.
+    """
+
+    def __init__(self, code: str, message: str, *, clock_resynced: bool = False) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.clock_resynced = clock_resynced
 
 
 def _pick_error(exc: WikiClientError) -> RoomError:
@@ -949,7 +954,9 @@ class RoomManager:
         except (TimeoutError, WikiClientError) as exc:
             if room.is_chess and pause_monotonic is not None:
                 self._resume_chess_clock_after_pause(room, pause_monotonic)
-            raise RoomError("WIKI_FETCH_FAILED", error_message) from exc
+            raise RoomError(
+                "WIKI_FETCH_FAILED", error_message, clock_resynced=room.is_chess
+            ) from exc
         except BaseException:
             if room.is_chess and pause_monotonic is not None and room.chess_move_in_flight:
                 self._resume_chess_clock_after_pause(room, pause_monotonic)
@@ -1366,6 +1373,10 @@ class RoomManager:
                         room.node_articles.clear()
 
             committed = True
+        except RoomError as exc:
+            # Any error after the fetch follows a clock pause; clients must re-anchor.
+            exc.clock_resynced = room.is_chess
+            raise
         finally:
             if (
                 not committed
@@ -1446,6 +1457,7 @@ class RoomManager:
 
         pause_monotonic: float | None = time.monotonic() if room.is_chess else None
         ancestor_article = room.node_articles.get(found_ancestor.node_id)
+        fetched = ancestor_article is None
         if ancestor_article is None:
             ancestor_article, pause_monotonic = await self._fetch_article_with_chess_pause(
                 room,
@@ -1521,6 +1533,10 @@ class RoomManager:
                         )
                     )
             committed = True
+        except RoomError as exc:
+            # Only a fetched ancestor paused the clock; cached rollbacks change nothing.
+            exc.clock_resynced = room.is_chess and fetched
+            raise
         finally:
             if (
                 not committed

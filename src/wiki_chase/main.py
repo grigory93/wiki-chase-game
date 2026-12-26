@@ -202,6 +202,36 @@ def _parse_ws_json(
     return parsed, None
 
 
+async def _resync_after_chess_move_error(
+    exc: RoomError,
+    code: str,
+    player_id: str,
+    room_manager: RoomManager,
+    ws_manager: RoomConnectionManager,
+) -> bool:
+    """Re-anchor clients after a chess move failed post-pause.
+
+    Errors raised before any clock pause (wrong role, out of turn, invalid link) change
+    no shared state, so they are reported only to the sender. Returns True when the
+    error must be swallowed because the failed move already ended the match.
+    """
+    if not exc.clock_resynced:
+        return False
+    try:
+        room = room_manager.get_room(code)
+    except RoomError:
+        return False
+    await ws_manager.broadcast_room_state(room)
+    if room.phase == RoomPhase.REVEAL:
+        return exc.code == "LINK_BLOCKED"
+    if exc.code == "LINK_BLOCKED":
+        sender = room.players.get(player_id)
+        if sender is not None and sender.team_id is not None:
+            await ws_manager.broadcast_link_states_update(room, sender.team_id)
+    ws_manager.schedule_chess_flag_timer(code)
+    return False
+
+
 async def _dispatch_ws_message(
     msg_type: str,
     raw: dict[str, Any],
@@ -284,22 +314,8 @@ async def _dispatch_ws_message(
         try:
             result = await room_manager.navigate(code, player_id, expected_node_id, link_id)
         except RoomError as exc:
-            try:
-                err_room = room_manager.get_room(code)
-            except RoomError:
-                err_room = None
-            if err_room is not None and err_room.is_chess:
-                if err_room.phase == RoomPhase.REVEAL:
-                    await ws_manager.broadcast_room_state(err_room)
-                    if exc.code == "LINK_BLOCKED":
-                        return
-                elif err_room.phase == RoomPhase.RACING and not err_room.chess_move_in_flight:
-                    await ws_manager.broadcast_room_state(err_room)
-                    if exc.code == "LINK_BLOCKED":
-                        sender = err_room.players.get(player_id)
-                        if sender is not None and sender.team_id is not None:
-                            await ws_manager.broadcast_link_states_update(err_room, sender.team_id)
-                    ws_manager.schedule_chess_flag_timer(code)
+            if await _resync_after_chess_move_error(exc, code, player_id, room_manager, ws_manager):
+                return
             raise
         room = room_manager.get_room(code)
         await ws_manager.broadcast_room_state(room)
@@ -330,19 +346,9 @@ async def _dispatch_ws_message(
         target_ancestor_id = str(raw_ancestor)[:64] if raw_ancestor else None
         try:
             rb = await room_manager.rollback(code, player_id, expected_node_id, target_ancestor_id)
-        except RoomError:
-            try:
-                err_room = room_manager.get_room(code)
-            except RoomError:
-                err_room = None
-            if (
-                err_room is not None
-                and err_room.is_chess
-                and err_room.phase == RoomPhase.RACING
-                and not err_room.chess_move_in_flight
-            ):
-                await ws_manager.broadcast_room_state(err_room)
-                ws_manager.schedule_chess_flag_timer(code)
+        except RoomError as exc:
+            if await _resync_after_chess_move_error(exc, code, player_id, room_manager, ws_manager):
+                return
             raise
         room = room_manager.get_room(code)
         await ws_manager.broadcast_room_state(room)

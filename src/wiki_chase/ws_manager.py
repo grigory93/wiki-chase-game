@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 SUPERSEDED_CLOSE_CODE = 4001
 MAX_WS_UNJOINED_PER_ROOM = 8
 MAX_WS_UNJOINED_GLOBAL = 24
+_CHESS_IN_FLIGHT_POLL_SECONDS = 0.25
 
 _SCROLL_ALLOWED_PHASES = frozenset(
     {RoomPhase.RACING, RoomPhase.WINNER_DECLARED, RoomPhase.FINISHED_CONTINUE}
@@ -669,10 +670,14 @@ class RoomConnectionManager:
                 if (
                     not current_room.is_chess
                     or current_room.phase != RoomPhase.RACING
-                    or current_room.chess_move_in_flight
                     or current_room.chess_active_turn is None
                 ):
                     return
+                if current_room.chess_move_in_flight:
+                    # The clock is frozen during a fetch; keep watching so a failed move
+                    # (expected or not) never leaves the turn without a flag timer.
+                    await asyncio.sleep(_CHESS_IN_FLIGHT_POLL_SECONDS)
+                    continue
                 remaining_ms = self._rooms.effective_chess_remaining_ms(
                     current_room, current_room.chess_active_turn
                 )

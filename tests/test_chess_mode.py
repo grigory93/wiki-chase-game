@@ -1060,3 +1060,173 @@ def test_non_chess_room_state_has_null_chess_field() -> None:
             state = ws.receive_json()
             assert state["type"] == "room_state"
             assert state["chess"] is None
+
+
+# ---------------------------------------------------------------------------
+# Code-review regression tests (flag timer survival, resync scoping, pruning)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_flag_timer_survives_unexpected_fetch_error() -> None:
+    from wiki_chase.ws_manager import RoomConnectionManager
+
+    class BoomWiki(FakeWikiClient):
+        async def fetch_article(self, title: str) -> Any:
+            if title == "Switzerland":
+                await asyncio.sleep(0.3)
+                raise RuntimeError("parser blew up")
+            return await super().fetch_article(title)
+
+    mgr = _make_manager(BoomWiki())
+    ws_mgr = RoomConnectionManager(room_manager=mgr)
+    code, drivers, _ = await _start_chess_match(mgr)
+    room = mgr.get_room(code)
+    first = room.chess_first_mover
+    assert first is not None
+    room.teams[first].chess_remaining_ms = 200
+    ws_mgr.schedule_chess_flag_timer(code)
+
+    node = room.teams[first].current_node_id or ""
+    art = room.node_articles[node]
+    with pytest.raises(RuntimeError):
+        await mgr.navigate(code, drivers[first], node, _link_id_for(art, "Switzerland"))
+
+    # The timer woke mid-fetch, kept polling, and still flags once the clock hits 0.
+    await asyncio.sleep(0.6)
+    assert room.phase == RoomPhase.REVEAL
+    assert room.chess_outcome == "win_on_time"
+    assert room.winner_team_id == mgr.other_team_id(first)
+    await ws_mgr.cancel_all_tasks()
+
+
+@pytest.mark.asyncio
+async def test_only_post_pause_move_errors_resync_the_room() -> None:
+    from wiki_chase.main import _dispatch_ws_message, _SimpleRateLimiter
+    from wiki_chase.ws_manager import RoomConnectionManager
+
+    wiki = FakeWikiClient()
+    mgr = _make_manager(wiki)
+    ws_mgr = RoomConnectionManager(room_manager=mgr)
+    broadcasts: list[str] = []
+
+    async def counting_broadcast(room: Any, exclude_player_id: str | None = None) -> None:
+        broadcasts.append(room.phase.value)
+
+    ws_mgr.broadcast_room_state = counting_broadcast  # type: ignore[method-assign]
+    code, drivers, viewers = await _start_chess_match(mgr, with_viewers=True)
+    room = mgr.get_room(code)
+    first = room.chess_first_mover
+    assert first is not None
+    second = mgr.other_team_id(first)
+    node = room.teams[first].current_node_id or ""
+    link_id = _link_id_for(room.node_articles[node], "Switzerland")
+
+    async def send(player_id: str, expected: str) -> RoomError:
+        with pytest.raises(RoomError) as exc_info:
+            await _dispatch_ws_message(
+                msg_type="navigate",
+                raw={"type": "navigate", "expected_node_id": expected, "link_id": link_id},
+                code=code,
+                player_id=player_id,
+                room_manager=mgr,
+                ws_manager=ws_mgr,
+                websocket=None,  # type: ignore[arg-type]
+                pick_limiter=_SimpleRateLimiter(max_requests=100, window_seconds=60.0),
+                action_limiter=_SimpleRateLimiter(max_requests=100, window_seconds=60.0),
+            )
+        return exc_info.value
+
+    # Cheap rejections (no clock pause) stay private to the sender.
+    assert (await send(viewers[first], node)).code == "NOT_DRIVER"
+    second_node = room.teams[second].current_node_id or ""
+    assert (await send(drivers[second], second_node)).code == "NOT_YOUR_TURN"
+    assert broadcasts == []
+
+    # A failed fetch paused and resumed the clock, so every client must re-anchor.
+    wiki.fail_on_titles.add("Switzerland")
+    err = await send(drivers[first], node)
+    assert err.code == "WIKI_FETCH_FAILED"
+    assert err.clock_resynced is True
+    assert broadcasts == ["RACING"]
+    await ws_mgr.cancel_all_tasks()
+
+
+@pytest.mark.asyncio
+async def test_redirect_bounce_prunes_the_bouncing_teams_stale_suggestion() -> None:
+    pages = {
+        "Start": ["Hub", "AliasHub", "Other"],
+        "Hub": ["Start", "Target"],
+        "Other": ["Start", "Target"],
+        "Target": ["Start"],
+    }
+    mgr = _make_manager(FakeWikiClient(pages=pages, redirects={"AliasHub": "Hub"}))
+    code, drivers, viewers = await _start_chess_match(
+        mgr, start_title="Start", target_title="Target", with_viewers=True
+    )
+    room = mgr.get_room(code)
+    first = room.chess_first_mover
+    assert first is not None
+    second = mgr.other_team_id(first)
+    start_art = room.node_articles[room.teams[first].current_node_id or ""]
+    second_node = room.teams[second].current_node_id or ""
+
+    # Second team's Viewer suggests the (not yet known) redirect before the rival claims Hub.
+    alias_lid = _link_id_for(start_art, "AliasHub")
+    assert mgr.suggest_link(code, viewers[second], second_node, alias_lid) is not None
+    await mgr.navigate(
+        code,
+        drivers[first],
+        room.teams[first].current_node_id or "",
+        _link_id_for(start_art, "Hub"),
+    )
+    assert len(room.teams[second].suggestions) == 1  # alias not yet resolved
+
+    with pytest.raises(RoomError) as exc_info:
+        await mgr.navigate(code, drivers[second], second_node, alias_lid)
+    assert exc_info.value.code == "LINK_BLOCKED"
+    assert exc_info.value.clock_resynced is True
+    assert room.teams[second].suggestions == []
+
+
+@pytest.mark.asyncio
+async def test_finished_first_mover_cannot_suggest_during_final_move() -> None:
+    pages = {
+        "Start": ["BridgeA", "BridgeB"],
+        "BridgeA": ["Target"],
+        "BridgeB": ["Target"],
+        "Target": ["Start"],
+    }
+    mgr = _make_manager(FakeWikiClient(pages=pages))
+    code, drivers, viewers = await _start_chess_match(
+        mgr, start_title="Start", target_title="Target", with_viewers=True
+    )
+    room = mgr.get_room(code)
+    first = room.chess_first_mover
+    assert first is not None
+    second = mgr.other_team_id(first)
+    start_art = room.node_articles[room.teams[first].current_node_id or ""]
+
+    await mgr.navigate(
+        code,
+        drivers[first],
+        room.teams[first].current_node_id or "",
+        _link_id_for(start_art, "BridgeA"),
+    )
+    await mgr.navigate(
+        code,
+        drivers[second],
+        room.teams[second].current_node_id or "",
+        _link_id_for(start_art, "BridgeB"),
+    )
+    bridge_node = room.teams[first].current_node_id or ""
+    await mgr.navigate(
+        code, drivers[first], bridge_node, _link_id_for(room.node_articles[bridge_node], "Target")
+    )
+    assert room.chess_final_move_team_id == second
+
+    target_node = room.teams[first].current_node_id or ""
+    target_art = room.node_articles[target_node]
+    assert (
+        mgr.suggest_link(code, viewers[first], target_node, next(iter(target_art.link_map))) is None
+    )
