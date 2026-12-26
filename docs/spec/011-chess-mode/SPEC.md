@@ -15,7 +15,7 @@
 2. **Late joiners & Driver disconnect:** Existing 2-Team rules apply unchanged — latecomers join the smaller team as Viewer (or Driver if the team has none connected); a disconnected Driver fails over to the next connected teammate while the clock keeps running; a team with zero connected players keeps losing clock time until it reconnects or flags.
 3. **First mover:** Chosen uniformly at random with `secrets.choice` at `COUNTDOWN → RACING`, announced at race start.
 4. **Fischer increment:** Added to the mover's clock only when a move (forward hop or rollback) is **committed** — never on a rejected move, failed fetch, or bounced blocked redirect.
-5. **Concurrency:** While a move's Wikipedia fetch is in flight, the active clock is frozen and further `navigate` / `rollback` frames are rejected with `MOVE_IN_PROGRESS`.
+5. **Concurrency:** While a move's Wikipedia fetch is in flight, the active clock is frozen and further `navigate`, `rollback`, and `handoff_driver` frames are rejected with `MOVE_IN_PROGRESS`.
 
 ---
 
@@ -67,10 +67,12 @@ uv run uvicorn wiki_chase.main:app --reload --port 8000
 
 ```text
 src/wiki_chase/
-├── models.py          # GameMode.TWO_TEAM_CHESS, ChessTimeControl, ChessVisibility, ChessOutcome, CreateRoomRequest fields, TeamState chess fields
-├── room_manager.py    # Room.is_two_team / is_chess, turn engine, Fischer clocks, capped fetch pause, Scorched-Earth claims, redirect bounce, endgame rules, play_again reset
+├── config.py          # Chess fetch timeout (chess_fetch_timeout_seconds) and per-turn pause-refund cap (chess_max_pause_refund_ms_per_turn)
+├── models.py          # GameMode.TWO_TEAM_CHESS, TeamId.other, ChessTimeControl, ChessVisibility, ChessOutcome, CreateRoomRequest fields, TeamState chess fields
+├── chess_rules.py     # NEW: pure chess domain logic — clocks, pause/refund cap, Scorched-Earth claims, redirect cache cap, turn commit, stalemate & endgame resolution
+├── room_manager.py    # Room.is_two_team / is_chess, move/rollback fetch orchestration, play_again reset (delegating chess rules to chess_rules.py)
 ├── ws_manager.py      # room_state.chess projection (Fog vs Open), "blocked" link state, link_states_update fan-out, flag timer, chess alert suppression
-├── main.py            # POST /api/rooms chess config; WS dispatch errors (NOT_YOUR_TURN, MOVE_IN_PROGRESS, LINK_BLOCKED)
+├── main.py            # POST /api/rooms chess config; WS dispatch errors (NOT_YOUR_TURN, MOVE_IN_PROGRESS, LINK_BLOCKED) & scoped post-pause resync
 ├── awards.py          # Chess-aware Winner award detail (moves + clock); no Winner award on draws
 ├── templates/
 │   ├── index.html     # "Team chess" mode radio + Time Control & Board controls
@@ -79,8 +81,9 @@ src/wiki_chase/
     ├── css/styles.css # Clocks, active/low-time states, banner, blocked link styling (Article / Page Links / Treemap)
     └── js/
         ├── chess_clock.js  # NEW: DOM-free clock formatting + local interpolation (importable by node --test)
+        ├── chess_hud.js    # NEW: ChessHudController — dual clocks, Turn / Final Move banner, tab title, lobby mode badge
         ├── landing.js      # Mode-dependent fields; submit chess_time_control & chess_visibility
-        ├── app.js          # room_state.chess hydration, clock ticker, Turn Banner, tab title, Open telemetry, Reveal Draw/Time; is-two-team mode checks
+        ├── app.js          # room_state.chess wiring, Open telemetry, Reveal Draw/Time; is-two-team mode checks
         ├── race.js         # isRaceActive vs canDriverAct split, link_states_update handling, blocked-link guards
         ├── link_nav.js     # Blocked row badge + disabled Hop/Suggest
         ├── treemap.js      # Blocked tile styling, aria-disabled, inspector badge, activation guard
@@ -138,7 +141,7 @@ tests/
 ### 6.2 Turn Engine & Fischer Clocks (`room_manager.py`, `ws_manager.py`)
 
 1. **State.**
-   - `Room`: `chess_time_control`, `chess_visibility`, `chess_first_mover`, `chess_active_turn`, `chess_turn_number` (full-move number as in chess notation: starts at 1, +1 each time the turn returns to the first mover), `chess_turn_started_monotonic`, `chess_clock_paused_at_monotonic` (non-null only during a move fetch), `chess_move_in_flight`, `chess_final_move_team_id`, `chess_last_move` (`{team_id, kind: "move"|"rollback", steps, move_number, canonical_title, display_title}`), `chess_outcome`, `shared_resolved_redirects: dict[str, str]` (room-wide redirect cache; public Wikipedia data).
+   - `Room`: `chess_time_control`, `chess_visibility`, `chess_first_mover`, `chess_active_turn`, `chess_turn_number` (full-move number as in chess notation: starts at 1, +1 each time the turn returns to the first mover), `chess_turn_started_monotonic`, `chess_clock_paused_at_monotonic` (non-null only during a move fetch), `chess_turn_pause_refunded_ms` (cumulative pause time refunded on the current turn), `chess_move_in_flight`, `chess_final_move_team_id`, `chess_last_move` (`{team_id, kind: "move"|"rollback", steps, move_number, canonical_title, display_title}`), `chess_outcome`, `shared_resolved_redirects: dict[str, str]` (room-wide redirect cache; public Wikipedia data, bounded to `2,000` entries).
    - `TeamState`: `chess_remaining_ms: int | None`, `claimed_canonical_titles: set[str]` (never contains Start/Target).
 
 2. **Race start.** Both clocks = initial ms; reset claims, redirect cache, last move, final-move team, outcome; pick first mover; `turn_number = 1`; start turn; schedule flag timer.
@@ -150,14 +153,14 @@ tests/
    2. If effective remaining ≤ 0 → flag loss (§6.3) and stop.
    3. Validate node/link/ancestor. **Fast blocked check** (navigate): if the link's normalized target, or its cached redirect, is in the rival's claims → `LINK_BLOCKED`, no turn/clock change.
    4. Freeze clock (`move_in_flight = True`, `paused_at = now`), suspend flag timer.
-   5. Fetch with a **15 s cap** (`asyncio.wait_for`). Timeout or `WikiClientError` → shift turn start forward by the pause length (zero time lost), clear flight/pause, reschedule timer, raise `WIKI_FETCH_FAILED`; turn kept.
+   5. Fetch with a **15 s cap** (`Settings.chess_fetch_timeout_seconds`, via `asyncio.wait_for`). Timeout or `WikiClientError` → shift turn start forward by the pause length up to the **30 s per-turn pause-refund cap** (`Settings.chess_max_pause_refund_ms_per_turn`, preventing repeated failed/bounced fetches from stalling a clock indefinitely), clear flight/pause, reschedule timer, raise `WIKI_FETCH_FAILED`; turn kept.
    6. Re-validate phase and turn after the await.
-   7. **Redirect bounce** (navigate): cache `raw_norm → next_norm` in `shared_resolved_redirects`. If `next_norm` (not Start/Target) is rival-claimed → resume clock with zero time lost, push `link_states_update` to the active team, run the stalemate check (§6.3), then raise `LINK_BLOCKED`:
+   7. **Redirect bounce** (navigate): cache `raw_norm → next_norm` in `shared_resolved_redirects` (up to `2,000` entries). If `next_norm` (not Start/Target) is rival-claimed → resume clock (subject to the 30 s per-turn refund cap), push `link_states_update` to the active team, run the stalemate check (§6.3), then raise `LINK_BLOCKED`:
       - Fog: `"That link leads to an unavailable page. Pick another move."` (no title)
       - Open: `"That link leads to {display_title}, claimed by {rival}."`
    8. **Commit:** deduct turn time up to the pause point, add increment; apply the existing node/trace mutation (rollback of any depth = `total_moves += 1`, `rollback_count += 1`); on forward hop add `next_norm` to own claims unless Start/Target (claims are never removed); prune rival suggestions now targeting a claimed page; set `chess_last_move`; clear flight/pause; evaluate endgame / handoff (§6.3).
 
-5. **Flag timer.** One per-room task sleeps for the active team's effective remaining time whenever `RACING` and not in flight. On wake: exit if in flight; if remaining ≤ 0 → flag loss and broadcast `room_state`.
+5. **Flag timer.** One per-room task sleeps for the active team's effective remaining time whenever `RACING`. If it wakes while `chess_move_in_flight` is true, it polls briefly (`0.25 s`) instead of exiting so an unexpected fetch failure cannot silently strand a clock at `0:00`; once clear, if remaining ≤ 0 → flag loss and broadcast `room_state`.
 
 ### 6.3 Blocking, Endgame & Draw Rules
 
@@ -326,4 +329,4 @@ def effective_chess_remaining_ms(room: Room, team_id: TeamId) -> int:
 
 ## 13. Resolved Decisions (review of 2026-12-26)
 
-Preset names follow chess convention · default `Rapid 5+5` · Final Move with no legal moves → first mover wins · all drama alerts (incl. `match_point`) suppressed in Chess · one full-move counter · all 2-team checks via `is_two_team` · 15 s fetch-pause cap · move limit → Draw · draws shown simply as `Draw`, no draw award · DOM-free `chess_clock.js` · `shared_resolved_redirects` · Final Move visibility and Open-board pick authorship accepted · Host-disconnect risk noted · HTTP and WebSocket changes approved.
+Preset names follow chess convention · default `Rapid 5+5` · Final Move with no legal moves → first mover wins · all drama alerts (incl. `match_point`) suppressed in Chess · one full-move counter · all 2-team checks via `is_two_team` · 15 s fetch-pause cap (`Settings.chess_fetch_timeout_seconds`) · 30 s per-turn pause-refund cap (`Settings.chess_max_pause_refund_ms_per_turn`) · `handoff_driver` rejected with `MOVE_IN_PROGRESS` during an in-flight chess fetch · `shared_resolved_redirects` bounded to 2,000 entries · flag timer polls during in-flight fetches instead of exiting · move limit → Draw · draws shown simply as `Draw`, no draw award · DOM-free `chess_clock.js` + `chess_hud.js` HUD controller + `chess_rules.py` domain module · Final Move visibility and Open-board pick authorship accepted · Host-disconnect risk noted · HTTP and WebSocket changes approved.
