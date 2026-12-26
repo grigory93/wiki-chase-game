@@ -5,12 +5,36 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class GameMode(StrEnum):
     TWO_TEAM = "two_team"
+    TWO_TEAM_CHESS = "two_team_chess"
     SOLO = "solo"
+
+
+class ChessTimeControl(StrEnum):
+    BLITZ_3_3 = "blitz_3_3"
+    RAPID_5_5 = "rapid_5_5"
+    RAPID_10_10 = "rapid_10_10"
+    CLASSICAL_20_20 = "classical_20_20"
+
+
+class ChessVisibility(StrEnum):
+    FOG = "fog"
+    OPEN = "open"
+
+
+ChessOutcome = Literal["win", "win_on_time", "draw"]
+
+# (initial_ms, increment_ms) per Fischer chess preset
+CHESS_TIME_CONTROLS: dict[ChessTimeControl, tuple[int, int]] = {
+    ChessTimeControl.BLITZ_3_3: (180_000, 3_000),
+    ChessTimeControl.RAPID_5_5: (300_000, 5_000),
+    ChessTimeControl.RAPID_10_10: (600_000, 10_000),
+    ChessTimeControl.CLASSICAL_20_20: (1_200_000, 20_000),
+}
 
 
 class RoomPhase(StrEnum):
@@ -29,6 +53,10 @@ class TeamId(StrEnum):
     A = "A"
     B = "B"
 
+    @property
+    def other(self) -> TeamId:
+        return TeamId.B if self is TeamId.A else TeamId.A
+
 
 class NodeStatus(StrEnum):
     ACTIVE = "active"
@@ -42,6 +70,21 @@ class CreateRoomRequest(BaseModel):
 
     mode: GameMode = GameMode.TWO_TEAM
     time_limit_seconds: int | None = Field(default=None, ge=60, le=7200)
+    chess_time_control: ChessTimeControl | None = None
+    chess_visibility: ChessVisibility | None = None
+
+    @model_validator(mode="after")
+    def _normalize_mode_options(self) -> CreateRoomRequest:
+        if self.mode == GameMode.TWO_TEAM_CHESS:
+            if self.chess_time_control is None:
+                self.chess_time_control = ChessTimeControl.RAPID_5_5
+            if self.chess_visibility is None:
+                self.chess_visibility = ChessVisibility.FOG
+            self.time_limit_seconds = None
+        else:
+            self.chess_time_control = None
+            self.chess_visibility = None
+        return self
 
 
 class CreateRoomResponse(BaseModel):
@@ -172,6 +215,8 @@ class TeamState(BaseModel):
     last_move_at_ms: int | None = None
     finished_at_ms: int | None = None
     node_counter: int = 0
+    chess_remaining_ms: int | None = None
+    claimed_canonical_titles: set[str] = Field(default_factory=set)
 
     @property
     def avg_move_ms(self) -> int | None:

@@ -10,6 +10,8 @@
  * - Interactive 32x32px ancestor rollback buttons (WCAG 2.2 AA SC 2.5.8 compliant)
  */
 
+import { formatChessClock } from "./chess_clock.js";
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 const DEAD_EDGE_COLOR = "#6b7280"; // >= 4.8:1 on #ffffff (WCAG SC 1.4.11 >= 3:1)
@@ -1138,17 +1140,29 @@ export function renderRevealView(
 
     const stats = document.createElement("p");
     stats.className = "reveal-tree-stats";
-    const timeLabel =
-      team.finished_at_ms != null
-        ? `Finished in ${formatMs(team.finished_at_ms)}`
-        : "Did not reach target";
+    const isChess = state.mode === "two_team_chess" && Boolean(state.chess);
     const hopWord = team.active_hops === 1 ? "hop" : "hops";
     const moveWord = team.total_moves === 1 ? "move" : "moves";
     const deadWord = team.dead_end_count === 1 ? "dead end" : "dead ends";
-    stats.textContent =
-      `${timeLabel} · ${team.active_hops} ${hopWord} · ` +
-      `${team.total_moves} ${moveWord} · ${team.rollback_count} back · ` +
-      `${team.dead_end_count} ${deadWord}`;
+    if (isChess) {
+      const remMs = state.chess?.clocks_ms?.[tid];
+      const clockPart = typeof remMs === "number" ? `Clock ${formatChessClock(remMs)}` : "Clock —";
+      const finishPart =
+        team.finished_at_ms != null ? "Reached target" : "Did not reach target";
+      stats.textContent =
+        `${finishPart} · ${clockPart} · ${team.total_moves} ${moveWord} · ` +
+        `${team.active_hops} ${hopWord} · ${team.rollback_count} back · ` +
+        `${team.dead_end_count} ${deadWord}`;
+    } else {
+      const timeLabel =
+        team.finished_at_ms != null
+          ? `Finished in ${formatMs(team.finished_at_ms)}`
+          : "Did not reach target";
+      stats.textContent =
+        `${timeLabel} · ${team.active_hops} ${hopWord} · ` +
+        `${team.total_moves} ${moveWord} · ${team.rollback_count} back · ` +
+        `${team.dead_end_count} ${deadWord}`;
+    }
 
     const scrollWrap = document.createElement("div");
     scrollWrap.className = "trace-scroll-wrap";

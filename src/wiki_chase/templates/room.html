@@ -10,6 +10,7 @@
 <body class="room-body" data-room-code="{{ room_code }}" data-view="join">
   <a class="skip-link" id="room-skip-link" href="#room-main">Skip to main content</a>
   <div id="sr-live-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="sr-turn-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
   <header class="site-header room-brand-bar">
     <div class="brand">
       <a href="/" class="brand-identity brand-link">
@@ -57,7 +58,10 @@
     <div class="card card-wide stack-lg">
       <div class="lobby-header">
         <div>
-          <div class="stage-kicker" id="lobby-phase-label">Lobby</div>
+          <div class="lobby-kicker-row">
+            <div class="stage-kicker" id="lobby-phase-label">Lobby</div>
+            <span class="mode-badge" id="lobby-mode-badge" hidden></span>
+          </div>
           <h1 id="lobby-stage-heading" tabindex="-1">Room <code id="lobby-room-code" class="room-code-pill">{{ room_code }}</code></h1>
         </div>
         <div class="lobby-share">
@@ -434,6 +438,22 @@
           <span class="rival-current-page" id="rival-current-page" hidden></span>
           <span class="opp-status-pill" id="rival-status">Active</span>
         </div>
+        <div id="chess-clocks" class="chess-clocks" role="region" aria-label="Chess clocks" hidden>
+          <div class="chess-clock-pill" id="chess-clock-own" role="group" aria-labelledby="chess-clock-own-name">
+            <span class="chess-clock-turn-mark" aria-hidden="true">●</span>
+            <span class="chess-clock-low-mark" id="chess-clock-own-low" aria-hidden="true" hidden>⚠</span>
+            <span class="chess-clock-team" id="chess-clock-own-name">Team A</span>
+            <span class="chess-clock-time" id="chess-clock-own-time" role="timer">5:00</span>
+            <span class="sr-only" id="chess-clock-own-state"></span>
+          </div>
+          <div class="chess-clock-pill" id="chess-clock-rival" role="group" aria-labelledby="chess-clock-rival-name">
+            <span class="chess-clock-turn-mark" aria-hidden="true">●</span>
+            <span class="chess-clock-low-mark" id="chess-clock-rival-low" aria-hidden="true" hidden>⚠</span>
+            <span class="chess-clock-team" id="chess-clock-rival-name">Team B</span>
+            <span class="chess-clock-time" id="chess-clock-rival-time" role="timer">5:00</span>
+            <span class="sr-only" id="chess-clock-rival-state"></span>
+          </div>
+        </div>
         <span class="race-clock" id="race-clock" role="timer" aria-label="Race clock">00:00</span>
         <span class="time-cap-badge" id="hud-time-cap" hidden></span>
         <button
@@ -453,6 +473,16 @@
         </button>
       </div>
     </header>
+
+    <!-- Chess Turn & Final Move Banner -->
+    <div id="chess-turn-banner" class="chess-turn-banner" role="region" aria-label="Turn status" hidden>
+      <div class="chess-turn-primary">
+        <span class="chess-turn-indicator" id="chess-turn-indicator" aria-hidden="true"></span>
+        <strong id="chess-turn-headline"></strong>
+        <span class="chess-turn-sub" id="chess-turn-sub"></span>
+      </div>
+      <div class="chess-turn-last-move" id="chess-turn-last-move" hidden></div>
+    </div>
 
     <!-- Winner Banner (WINNER_DECLARED / FINISHED_CONTINUE) -->
     <div id="winner-banner" class="winner-banner" role="status" aria-live="polite" hidden>
@@ -493,6 +523,27 @@
         <div
           class="trace-inspector trace-inspector-floating"
           id="inspector-own"
+          aria-live="off"
+          hidden
+        ></div>
+      </div>
+      <div class="minimap-box minimap-rival-box" id="minimap-rival-box" hidden>
+        <div class="minimap-box-header">
+          <div class="trace-header-identity">
+            <span class="team-badge team-b-bg" id="minimap-rival-badge">Team B</span>
+            <div class="trace-stats" aria-label="Other team stats">
+              <span class="trace-hops" id="hops-rival-trace">0 hops</span>
+              <span class="trace-detail" id="stats-rival-trace">0 moves · 0 back</span>
+            </div>
+          </div>
+          <span class="open-board-pill">Open board</span>
+        </div>
+        <div class="trace-scroll-wrap">
+          <div class="minimap-svg-host" id="minimap-rival"></div>
+        </div>
+        <div
+          class="trace-inspector trace-inspector-floating"
+          id="inspector-rival"
           aria-live="off"
           hidden
         ></div>
@@ -814,6 +865,7 @@
             <span class="reveal-trophy" id="reveal-trophy" aria-hidden="true" hidden>🏆</span>
             <h1 id="reveal-headline" tabindex="-1">Results</h1>
           </div>
+          <p class="reveal-outcome-detail" id="reveal-outcome-detail" hidden></p>
           <p class="helper-text" id="reveal-route-summary"></p>
           <p class="reveal-crossings-summary" id="reveal-crossings-summary" hidden></p>
         </div>

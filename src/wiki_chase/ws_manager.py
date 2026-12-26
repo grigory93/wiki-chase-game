@@ -11,8 +11,11 @@ from typing import Any
 
 from fastapi import WebSocket
 
+from wiki_chase import chess_rules
 from wiki_chase.models import (
     ArticleData,
+    ChessTimeControl,
+    ChessVisibility,
     DramaAlert,
     LinkSuggestion,
     NodeStatus,
@@ -31,6 +34,7 @@ logger = logging.getLogger(__name__)
 SUPERSEDED_CLOSE_CODE = 4001
 MAX_WS_UNJOINED_PER_ROOM = 8
 MAX_WS_UNJOINED_GLOBAL = 24
+_CHESS_IN_FLIGHT_POLL_SECONDS = 0.25
 
 _SCROLL_ALLOWED_PHASES = frozenset(
     {RoomPhase.RACING, RoomPhase.WINNER_DECLARED, RoomPhase.FINISHED_CONTINUE}
@@ -89,10 +93,15 @@ def project_room_state(room: Room, viewer: Player, manager: RoomManager) -> dict
     teams_payload: dict[str, Any] = {}
     viewer_team = room.teams.get(viewer.team_id) if viewer.team_id else None
     viewer_finished = viewer_team is not None and viewer_team.finished_at_ms is not None
+    is_open_chess_racing = (
+        room.is_chess
+        and room.chess_visibility == ChessVisibility.OPEN
+        and room.phase == RoomPhase.RACING
+    )
     for team_id, team in room.teams.items():
         is_own = viewer.team_id == team_id
-        # A team that already reached the Target may see the opponent's full path
-        include_titles = is_own or is_reveal or viewer_finished
+        # A finished team (or Open Board Chess while racing) sees rival titles
+        include_titles = is_own or is_reveal or viewer_finished or is_open_chess_racing
         # Private team call links & notes stay scoped to that team (plus Host during setup)
         include_private_info = is_own or (
             room.phase == RoomPhase.TEAM_ASSIGNMENT and viewer.is_host
@@ -116,12 +125,62 @@ def project_room_state(room: Room, viewer: Player, manager: RoomManager) -> dict
             "last_move_at_ms": team.last_move_at_ms,
             "avg_move_ms": team.avg_move_ms,
             "finished_at_ms": team.finished_at_ms,
+            "claimed_count": len(team.claimed_canonical_titles),
             "nodes": _serialize_nodes(room, team_id, include_titles=include_titles),
         }
 
     awards_payload = (
         [a.model_dump(mode="json") for a in manager.get_awards(room.room_code)] if is_reveal else []
     )
+
+    chess_payload: dict[str, Any] | None = None
+    if room.is_chess:
+        tc = room.chess_time_control or ChessTimeControl.RAPID_5_5
+        initial_ms, increment_ms = chess_rules.time_control(room)
+        clocks_ms = {
+            tid.value: (
+                chess_rules.effective_remaining_ms(room, tid)
+                if team.chess_remaining_ms is not None
+                else initial_ms
+            )
+            for tid, team in room.teams.items()
+        }
+        last_move_payload: dict[str, Any] | None = None
+        if room.chess_last_move is not None:
+            lm_team_id = room.chess_last_move["team_id"]
+            show_lm_title = (
+                (viewer.team_id is not None and viewer.team_id.value == lm_team_id)
+                or room.chess_visibility == ChessVisibility.OPEN
+                or is_reveal
+                or viewer_finished
+            )
+            last_move_payload = {
+                "team_id": lm_team_id,
+                "kind": room.chess_last_move["kind"],
+                "steps": room.chess_last_move["steps"],
+                "move_number": room.chess_last_move["move_number"],
+                "display_title": (room.chess_last_move["display_title"] if show_lm_title else None),
+            }
+        chess_payload = {
+            "time_control": tc.value,
+            "initial_ms": initial_ms,
+            "increment_ms": increment_ms,
+            "visibility": room.chess_visibility.value,
+            "first_mover_team_id": (
+                room.chess_first_mover.value if room.chess_first_mover else None
+            ),
+            "active_turn_team_id": (
+                room.chess_active_turn.value if room.chess_active_turn else None
+            ),
+            "turn_number": room.chess_turn_number,
+            "final_move_team_id": (
+                room.chess_final_move_team_id.value if room.chess_final_move_team_id else None
+            ),
+            "outcome": room.chess_outcome,
+            "move_in_flight": room.chess_move_in_flight,
+            "clocks_ms": clocks_ms,
+            "last_move": last_move_payload,
+        }
 
     return {
         "type": "room_state",
@@ -136,6 +195,7 @@ def project_room_state(room: Room, viewer: Player, manager: RoomManager) -> dict
         "elapsed_ms": room.elapsed_ms(),
         "countdown_remaining_ms": room.countdown_remaining_ms(),
         "end_reason": room.end_reason,
+        "chess": chess_payload,
         "self": {
             "player_id": viewer.player_id,
             "nickname": viewer.nickname,
@@ -155,8 +215,12 @@ def project_room_state(room: Room, viewer: Player, manager: RoomManager) -> dict
 _ACTIVE_PATH_STATUSES = frozenset({NodeStatus.ACTIVE, NodeStatus.ANCESTOR, NodeStatus.TARGET})
 
 
-def _compute_link_states(team: TeamState, article: ArticleData) -> dict[str, str]:
-    """Classify outgoing links on the current article as 'visited' (active path) or 'dead_end'."""
+def _compute_link_states(
+    room: Room,
+    team: TeamState,
+    article: ArticleData,
+) -> dict[str, str]:
+    """Classify outgoing links as 'blocked' (chess rival claim), 'visited', or 'dead_end'."""
     active_norms: set[str] = set()
     dead_norms: set[str] = set()
     active_direct_ids: set[str] = set()
@@ -177,6 +241,9 @@ def _compute_link_states(team: TeamState, article: ArticleData) -> dict[str, str
 
     link_states: dict[str, str] = {}
     for link_id, target_title in article.link_map.items():
+        if chess_rules.is_link_blocked(room, team.team_id, target_title):
+            link_states[link_id] = "blocked"
+            continue
         raw_norm = normalize_wiki_title(target_title)
         resolved = team.resolved_redirects.get(raw_norm, raw_norm)
         if link_id in active_direct_ids or resolved in active_norms:
@@ -186,7 +253,11 @@ def _compute_link_states(team: TeamState, article: ArticleData) -> dict[str, str
     return link_states
 
 
-def _own_article_payload(room: Room, team_id: TeamId, article: ArticleData) -> dict[str, Any]:
+def _own_article_payload(
+    room: Room,
+    team_id: TeamId,
+    article: ArticleData,
+) -> dict[str, Any]:
     team = room.teams[team_id]
     active_path = [
         {
@@ -204,7 +275,7 @@ def _own_article_payload(room: Room, team_id: TeamId, article: ArticleData) -> d
         "source_url": article.source_url,
         "html": article.own_html,
         "link_sections": [section.model_dump(mode="json") for section in article.link_sections],
-        "link_states": _compute_link_states(team, article),
+        "link_states": _compute_link_states(room, team, article),
         "suggestions": [s.model_dump(mode="json") for s in team.suggestions],
         "outgoing_link_count": article.outgoing_link_count,
         "unique_link_count": len(article.normalized_targets),
@@ -223,6 +294,7 @@ class RoomConnectionManager:
         self._connections: dict[str, dict[str, WebSocket]] = {}
         self._unjoined: OrderedDict[WebSocket, str] = OrderedDict()
         self._tasks: dict[str, list[asyncio.Task[None]]] = {}
+        self._chess_flag_tasks: dict[str, asyncio.Task[None]] = {}
         self._last_scroll_at: dict[str, float] = {}
 
     async def _close_evicted_socket(self, evicted_ws: WebSocket, evicted_code: str) -> None:
@@ -303,9 +375,17 @@ class RoomConnectionManager:
             return True
         return False
 
+    def cancel_chess_flag_timer(self, room_code: str) -> None:
+        code = room_code.upper()
+        current = asyncio.current_task()
+        task = self._chess_flag_tasks.pop(code, None)
+        if task is not None and task is not current and not task.done():
+            task.cancel()
+
     def cancel_room_tasks(self, room_code: str) -> None:
         code = room_code.upper()
         current = asyncio.current_task()
+        self.cancel_chess_flag_timer(code)
         for task in self._tasks.pop(code, []):
             # A room task (e.g. the time-limit watcher) may itself trigger the REVEAL
             # broadcast that cancels room tasks; never cancel the task doing the work.
@@ -313,7 +393,7 @@ class RoomConnectionManager:
                 task.cancel()
 
     async def cancel_all_tasks(self) -> None:
-        for code in list(self._tasks.keys()):
+        for code in set(self._tasks.keys()) | set(self._chess_flag_tasks.keys()):
             self.cancel_room_tasks(code)
 
     async def _safe_send(self, websocket: WebSocket, payload: dict[str, Any]) -> None:
@@ -387,6 +467,32 @@ class RoomConnectionManager:
             player = room.players.get(player_id)
             if player is not None and player.team_id == team_id:
                 await self._safe_send(ws, own_msg)
+
+    async def broadcast_link_states_update(
+        self,
+        room: Room,
+        team_id: TeamId,
+    ) -> None:
+        """Push in-place link_states and pruned suggestions without reloading article HTML."""
+        if room.phase != RoomPhase.RACING:
+            return
+        team = room.teams.get(team_id)
+        if team is None or not team.current_node_id:
+            return
+        article = room.node_articles.get(team.current_node_id)
+        if article is None:
+            return
+        payload = {
+            "type": "link_states_update",
+            "node_id": team.current_node_id,
+            "link_states": _compute_link_states(room, team, article),
+            "suggestions": [s.model_dump(mode="json") for s in team.suggestions],
+        }
+        room_conns = dict(self._connections.get(room.room_code, {}))
+        for player_id, ws in room_conns.items():
+            player = room.players.get(player_id)
+            if player is not None and player.team_id == team_id:
+                await self._safe_send(ws, payload)
 
     async def broadcast_alerts(
         self,
@@ -531,11 +637,57 @@ class RoomConnectionManager:
                 if player is not None:
                     await self.send_resync_to_player(room, player)
 
-            if room.time_limit_seconds is not None:
+            if room.is_chess:
+                self.schedule_chess_flag_timer(code)
+            elif room.time_limit_seconds is not None:
                 self._schedule_time_limit(code, room.time_limit_seconds)
 
         task = asyncio.create_task(_run_countdown())
         self._tasks.setdefault(code, []).append(task)
+
+    def schedule_chess_flag_timer(self, room_code: str) -> None:
+        """Schedule a single server-side flag timer for the active chess turn."""
+        code = room_code.upper()
+        self.cancel_chess_flag_timer(code)
+        try:
+            room = self._rooms.get_room(code)
+        except RoomError:
+            return
+        if (
+            not room.is_chess
+            or room.phase != RoomPhase.RACING
+            or room.chess_move_in_flight
+            or room.chess_active_turn is None
+        ):
+            return
+
+        async def _watch_chess_flag() -> None:
+            while True:
+                try:
+                    current_room = self._rooms.get_room(code)
+                except RoomError:
+                    return
+                if (
+                    not current_room.is_chess
+                    or current_room.phase != RoomPhase.RACING
+                    or current_room.chess_active_turn is None
+                ):
+                    return
+                if current_room.chess_move_in_flight:
+                    # The clock is frozen during a fetch; keep watching so a failed move
+                    # (expected or not) never leaves the turn without a flag timer.
+                    await asyncio.sleep(_CHESS_IN_FLIGHT_POLL_SECONDS)
+                    continue
+                remaining_ms = chess_rules.effective_remaining_ms(
+                    current_room, current_room.chess_active_turn
+                )
+                if remaining_ms <= 0:
+                    if self._rooms.check_chess_clock(code):
+                        await self.broadcast_room_state(current_room)
+                    return
+                await asyncio.sleep(max(0.005, (remaining_ms + 10) / 1000.0))
+
+        self._chess_flag_tasks[code] = asyncio.create_task(_watch_chess_flag())
 
     def _schedule_time_limit(self, room_code: str, limit_seconds: int) -> None:
         async def _watch_limit() -> None:

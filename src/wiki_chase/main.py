@@ -202,6 +202,36 @@ def _parse_ws_json(
     return parsed, None
 
 
+async def _resync_after_chess_move_error(
+    exc: RoomError,
+    code: str,
+    player_id: str,
+    room_manager: RoomManager,
+    ws_manager: RoomConnectionManager,
+) -> bool:
+    """Re-anchor clients after a chess move failed post-pause.
+
+    Errors raised before any clock pause (wrong role, out of turn, invalid link) change
+    no shared state, so they are reported only to the sender. Returns True when the
+    error must be swallowed because the failed move already ended the match.
+    """
+    if not exc.clock_resynced:
+        return False
+    try:
+        room = room_manager.get_room(code)
+    except RoomError:
+        return False
+    await ws_manager.broadcast_room_state(room)
+    if room.phase == RoomPhase.REVEAL:
+        return exc.code == "LINK_BLOCKED"
+    if exc.code == "LINK_BLOCKED":
+        sender = room.players.get(player_id)
+        if sender is not None and sender.team_id is not None:
+            await ws_manager.broadcast_link_states_update(room, sender.team_id)
+    ws_manager.schedule_chess_flag_timer(code)
+    return False
+
+
 async def _dispatch_ws_message(
     msg_type: str,
     raw: dict[str, Any],
@@ -281,31 +311,55 @@ async def _dispatch_ws_message(
     elif msg_type == "navigate":
         expected_node_id = str(raw.get("expected_node_id") or "")[:64]
         link_id = str(raw.get("link_id") or "")[:32]
-        result = await room_manager.navigate(code, player_id, expected_node_id, link_id)
+        try:
+            result = await room_manager.navigate(code, player_id, expected_node_id, link_id)
+        except RoomError as exc:
+            if await _resync_after_chess_move_error(exc, code, player_id, room_manager, ws_manager):
+                return
+            raise
         room = room_manager.get_room(code)
         await ws_manager.broadcast_room_state(room)
-        await ws_manager.broadcast_team_article(
-            room,
-            result.team_id,
-            result.article,
-        )
-        await ws_manager.broadcast_alerts(
-            room,
-            result.team_id,
-            result.own_alerts,
-            result.opponent_alerts,
-            result.both_alerts,
-        )
+        if result.article is not None:  # None when the mover flagged instead of moving
+            await ws_manager.broadcast_team_article(
+                room,
+                result.team_id,
+                result.article,
+            )
+            if room.is_chess:
+                if result.rival_links_changed and room.phase == RoomPhase.RACING:
+                    rival_id = result.team_id.other
+                    await ws_manager.broadcast_link_states_update(room, rival_id)
+                if room.phase == RoomPhase.RACING:
+                    ws_manager.schedule_chess_flag_timer(code)
+            if result.own_alerts or result.opponent_alerts or result.both_alerts:
+                await ws_manager.broadcast_alerts(
+                    room,
+                    result.team_id,
+                    result.own_alerts,
+                    result.opponent_alerts,
+                    result.both_alerts,
+                )
 
     elif msg_type == "rollback":
         expected_node_id = str(raw.get("expected_node_id") or "")[:64]
         raw_ancestor = raw.get("target_ancestor_id")
         target_ancestor_id = str(raw_ancestor)[:64] if raw_ancestor else None
-        rb = await room_manager.rollback(code, player_id, expected_node_id, target_ancestor_id)
+        try:
+            rb = await room_manager.rollback(code, player_id, expected_node_id, target_ancestor_id)
+        except RoomError as exc:
+            if await _resync_after_chess_move_error(exc, code, player_id, room_manager, ws_manager):
+                return
+            raise
         room = room_manager.get_room(code)
         await ws_manager.broadcast_room_state(room)
-        await ws_manager.broadcast_team_article(room, rb.team_id, rb.article)
-        await ws_manager.broadcast_alerts(room, rb.team_id, [], rb.opponent_alerts, rb.both_alerts)
+        if rb.article is not None:  # None when the mover flagged instead of moving
+            await ws_manager.broadcast_team_article(room, rb.team_id, rb.article)
+            if room.is_chess and room.phase == RoomPhase.RACING:
+                ws_manager.schedule_chess_flag_timer(code)
+            if rb.opponent_alerts or rb.both_alerts:
+                await ws_manager.broadcast_alerts(
+                    room, rb.team_id, [], rb.opponent_alerts, rb.both_alerts
+                )
 
     elif msg_type == "suggest_link":
         expected_node_id = str(raw.get("expected_node_id") or "")[:64]
@@ -501,6 +555,8 @@ def create_app(
         room = room_manager.create_room(
             mode=payload.mode,
             time_limit_seconds=payload.time_limit_seconds,
+            chess_time_control=payload.chess_time_control,
+            chess_visibility=payload.chess_visibility,
         )
         return CreateRoomResponse(room_code=room.room_code, join_url=f"/room/{room.room_code}")
 

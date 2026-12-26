@@ -377,21 +377,32 @@ export class LinkNavigator {
     this.expandAllBtn.disabled = !anyCollapsed;
   }
 
-  setPermissions({ isDriver, canNavigate, isSolo = false, isBusy = false }) {
+  setPermissions({
+    isDriver,
+    canNavigate,
+    isRaceActive = undefined,
+    isSolo = false,
+    isBusy = false,
+  }) {
+    const raceActive = isRaceActive === undefined ? Boolean(canNavigate) : Boolean(isRaceActive);
     this._permState = {
       isDriver: Boolean(isDriver),
       canNavigate: Boolean(canNavigate),
+      isRaceActive: raceActive,
       isSolo: Boolean(isSolo),
       isBusy: Boolean(isBusy),
     };
     const driverActive = this._permState.isDriver && this._permState.canNavigate;
     const viewerCanSuggest =
-      !this._permState.isDriver && this._permState.canNavigate && !this._permState.isSolo;
+      !this._permState.isDriver && this._permState.isRaceActive && !this._permState.isSolo;
+    const linkStates = this._linkStates || {};
 
-    for (const rec of this.rowRecords.values()) {
+    for (const [linkId, rec] of this.rowRecords.entries()) {
+      const isBlocked = linkStates[linkId] === "blocked";
       rec.hopBtn.hidden = !driverActive;
-      rec.hopBtn.disabled = this._permState.isBusy;
+      rec.hopBtn.disabled = this._permState.isBusy || isBlocked;
       rec.pingBtn.hidden = !viewerCanSuggest;
+      rec.pingBtn.disabled = isBlocked;
     }
   }
 
@@ -604,7 +615,9 @@ export class LinkNavigator {
 
     const driverActive = this._permState.isDriver && this._permState.canNavigate;
     const viewerCanSuggest =
-      !this._permState.isDriver && this._permState.canNavigate && !this._permState.isSolo;
+      !this._permState.isDriver &&
+      (this._permState.isRaceActive ?? this._permState.canNavigate) &&
+      !this._permState.isSolo;
 
     const hopBtn = document.createElement("button");
     hopBtn.type = "button";
@@ -658,6 +671,7 @@ export class LinkNavigator {
   }
 
   updateLinkBadges({ linkStates = {}, suggestions = [] } = {}) {
+    this._linkStates = linkStates || {};
     const suggestionByNavId = new Map();
     for (const s of suggestions || []) {
       const navId = s.nav_link_id || s.clicked_link_id;
@@ -672,17 +686,32 @@ export class LinkNavigator {
     }
 
     for (const [linkId, rec] of this.rowRecords.entries()) {
-      const state = linkStates[linkId] || "";
-      const isVisited = state === "visited";
-      const isDead = !isVisited && state === "dead_end";
-      const suggestion = suggestionByNavId.get(linkId) || null;
+      const state = this._linkStates[linkId] || "";
+      const isBlocked = state === "blocked";
+      const isVisited = !isBlocked && state === "visited";
+      const isDead = !isBlocked && !isVisited && state === "dead_end";
+      const suggestion = !isBlocked ? suggestionByNavId.get(linkId) || null : null;
       const isSuggested = Boolean(suggestion);
 
+      rec.rowEl.classList.toggle("is-blocked", isBlocked);
       rec.rowEl.classList.toggle("is-visited", isVisited);
       rec.rowEl.classList.toggle("is-dead-end", isDead);
       rec.rowEl.classList.toggle("is-suggested", isSuggested);
+      rec.hopBtn.disabled = this._permState.isBusy || isBlocked;
+      rec.pingBtn.disabled = isBlocked;
+      const hopTarget = rec.item.target_title || rec.item.label;
+      rec.hopBtn.title = isBlocked ? "Claimed by the other team" : `Hop to ${hopTarget}`;
+      rec.pingBtn.title = isBlocked
+        ? "Claimed by the other team"
+        : `Suggest ${rec.item.label} to your team`;
 
       rec.badgesEl.textContent = "";
+      if (isBlocked) {
+        const pill = document.createElement("span");
+        pill.className = "link-state-pill pill-blocked";
+        setVisualAndSrText(pill, "⊘ Claimed", ", claimed by the other team");
+        rec.badgesEl.appendChild(pill);
+      }
       if (isSuggested) {
         const pill = document.createElement("span");
         pill.className = "link-state-pill pill-suggested";

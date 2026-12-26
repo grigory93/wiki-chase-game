@@ -49,6 +49,13 @@
               </span>
             </label>
             <label class="radio-option">
+              <input type="radio" name="mode" value="two_team_chess" />
+              <span>
+                <strong>Team chess</strong>
+                <small>Take turns on a chess clock and block links</small>
+              </span>
+            </label>
+            <label class="radio-option">
               <input type="radio" name="mode" value="solo" />
               <span>
                 <strong>Solo run</strong>
@@ -57,7 +64,7 @@
             </label>
           </fieldset>
 
-          <div class="field">
+          <div class="field" id="time-limit-field">
             <label for="time-limit">Time Limit</label>
             <select id="time-limit" name="time_limit">
               <option value="" selected>Unlimited</option>
@@ -65,6 +72,36 @@
               <option value="600">10 minutes</option>
               <option value="900">15 minutes</option>
             </select>
+          </div>
+
+          <div id="chess-options" class="stack-md" hidden>
+            <div class="field">
+              <label for="chess-time-control">Time Control</label>
+              <select id="chess-time-control" name="chess_time_control">
+                <option value="blitz_3_3">Blitz — 3+3 (3 min + 3s/move)</option>
+                <option value="rapid_5_5" selected>Rapid — 5+5 (5 min + 5s/move)</option>
+                <option value="rapid_10_10">Rapid — 10+10 (10 min + 10s/move)</option>
+                <option value="classical_20_20">Classical — 20+20 (20 min + 20s/move)</option>
+              </select>
+            </div>
+
+            <fieldset class="field radio-fieldset stack-sm">
+              <legend>Board</legend>
+              <label class="radio-option">
+                <input type="radio" name="chess_visibility" value="fog" checked />
+                <span>
+                  <strong>Fog of war</strong>
+                  <small>Other team's pages stay hidden</small>
+                </span>
+              </label>
+              <label class="radio-option">
+                <input type="radio" name="chess_visibility" value="open" />
+                <span>
+                  <strong>Open board</strong>
+                  <small>See the other team's moves live</small>
+                </span>
+              </label>
+            </fieldset>
           </div>
 
           <button type="submit" class="btn btn-primary" id="create-btn">Create Room</button>

@@ -10,6 +10,7 @@
  */
 
 import { clearRevealCelebration, triggerRevealCelebration } from "./celebration.js";
+import { ChessHudController, isChessMode } from "./chess_hud.js";
 import {
   CountdownPreviewController,
   PagePickPreviewController,
@@ -62,6 +63,7 @@ const statusBar = document.getElementById("global-status-bar");
 const skipLinkEl = document.getElementById("room-skip-link");
 const comboboxControllers = [];
 const raceView = new RaceViewController({ sendMessage });
+const chessHud = new ChessHudController();
 const pickPreviews = new PagePickPreviewController();
 const countdownPreviews = new CountdownPreviewController();
 const routePreviewPopover = new RoutePreviewPopoverController();
@@ -73,6 +75,10 @@ const followDriverBtnEl = document.getElementById("btn-follow-driver");
 
 function getStoredNickname() {
   return sessionStorage.getItem(`wiki_chase_nick_${roomCode}`) || "";
+}
+
+function isTwoTeamMode(state) {
+  return state?.mode === "two_team" || state?.mode === "two_team_chess";
 }
 
 function safeHttpUrl(raw) {
@@ -209,6 +215,9 @@ function syncDefaultMinimapForViewport() {
       renderLiveTraces(roomState);
     }
     clampAndScrollTrace(document.getElementById("minimap-own"), { scrollToActive: wasHidden });
+    if (!document.getElementById("minimap-rival-box")?.hidden) {
+      clampAndScrollTrace(document.getElementById("minimap-rival"), { scrollToActive: wasHidden });
+    }
   }
 }
 
@@ -287,6 +296,9 @@ function handleServerMessage(msg) {
       if (msg.phase === "COUNTDOWN" && typeof msg.countdown_remaining_ms === "number") {
         countdownDeadlineLocalMs = Date.now() + msg.countdown_remaining_ms;
       }
+      if (msg.chess) {
+        chessHud.syncClockAnchor();
+      }
 
       const phaseChanged = msg.phase !== lastPhase;
       if (
@@ -295,6 +307,7 @@ function handleServerMessage(msg) {
       ) {
         raceView.reset();
         minimapUserToggled = false;
+        chessHud.reset();
       }
       if (
         phaseChanged &&
@@ -340,6 +353,9 @@ function handleServerMessage(msg) {
     case "own_article":
       raceView.renderOwnArticle(msg);
       break;
+    case "link_states_update":
+      raceView.handleLinkStatesUpdate(msg);
+      break;
     case "teammate_scroll":
       raceView.applyTeammateScroll(msg.scroll_ratio);
       break;
@@ -364,6 +380,7 @@ function handleServerMessage(msg) {
     }
     case "room_ended":
       hasEnded = true;
+      chessHud.restoreTitle();
       raceView.clearPendingAction();
       raceView.targetMatches.reset();
       closeAllComboboxes();
@@ -429,6 +446,9 @@ function syncHeaderPlayerIdentity(state) {
 
 function renderRoomState(state, { justEnteredReveal = false } = {}) {
   syncHeaderPlayerIdentity(state);
+  if (state.phase !== "RACING") {
+    chessHud.restoreTitle();
+  }
   if (state.phase === "ENDED") {
     hasEnded = true;
     document.getElementById("ended-reason").textContent = state.end_reason || "Game over.";
@@ -516,6 +536,7 @@ function renderLobby(state) {
   document.getElementById("lobby-phase-label").textContent = isAssign
     ? "Teams"
     : "Lobby";
+  chessHud.renderLobbyBadge(state);
   document.getElementById("lobby-player-count").textContent = String(state.players.length);
 
   const rosterList = document.getElementById("lobby-player-list");
@@ -895,7 +916,7 @@ function syncDriverMenuAndFollowControls({ isSolo, isDriver, canNavigate, teamma
   followDriverBtnEl.setAttribute("aria-pressed", String(raceView.followDriverScroll));
 }
 
-function renderRivalTelemetry(ownTeam, oppTeamId, oppTeam, isSolo) {
+function renderRivalTelemetry(state, ownTeam, oppTeamId, oppTeam, isSolo) {
   const rivalEl = document.getElementById("rival-telemetry");
   if (isSolo || !oppTeam) {
     rivalEl.hidden = true;
@@ -919,8 +940,13 @@ function renderRivalTelemetry(ownTeam, oppTeamId, oppTeam, isSolo) {
   document.getElementById("rival-pace").textContent = paceText;
 
   const currentPageEl = document.getElementById("rival-current-page");
+  const isOpenChessRacing =
+    isChessMode(state) && state.chess?.visibility === "open" && state.phase === "RACING";
   let disclosedTitle = "";
-  if (ownTeam?.finished_at_ms != null && oppTeam.finished_at_ms == null) {
+  if (
+    (ownTeam?.finished_at_ms != null && oppTeam.finished_at_ms == null) ||
+    isOpenChessRacing
+  ) {
     const activeOppNode = (oppTeam.nodes || []).find(
       (n) => n.node_id === oppTeam.current_node_id || n.status === "active"
     );
@@ -946,6 +972,7 @@ function renderRivalTelemetry(ownTeam, oppTeamId, oppTeam, isSolo) {
 
 function renderRaceHud(state) {
   const isSolo = state.mode === "solo";
+  const isChess = isChessMode(state);
   const hudStartEl = document.getElementById("hud-start-title");
   const hudTargetEl = document.getElementById("hud-target-title");
   hudStartEl.textContent = state.start_title || "—";
@@ -962,15 +989,21 @@ function renderRaceHud(state) {
   const oppTeam = !isSolo ? state.teams[oppTeamId] : null;
 
   renderOwnTraceStats(ownTeamId, ownTeam);
-  renderRivalTelemetry(ownTeam, oppTeamId, oppTeam, isSolo);
+  renderRivalTelemetry(state, ownTeam, oppTeamId, oppTeam, isSolo);
+  chessHud.renderTurnBanner(state, ownTeamId, oppTeamId, ownTeam, oppTeam);
 
-  const canNavigate =
-    state.phase === "RACING" ||
+  const isOwnTurn = !isChess || state.chess?.active_turn_team_id === ownTeamId;
+  const isRaceActive =
+    (state.phase === "RACING" && (!isChess || ownTeam?.finished_at_ms == null)) ||
     (state.phase === "FINISHED_CONTINUE" && state.winner_team_id !== ownTeamId);
+  const canNavigate = isRaceActive && isOwnTurn;
 
   raceView.setPermissions({
     isDriver: state.self.is_driver,
     canNavigate,
+    isRaceActive,
+    isChess,
+    isOwnTurn,
     isSolo,
   });
   raceView.syncTeamContext({
@@ -989,7 +1022,7 @@ function renderRaceHud(state) {
   syncDriverMenuAndFollowControls({
     isSolo,
     isDriver: state.self.is_driver,
-    canNavigate,
+    canNavigate: isRaceActive,
     teammates,
   });
 
@@ -1045,12 +1078,15 @@ function renderRaceHud(state) {
 function renderLiveTraces(state) {
   if (!state) return;
   const ownTeamId = state.self.team_id || "A";
+  const oppTeamId = ownTeamId === "A" ? "B" : "A";
   const ownTeam = state.teams[ownTeamId];
   if (!ownTeam) return;
+  const isChess = isChessMode(state);
+  const isOwnTurn = !isChess || state.chess?.active_turn_team_id === ownTeamId;
   const canNavigate =
-    state.phase === "RACING" ||
+    (state.phase === "RACING" && (!isChess || ownTeam.finished_at_ms == null)) ||
     (state.phase === "FINISHED_CONTINUE" && state.winner_team_id !== ownTeamId);
-  const canRollback = Boolean(state.self.is_driver && canNavigate);
+  const canRollback = Boolean(state.self.is_driver && canNavigate && isOwnTurn);
 
   renderTraceSvg(document.getElementById("minimap-own"), ownTeam.nodes, {
     showLabels: true,
@@ -1061,6 +1097,45 @@ function renderLiveTraces(state) {
     inspectorEl: document.getElementById("inspector-own"),
     floatingInspector: true,
   });
+
+  const rivalBox = document.getElementById("minimap-rival-box");
+  const oppTeam = state.teams?.[oppTeamId];
+  const showOpenRivalTrace = Boolean(
+    rivalBox &&
+      isChess &&
+      state.chess?.visibility === "open" &&
+      state.phase === "RACING" &&
+      oppTeam
+  );
+  if (rivalBox) {
+    rivalBox.hidden = !showOpenRivalTrace;
+  }
+  document
+    .getElementById("minimap-panel")
+    ?.setAttribute(
+      "aria-label",
+      showOpenRivalTrace ? "Team branching traces" : "Your team branching trace"
+    );
+  if (showOpenRivalTrace && oppTeam) {
+    const rivalBadge = document.getElementById("minimap-rival-badge");
+    if (rivalBadge) {
+      rivalBadge.textContent = oppTeam.name;
+      rivalBadge.className = `team-badge ${oppTeamId === "A" ? "team-a-bg" : "team-b-bg"}`;
+    }
+    const hopWord = oppTeam.active_hops === 1 ? "hop" : "hops";
+    document.getElementById("hops-rival-trace").textContent = `${oppTeam.active_hops} ${hopWord}`;
+    document.getElementById("stats-rival-trace").textContent =
+      `${oppTeam.total_moves} moves · ${oppTeam.rollback_count} back`;
+    renderTraceSvg(document.getElementById("minimap-rival"), oppTeam.nodes, {
+      showLabels: true,
+      compact: true,
+      teamColor: oppTeamId === "A" ? "#1d4ed8" : "#c2410c",
+      onRollbackToNode: null,
+      targetTitle: state.target_title,
+      inspectorEl: document.getElementById("inspector-rival"),
+      floatingInspector: true,
+    });
+  }
 }
 
 function isRacePhase(phase) {
@@ -1091,6 +1166,9 @@ function updateTimers() {
   if (!isRacePhase(roomState.phase)) {
     return;
   }
+  if (chessHud.renderClocks(roomState, { isMovePending: raceView.pendingActionNodeId !== null })) {
+    return;
+  }
 
   const liveElapsedMs = roomState.race_started_epoch_ms
     ? Math.max(0, Date.now() - roomState.race_started_epoch_ms - serverOffsetMs)
@@ -1117,14 +1195,37 @@ function updateTimers() {
 
 function renderReveal(state, { animateCelebration = false } = {}) {
   const headline = document.getElementById("reveal-headline");
+  const outcomeDetail = document.getElementById("reveal-outcome-detail");
   const routeSummary = document.getElementById("reveal-route-summary");
   const crossingsSummary = document.getElementById("reveal-crossings-summary");
   const playAgainBtn = document.getElementById("btn-play-again");
 
-  if (state.winner_team_id && state.teams[state.winner_team_id]) {
+  chessHud.restoreTitle();
+
+  const isChess = isChessMode(state);
+  const chessOutcome = state.chess?.outcome || null;
+  if (isChess && chessOutcome === "draw") {
+    headline.textContent = "Draw";
+  } else if (isChess && chessOutcome === "win_on_time" && state.winner_team_id && state.teams[state.winner_team_id]) {
+    headline.textContent = `${state.teams[state.winner_team_id].name} wins on time`;
+  } else if (isChess && state.winner_team_id && state.teams[state.winner_team_id]) {
+    const winner = state.teams[state.winner_team_id];
+    const moveWord = winner.total_moves === 1 ? "move" : "moves";
+    headline.textContent = `${winner.name} wins in ${winner.total_moves} ${moveWord}`;
+  } else if (state.winner_team_id && state.teams[state.winner_team_id]) {
     headline.textContent = `${state.teams[state.winner_team_id].name} Wins!`;
   } else {
     headline.textContent = "Time's up — Results";
+  }
+
+  if (outcomeDetail) {
+    if (isChess && state.end_reason) {
+      outcomeDetail.textContent = state.end_reason;
+      outcomeDetail.hidden = false;
+    } else {
+      outcomeDetail.textContent = "";
+      outcomeDetail.hidden = true;
+    }
   }
   routeSummary.textContent = `Route: ${state.start_title || "?"} → ${state.target_title || "?"}`;
   playAgainBtn.hidden = !state.self.is_host;
@@ -1134,7 +1235,7 @@ function renderReveal(state, { animateCelebration = false } = {}) {
     confettiEl: document.getElementById("reveal-confetti"),
     trophyEl: document.getElementById("reveal-trophy"),
     winnerTeamId: state.winner_team_id || null,
-    animate: animateCelebration,
+    animate: animateCelebration && Boolean(state.winner_team_id),
   });
 
   renderRevealView(
@@ -1150,7 +1251,7 @@ function broadcastDraftPick(rawTitle, { immediate = false } = {}) {
     Boolean(
       roomState &&
         roomState.phase === "PAGE_PICK" &&
-        roomState.mode === "two_team" &&
+        isTwoTeamMode(roomState) &&
         roomState.self?.is_driver &&
         !roomState.teams?.[roomState.self.team_id]?.has_picked
     );
@@ -1671,6 +1772,9 @@ document.getElementById("btn-toggle-minimap").addEventListener("click", (e) => {
       }
     }
     clampAndScrollTrace(document.getElementById("minimap-own"), { scrollToActive: true });
+    if (!document.getElementById("minimap-rival-box")?.hidden) {
+      clampAndScrollTrace(document.getElementById("minimap-rival"), { scrollToActive: true });
+    }
   }
 });
 
@@ -1705,7 +1809,7 @@ document.getElementById("room-join-form").addEventListener("submit", (event) => 
 });
 
 /* Bootstrap */
-clockInterval = window.setInterval(updateTimers, 250);
+clockInterval = window.setInterval(updateTimers, 100);
 window.addEventListener("beforeunload", () => window.clearInterval(clockInterval));
 
 const initialNickname = getStoredNickname();

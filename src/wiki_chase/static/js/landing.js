@@ -11,9 +11,23 @@ scrubCodeFromLocation();
 const createForm = document.getElementById("create-room-form");
 const createBtn = document.getElementById("create-btn");
 const createError = document.getElementById("create-error");
+const timeLimitField = document.getElementById("time-limit-field");
+const chessOptionsEl = document.getElementById("chess-options");
 
 const joinForm = document.getElementById("join-room-form");
 const joinError = document.getElementById("join-error");
+
+function syncCreateModeFields() {
+  const mode = createForm?.querySelector('input[name="mode"]:checked')?.value || "two_team";
+  const isChess = mode === "two_team_chess";
+  if (timeLimitField) timeLimitField.hidden = isChess;
+  if (chessOptionsEl) chessOptionsEl.hidden = !isChess;
+}
+
+createForm?.querySelectorAll('input[name="mode"]').forEach((radio) => {
+  radio.addEventListener("change", syncCreateModeFields);
+});
+syncCreateModeFields();
 
 function showError(el, message, invalidInput = null) {
   el.textContent = message;
@@ -39,8 +53,15 @@ createForm?.addEventListener("submit", async (event) => {
 
   const nickname = nickInput.value.trim();
   const mode = createForm.querySelector('input[name="mode"]:checked')?.value || "two_team";
+  const isChess = mode === "two_team_chess";
   const rawLimit = document.getElementById("time-limit").value;
-  const timeLimitSeconds = rawLimit ? Number.parseInt(rawLimit, 10) : null;
+  const timeLimitSeconds = !isChess && rawLimit ? Number.parseInt(rawLimit, 10) : null;
+  const chessTimeControl = isChess
+    ? document.getElementById("chess-time-control")?.value || "rapid_5_5"
+    : null;
+  const chessVisibility = isChess
+    ? createForm.querySelector('input[name="chess_visibility"]:checked')?.value || "fog"
+    : null;
 
   if (!nickname) {
     showError(createError, "Please enter a nickname.", nickInput);
@@ -51,10 +72,17 @@ createForm?.addEventListener("submit", async (event) => {
   createBtn.textContent = "Creating…";
 
   try {
+    const payload = isChess
+      ? {
+          mode,
+          chess_time_control: chessTimeControl,
+          chess_visibility: chessVisibility,
+        }
+      : { mode, time_limit_seconds: timeLimitSeconds };
     const resp = await fetch("/api/rooms", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode, time_limit_seconds: timeLimitSeconds }),
+      body: JSON.stringify(payload),
     });
     const data = await resp.json();
     if (!resp.ok) {

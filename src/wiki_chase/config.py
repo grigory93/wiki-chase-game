@@ -46,6 +46,10 @@ class Settings(BaseSettings):
     max_rooms: int = Field(default=100, ge=1)
     max_players_per_room: int = Field(default=20, ge=2)
     max_moves_per_team: int = Field(default=500, ge=10)
+    # Team Chess: cap on one Wikipedia fetch while the clock is paused, and on the total
+    # pause time refunded per turn (bounds clock stalling via repeatedly failing links).
+    chess_fetch_timeout_seconds: float = Field(default=15.0, gt=0.0, le=60.0)
+    chess_max_pause_refund_ms_per_turn: int = Field(default=30_000, ge=0, le=300_000)
     max_wiki_response_bytes: int = Field(default=10 * 1024 * 1024, ge=65536)
     max_ws_message_bytes: int = Field(default=16384, ge=1024)
     ws_join_timeout_seconds: float = Field(default=10.0, gt=0.0, le=120.0)
