@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from tests.fakes import FakeWikiClient
+from wiki_chase import chess_rules
 from wiki_chase.awards import compute_awards
 from wiki_chase.config import Settings
 from wiki_chase.models import (
@@ -24,14 +25,13 @@ from wiki_chase.room_manager import RoomError, RoomManager
 
 def _make_manager(
     wiki: FakeWikiClient | None = None,
-    *,
-    max_moves_per_team: int = 500,
+    **settings_overrides: Any,
 ) -> RoomManager:
     settings = Settings(
         countdown_seconds=0,
         min_outgoing_links=1,
         min_incoming_links=1,
-        max_moves_per_team=max_moves_per_team,
+        **settings_overrides,
     )
     return RoomManager(settings=settings, wiki_client=wiki or FakeWikiClient())
 
@@ -425,9 +425,9 @@ async def test_fetch_pause_fairness_concurrency_guard_and_15s_cap() -> None:
     assert exc_inflight.value.code == "MOVE_IN_PROGRESS"
 
     # Even after sleeping 120ms while paused, effective clock does not tick down
-    paused_ms = mgr.effective_chess_remaining_ms(room, first)
+    paused_ms = chess_rules.effective_remaining_ms(room, first)
     await asyncio.sleep(0.12)
-    assert mgr.effective_chess_remaining_ms(room, first) == paused_ms
+    assert chess_rules.effective_remaining_ms(room, first) == paused_ms
 
     wiki.release.set()
     await move_task
@@ -437,8 +437,7 @@ async def test_fetch_pause_fairness_concurrency_guard_and_15s_cap() -> None:
 
     # 2. Fetch exceeding cap fails with WIKI_FETCH_FAILED, zero time lost, turn kept
     wiki2 = SlowFakeWiki(delay_seconds=0.3)
-    mgr2 = _make_manager(wiki2)
-    mgr2.chess_fetch_timeout_seconds = 0.05
+    mgr2 = _make_manager(wiki2, chess_fetch_timeout_seconds=0.05)
     code2, drivers2, _ = await _start_chess_match(mgr2, time_control=ChessTimeControl.BLITZ_3_3)
     room2 = mgr2.get_room(code2)
     first2 = room2.chess_first_mover
@@ -452,7 +451,7 @@ async def test_fetch_pause_fairness_concurrency_guard_and_15s_cap() -> None:
     assert room2.chess_active_turn == first2
     assert room2.chess_move_in_flight is False
     # Zero clock lost to the timed-out fetch (well above 179_900 ms)
-    assert mgr2.effective_chess_remaining_ms(room2, first2) > 179_800
+    assert chess_rules.effective_remaining_ms(room2, first2) > 179_800
 
 
 @pytest.mark.asyncio
@@ -951,8 +950,7 @@ async def test_handoff_blocked_in_flight_exception_cleanup_and_refund_cap() -> N
             return await super().fetch_article(title)
 
     wiki = FailingAndSlowWiki()
-    mgr = _make_manager(wiki)
-    mgr.chess_max_pause_refund_ms_per_turn = 40
+    mgr = _make_manager(wiki, chess_max_pause_refund_ms_per_turn=40)
     code, drivers, viewers = await _start_chess_match(mgr, with_viewers=True)
     room = mgr.get_room(code)
     first = room.chess_first_mover
@@ -976,12 +974,12 @@ async def test_handoff_blocked_in_flight_exception_cleanup_and_refund_cap() -> N
 
     wiki.mode = "fail_delay"
     room.chess_turn_pause_refunds_ms = 0
-    before = mgr.effective_chess_remaining_ms(room, first)
+    before = chess_rules.effective_remaining_ms(room, first)
     for _ in range(3):
         with pytest.raises(RoomError) as exc_fail:
             await mgr.navigate(code, drivers[first], node, _link_id_for(art, "Switzerland"))
         assert exc_fail.value.code == "WIKI_FETCH_FAILED"
-    after = mgr.effective_chess_remaining_ms(room, first)
+    after = chess_rules.effective_remaining_ms(room, first)
     assert room.chess_turn_pause_refunds_ms == 40
     assert before - after >= 80
 
@@ -1035,7 +1033,7 @@ async def test_ws_manager_chess_flag_timer_auto_expires() -> None:
     room = mgr.get_room(code)
     active = room.chess_active_turn
     assert active is not None
-    rival = mgr.other_team_id(active)
+    rival = active.other
     room.teams[active].chess_remaining_ms = 40
 
     ws_mgr.schedule_chess_flag_timer(code)
@@ -1096,7 +1094,7 @@ async def test_flag_timer_survives_unexpected_fetch_error() -> None:
     await asyncio.sleep(0.6)
     assert room.phase == RoomPhase.REVEAL
     assert room.chess_outcome == "win_on_time"
-    assert room.winner_team_id == mgr.other_team_id(first)
+    assert room.winner_team_id == first.other
     await ws_mgr.cancel_all_tasks()
 
 
@@ -1118,7 +1116,7 @@ async def test_only_post_pause_move_errors_resync_the_room() -> None:
     room = mgr.get_room(code)
     first = room.chess_first_mover
     assert first is not None
-    second = mgr.other_team_id(first)
+    second = first.other
     node = room.teams[first].current_node_id or ""
     link_id = _link_id_for(room.node_articles[node], "Switzerland")
 
@@ -1167,7 +1165,7 @@ async def test_redirect_bounce_prunes_the_bouncing_teams_stale_suggestion() -> N
     room = mgr.get_room(code)
     first = room.chess_first_mover
     assert first is not None
-    second = mgr.other_team_id(first)
+    second = first.other
     start_art = room.node_articles[room.teams[first].current_node_id or ""]
     second_node = room.teams[second].current_node_id or ""
 
@@ -1204,7 +1202,7 @@ async def test_finished_first_mover_cannot_suggest_during_final_move() -> None:
     room = mgr.get_room(code)
     first = room.chess_first_mover
     assert first is not None
-    second = mgr.other_team_id(first)
+    second = first.other
     start_art = room.node_articles[room.teams[first].current_node_id or ""]
 
     await mgr.navigate(

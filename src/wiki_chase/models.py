@@ -53,6 +53,10 @@ class TeamId(StrEnum):
     A = "A"
     B = "B"
 
+    @property
+    def other(self) -> TeamId:
+        return TeamId.B if self is TeamId.A else TeamId.A
+
 
 class NodeStatus(StrEnum):
     ACTIVE = "active"

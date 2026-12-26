@@ -11,8 +11,8 @@ from typing import Any
 
 from fastapi import WebSocket
 
+from wiki_chase import chess_rules
 from wiki_chase.models import (
-    CHESS_TIME_CONTROLS,
     ArticleData,
     ChessTimeControl,
     ChessVisibility,
@@ -136,10 +136,10 @@ def project_room_state(room: Room, viewer: Player, manager: RoomManager) -> dict
     chess_payload: dict[str, Any] | None = None
     if room.is_chess:
         tc = room.chess_time_control or ChessTimeControl.RAPID_5_5
-        initial_ms, increment_ms = CHESS_TIME_CONTROLS[tc]
+        initial_ms, increment_ms = chess_rules.time_control(room)
         clocks_ms = {
             tid.value: (
-                manager.effective_chess_remaining_ms(room, tid)
+                chess_rules.effective_remaining_ms(room, tid)
                 if team.chess_remaining_ms is not None
                 else initial_ms
             )
@@ -241,7 +241,7 @@ def _compute_link_states(
 
     link_states: dict[str, str] = {}
     for link_id, target_title in article.link_map.items():
-        if room.is_chess and room.is_link_blocked_for_team(team.team_id, target_title):
+        if chess_rules.is_link_blocked(room, team.team_id, target_title):
             link_states[link_id] = "blocked"
             continue
         raw_norm = normalize_wiki_title(target_title)
@@ -678,7 +678,7 @@ class RoomConnectionManager:
                     # (expected or not) never leaves the turn without a flag timer.
                     await asyncio.sleep(_CHESS_IN_FLIGHT_POLL_SECONDS)
                     continue
-                remaining_ms = self._rooms.effective_chess_remaining_ms(
+                remaining_ms = chess_rules.effective_remaining_ms(
                     current_room, current_room.chess_active_turn
                 )
                 if remaining_ms <= 0:

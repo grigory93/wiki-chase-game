@@ -319,7 +319,7 @@ async def _dispatch_ws_message(
             raise
         room = room_manager.get_room(code)
         await ws_manager.broadcast_room_state(room)
-        if not result.flagged:
+        if result.article is not None:  # None when the mover flagged instead of moving
             await ws_manager.broadcast_team_article(
                 room,
                 result.team_id,
@@ -327,7 +327,7 @@ async def _dispatch_ws_message(
             )
             if room.is_chess:
                 if result.rival_links_changed and room.phase == RoomPhase.RACING:
-                    rival_id = room_manager.other_team_id(result.team_id)
+                    rival_id = result.team_id.other
                     await ws_manager.broadcast_link_states_update(room, rival_id)
                 if room.phase == RoomPhase.RACING:
                     ws_manager.schedule_chess_flag_timer(code)
@@ -352,7 +352,7 @@ async def _dispatch_ws_message(
             raise
         room = room_manager.get_room(code)
         await ws_manager.broadcast_room_state(room)
-        if not rb.flagged:
+        if rb.article is not None:  # None when the mover flagged instead of moving
             await ws_manager.broadcast_team_article(room, rb.team_id, rb.article)
             if room.is_chess and room.phase == RoomPhase.RACING:
                 ws_manager.schedule_chess_flag_timer(code)

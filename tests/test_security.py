@@ -64,6 +64,7 @@ def test_versioned_assets_are_immutable_and_pages_revalidate() -> None:
             "celebration.js",
             "access_gate.js",
             "chess_clock.js",
+            "chess_hud.js",
         ):
             assert client.get(f"{base}/{module}").status_code == 200
         legacy = client.get("/static/js/app.js")
@@ -997,7 +998,7 @@ def test_chess_fog_vs_open_privacy_invariants() -> None:
         asyncio.run(mgr.start_race(room.room_code))
         first = room.chess_first_mover
         assert first is not None
-        second = mgr.other_team_id(first)
+        second = first.other
         first_player = player_by_team[first]
         second_player = player_by_team[second]
         assert first_player is not None and second_player is not None

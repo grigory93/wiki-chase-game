@@ -9,10 +9,10 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 from urllib.parse import urlparse
 
+from wiki_chase import chess_rules
 from wiki_chase.awards import compute_awards
 from wiki_chase.config import Settings
 from wiki_chase.models import (
-    CHESS_TIME_CONTROLS,
     ArticleData,
     Award,
     ChessOutcome,
@@ -75,7 +75,7 @@ def _pick_error(exc: WikiClientError) -> RoomError:
 class NavigationResult:
     team_id: TeamId
     node: TraceNode
-    article: ArticleData
+    article: ArticleData | None = None  # None when the mover flagged before moving
     own_alerts: list[DramaAlert] = field(default_factory=list)
     opponent_alerts: list[DramaAlert] = field(default_factory=list)
     both_alerts: list[DramaAlert] = field(default_factory=list)
@@ -89,8 +89,8 @@ class NavigationResult:
 class RollbackResult:
     team_id: TeamId
     node: TraceNode
-    article: ArticleData
     steps_rolled_back: int
+    article: ArticleData | None = None  # None when the mover flagged before moving
     opponent_alerts: list[DramaAlert] = field(default_factory=list)
     both_alerts: list[DramaAlert] = field(default_factory=list)
     flagged: bool = False
@@ -142,34 +142,6 @@ class Room:
     def is_chess(self) -> bool:
         return self.mode == GameMode.TWO_TEAM_CHESS
 
-    def is_start_or_target(self, norm_title: str) -> bool:
-        start_norm = normalize_wiki_title(self.start_title or "")
-        target_norm = normalize_wiki_title(self.target_title or "")
-        return (
-            norm_title == start_norm
-            or norm_title == target_norm
-            or norm_title in self.target_aliases
-        )
-
-    def resolve_target_norm(self, team: TeamState, raw_target_title: str) -> str:
-        raw_norm = normalize_wiki_title(raw_target_title)
-        if raw_norm in self.shared_resolved_redirects:
-            return self.shared_resolved_redirects[raw_norm]
-        return team.resolved_redirects.get(raw_norm, raw_norm)
-
-    def is_link_blocked_for_team(self, team_id: TeamId, raw_target_title: str) -> bool:
-        """Return True iff raw_target_title resolves to a page permanently claimed by the rival."""
-        if not self.is_chess:
-            return False
-        rival_id = TeamId.B if team_id == TeamId.A else TeamId.A
-        rival = self.teams.get(rival_id)
-        if rival is None or not rival.claimed_canonical_titles:
-            return False
-        resolved = self.resolve_target_norm(self.teams[team_id], raw_target_title)
-        if self.is_start_or_target(resolved):
-            return False
-        return resolved in rival.claimed_canonical_titles
-
     def touch(self) -> None:
         self.last_activity_monotonic = time.monotonic()
 
@@ -195,8 +167,6 @@ class RoomManager:
         self._settings = settings
         self._wiki = wiki_client
         self._rooms: dict[str, Room] = {}
-        self.chess_fetch_timeout_seconds: float = 15.0
-        self.chess_max_pause_refund_ms_per_turn: int = 30_000
 
     @property
     def room_count(self) -> int:
@@ -764,22 +734,16 @@ class RoomManager:
         room.crossed_titles.clear()
         room.events.clear()
         room.node_articles.clear()
-        room.shared_resolved_redirects.clear()
-        room.chess_final_move_team_id = None
-        room.chess_last_move = None
-        room.chess_outcome = None
-        room.chess_move_in_flight = False
-        room.chess_clock_paused_at_monotonic = None
-        room.chess_turn_pause_refunds_ms = 0
-
-        chess_initial_ms: int | None = None
-        if room.is_chess:
-            tc = room.chess_time_control or ChessTimeControl.RAPID_5_5
-            chess_initial_ms = CHESS_TIME_CONTROLS[tc][0]
+        chess_rules.reset(room)
 
         articles_by_team: dict[TeamId, ArticleData] = {}
         start_norm = normalize_wiki_title(start_article.canonical_title)
         raw_start_norm = normalize_wiki_title(extract_clean_wiki_title(start_title))
+        start_aliases = {
+            alias: start_norm
+            for alias in (room.start_alias_norm, raw_start_norm)
+            if alias and alias != start_norm
+        }
         for team_id, team in room.teams.items():
             node_id = f"{team_id.value}_n0"
             root = TraceNode(
@@ -795,112 +759,20 @@ class RoomManager:
             team.current_node_id = node_id
             team.node_counter = 0
             team.visited_canonical_titles = {start_norm}
-            team.claimed_canonical_titles = set()
-            team.resolved_redirects = {}
+            team.resolved_redirects = dict(start_aliases)
             team.suggestions = []
-            if room.start_alias_norm and room.start_alias_norm != start_norm:
-                team.resolved_redirects[room.start_alias_norm] = start_norm
-                room.shared_resolved_redirects[room.start_alias_norm] = start_norm
-            if raw_start_norm and raw_start_norm != start_norm:
-                team.resolved_redirects[raw_start_norm] = start_norm
-                room.shared_resolved_redirects[raw_start_norm] = start_norm
             team.total_moves = 0
             team.rollback_count = 0
             team.last_move_at_ms = None
             team.finished_at_ms = None
-            team.chess_remaining_ms = chess_initial_ms
             room.node_articles[node_id] = start_article
             articles_by_team[team_id] = start_article
 
         room.phase = RoomPhase.RACING
         if room.is_chess:
-            first_mover = secrets.choice([TeamId.A, TeamId.B])
-            room.chess_first_mover = first_mover
-            room.chess_active_turn = first_mover
-            room.chess_turn_number = 1
-            room.chess_turn_started_monotonic = time.monotonic()
-        else:
-            room.chess_first_mover = None
-            room.chess_active_turn = None
-            room.chess_turn_number = 0
-            room.chess_turn_started_monotonic = None
+            chess_rules.begin(room, start_aliases)
         room.touch()
         return articles_by_team
-
-    @staticmethod
-    def other_team_id(team_id: TeamId) -> TeamId:
-        return TeamId.B if team_id == TeamId.A else TeamId.A
-
-    def effective_chess_remaining_ms(self, room: Room, team_id: TeamId) -> int:
-        """Return authoritative remaining chess clock milliseconds for team_id."""
-        team = room.teams[team_id]
-        base_ms = team.chess_remaining_ms or 0
-        if (
-            not room.is_chess
-            or room.phase != RoomPhase.RACING
-            or room.chess_active_turn != team_id
-            or room.chess_turn_started_monotonic is None
-        ):
-            return base_ms
-        ref = (
-            room.chess_clock_paused_at_monotonic
-            if room.chess_clock_paused_at_monotonic is not None
-            else time.monotonic()
-        )
-        spent_ms = max(0, int((ref - room.chess_turn_started_monotonic) * 1000))
-        return max(0, base_ms - spent_ms)
-
-    def _has_any_legal_chess_move(self, room: Room, team_id: TeamId) -> bool:
-        team = room.teams[team_id]
-        if not team.current_node_id or team.current_node_id not in team.nodes:
-            return False
-        current_node = team.nodes[team.current_node_id]
-        if current_node.parent_id is not None:
-            return True
-        article = room.node_articles.get(team.current_node_id)
-        if article is None:
-            return False
-        return any(
-            not room.is_link_blocked_for_team(team_id, raw_target)
-            for raw_target in article.link_map.values()
-        )
-
-    def _finalize_chess_reveal(
-        self,
-        room: Room,
-        *,
-        winner_team_id: TeamId | None,
-        outcome: ChessOutcome,
-        end_reason: str,
-    ) -> None:
-        room.winner_team_id = winner_team_id
-        room.chess_outcome = outcome
-        room.end_reason = end_reason
-        room.chess_move_in_flight = False
-        room.chess_clock_paused_at_monotonic = None
-        room.chess_active_turn = None
-        room.chess_turn_started_monotonic = None
-        room.chess_final_move_team_id = None
-        room.phase = RoomPhase.REVEAL
-        room.node_articles.clear()
-        room.touch()
-
-    def _finalize_chess_flag_loss(self, room: Room, flagged_team_id: TeamId) -> None:
-        flagged = room.teams[flagged_team_id]
-        rival_id = self.other_team_id(flagged_team_id)
-        flagged.chess_remaining_ms = 0
-        on_final = room.chess_final_move_team_id == flagged_team_id
-        reason = (
-            f"{flagged.name} ran out of time on the final move."
-            if on_final
-            else f"{flagged.name} ran out of time."
-        )
-        self._finalize_chess_reveal(
-            room,
-            winner_team_id=rival_id,
-            outcome="win_on_time",
-            end_reason=reason,
-        )
 
     def check_chess_clock(self, room_code: str) -> bool:
         """Finalize a flag loss if the active chess clock has reached 0 ms."""
@@ -912,22 +784,14 @@ class RoomManager:
             or room.chess_active_turn is None
         ):
             return False
-        if self.effective_chess_remaining_ms(room, room.chess_active_turn) <= 0:
-            self._finalize_chess_flag_loss(room, room.chess_active_turn)
-            return True
-        return False
+        return chess_rules.flag_if_expired(room, room.chess_active_turn)
 
-    def _resume_chess_clock_after_pause(self, room: Room, pause_monotonic: float) -> None:
-        if room.chess_turn_started_monotonic is not None:
-            pause_ms = max(0, int((time.monotonic() - pause_monotonic) * 1000))
-            remaining_budget = max(
-                0, self.chess_max_pause_refund_ms_per_turn - room.chess_turn_pause_refunds_ms
-            )
-            refund_ms = min(pause_ms, remaining_budget)
-            room.chess_turn_pause_refunds_ms += refund_ms
-            room.chess_turn_started_monotonic += refund_ms / 1000.0
-        room.chess_move_in_flight = False
-        room.chess_clock_paused_at_monotonic = None
+    def _resume_chess_clock(self, room: Room, pause_monotonic: float) -> None:
+        chess_rules.resume_clock(
+            room,
+            pause_monotonic,
+            max_refund_ms=self._settings.chess_max_pause_refund_ms_per_turn,
+        )
 
     async def _fetch_article_with_chess_pause(
         self,
@@ -935,179 +799,31 @@ class RoomManager:
         title: str,
         *,
         error_message: str,
-    ) -> tuple[ArticleData, float | None]:
-        """Fetch an article, pausing the chess clock with a capped timeout when in chess mode."""
-        pause_monotonic: float | None = None
-        if room.is_chess:
-            pause_monotonic = time.monotonic()
-            room.chess_move_in_flight = True
-            room.chess_clock_paused_at_monotonic = pause_monotonic
+    ) -> tuple[ArticleData, float]:
+        """Fetch an article; in chess the clock is paused and the fetch time is capped.
 
+        Returns the article and the pause point (fetch start) used to charge the mover.
+        """
+        if not room.is_chess:
+            try:
+                return await self._wiki.fetch_article(title), time.monotonic()
+            except WikiClientError as exc:
+                raise RoomError("WIKI_FETCH_FAILED", error_message) from exc
+
+        pause_monotonic = chess_rules.pause_clock(room)
         try:
-            if room.is_chess:
-                article = await asyncio.wait_for(
-                    self._wiki.fetch_article(title),
-                    timeout=self.chess_fetch_timeout_seconds,
-                )
-            else:
-                article = await self._wiki.fetch_article(title)
+            article = await asyncio.wait_for(
+                self._wiki.fetch_article(title),
+                timeout=self._settings.chess_fetch_timeout_seconds,
+            )
         except (TimeoutError, WikiClientError) as exc:
-            if room.is_chess and pause_monotonic is not None:
-                self._resume_chess_clock_after_pause(room, pause_monotonic)
-            raise RoomError(
-                "WIKI_FETCH_FAILED", error_message, clock_resynced=room.is_chess
-            ) from exc
+            self._resume_chess_clock(room, pause_monotonic)
+            raise RoomError("WIKI_FETCH_FAILED", error_message, clock_resynced=True) from exc
         except BaseException:
-            if room.is_chess and pause_monotonic is not None and room.chess_move_in_flight:
-                self._resume_chess_clock_after_pause(room, pause_monotonic)
+            if room.chess_move_in_flight:
+                self._resume_chess_clock(room, pause_monotonic)
             raise
         return article, pause_monotonic
-
-    def _commit_chess_clock_and_increment(
-        self,
-        room: Room,
-        team: TeamState,
-        pause_monotonic: float,
-    ) -> None:
-        base_ms = team.chess_remaining_ms or 0
-        spent_ms = 0
-        if room.chess_turn_started_monotonic is not None:
-            spent_ms = max(0, int((pause_monotonic - room.chess_turn_started_monotonic) * 1000))
-        tc = room.chess_time_control or ChessTimeControl.RAPID_5_5
-        increment_ms = CHESS_TIME_CONTROLS[tc][1]
-        team.chess_remaining_ms = max(0, base_ms - spent_ms) + increment_ms
-        room.chess_move_in_flight = False
-        room.chess_clock_paused_at_monotonic = None
-
-    def _prune_blocked_suggestions(self, room: Room, team_id: TeamId) -> None:
-        team = room.teams[team_id]
-        if not team.suggestions:
-            return
-        team.suggestions = [
-            s
-            for s in team.suggestions
-            if not room.is_link_blocked_for_team(team_id, s.target_title)
-        ]
-
-    def _complete_chess_turn(
-        self,
-        room: Room,
-        mover_id: TeamId,
-        *,
-        reached_target: bool,
-        now_ms: int,
-    ) -> bool:
-        """Advance chess turn or finalize REVEAL per SPEC §6.3. Returns True if mover won."""
-        mover = room.teams[mover_id]
-        first = room.chess_first_mover or TeamId.A
-        second = self.other_team_id(first)
-        target_label = room.target_title or "the target"
-
-        # Case: Final Move by the second mover
-        if room.chess_final_move_team_id == mover_id:
-            if reached_target:
-                mover.finished_at_ms = now_ms
-                move_word = "move" if mover.total_moves == 1 else "moves"
-                self._finalize_chess_reveal(
-                    room,
-                    winner_team_id=None,
-                    outcome="draw",
-                    end_reason=(
-                        f"Both teams reached {target_label} in {mover.total_moves} {move_word}."
-                    ),
-                )
-                return False
-            first_team = room.teams[first]
-            move_word = "move" if first_team.total_moves == 1 else "moves"
-            self._finalize_chess_reveal(
-                room,
-                winner_team_id=first,
-                outcome="win",
-                end_reason=(
-                    f"{first_team.name} reached {target_label} in "
-                    f"{first_team.total_moves} {move_word}."
-                ),
-            )
-            return False
-
-        # Case: First mover reaches Target -> trigger Final Move equalizer for second mover
-        if reached_target and mover_id == first:
-            mover.finished_at_ms = now_ms
-            if not self._has_any_legal_chess_move(room, second):
-                move_word = "move" if mover.total_moves == 1 else "moves"
-                self._finalize_chess_reveal(
-                    room,
-                    winner_team_id=first,
-                    outcome="win",
-                    end_reason=(
-                        f"{mover.name} reached {target_label} in {mover.total_moves} {move_word}."
-                    ),
-                )
-                return True
-            room.chess_final_move_team_id = second
-            room.chess_active_turn = second
-            room.chess_turn_started_monotonic = time.monotonic()
-            room.chess_turn_pause_refunds_ms = 0
-            return False
-
-        # Case: Second mover reaches Target first -> immediate win
-        if reached_target and mover_id == second:
-            mover.finished_at_ms = now_ms
-            move_word = "move" if mover.total_moves == 1 else "moves"
-            self._finalize_chess_reveal(
-                room,
-                winner_team_id=second,
-                outcome="win",
-                end_reason=(
-                    f"{mover.name} reached {target_label} in {mover.total_moves} {move_word}."
-                ),
-            )
-            return True
-
-        # Case: Normal turn handoff
-        next_team_id = self.other_team_id(mover_id)
-        next_team = room.teams[next_team_id]
-        if next_team_id == first:
-            room.chess_turn_number += 1
-
-        if not self._has_any_legal_chess_move(room, next_team_id):
-            self._finalize_chess_reveal(
-                room,
-                winner_team_id=None,
-                outcome="draw",
-                end_reason=f"Stalemate — {next_team.name} has no legal moves.",
-            )
-            return False
-
-        if next_team.total_moves >= self._settings.max_moves_per_team:
-            self._finalize_chess_reveal(
-                room,
-                winner_team_id=None,
-                outcome="draw",
-                end_reason="Move limit reached.",
-            )
-            return False
-
-        room.chess_active_turn = next_team_id
-        room.chess_turn_started_monotonic = time.monotonic()
-        room.chess_turn_pause_refunds_ms = 0
-        return False
-
-    def _reset_chess_state(self, room: Room) -> None:
-        room.chess_first_mover = None
-        room.chess_active_turn = None
-        room.chess_turn_number = 0
-        room.chess_turn_started_monotonic = None
-        room.chess_clock_paused_at_monotonic = None
-        room.chess_turn_pause_refunds_ms = 0
-        room.chess_move_in_flight = False
-        room.chess_final_move_team_id = None
-        room.chess_last_move = None
-        room.chess_outcome = None
-        room.shared_resolved_redirects.clear()
-        for team in room.teams.values():
-            team.chess_remaining_ms = None
-            team.claimed_canonical_titles.clear()
 
     def _can_team_navigate(self, room: Room, team_id: TeamId) -> bool:
         if room.phase == RoomPhase.RACING:
@@ -1127,11 +843,17 @@ class RoomManager:
             raise RoomError("STALE_NODE", "Stale page state; resyncing to current active article.")
         return team
 
-    def _require_chess_turn(self, room: Room, team: TeamState) -> None:
+    @staticmethod
+    def _require_chess_turn(room: Room, team: TeamState) -> None:
         if room.chess_active_turn != team.team_id:
             raise RoomError("NOT_YOUR_TURN", "Wait for the other team to finish their move.")
+
+    def _chess_preflight(self, room: Room, team: TeamState) -> bool:
+        """Enforce turn order before a chess move. Returns True if the mover just flagged."""
+        self._require_chess_turn(room, team)
         if room.chess_move_in_flight:
             raise RoomError("MOVE_IN_PROGRESS", "A move is already loading.")
+        return chess_rules.flag_if_expired(room, team.team_id)
 
     async def navigate(
         self,
@@ -1143,24 +865,10 @@ class RoomManager:
         """Server-authoritative forward navigation via link_id on the current active article."""
         room = self.get_room(room_code)
         team = self._require_active_node(room, player_id, expected_node_id)
-
         if room.is_chess:
-            self._require_chess_turn(room, team)
-            if self.effective_chess_remaining_ms(room, team.team_id) <= 0:
-                current_node = team.nodes[expected_node_id]
-                current_art = room.node_articles.get(expected_node_id)
-                self._finalize_chess_flag_loss(room, team.team_id)
+            if self._chess_preflight(room, team):
                 return NavigationResult(
-                    team_id=team.team_id,
-                    node=current_node,
-                    article=current_art
-                    or ArticleData(
-                        canonical_title=current_node.canonical_title,
-                        display_title=current_node.display_title,
-                        source_url="",
-                        own_html="",
-                    ),
-                    flagged=True,
+                    team_id=team.team_id, node=team.nodes[expected_node_id], flagged=True
                 )
         elif team.total_moves >= self._settings.max_moves_per_team:
             raise RoomError("MOVE_LIMIT", "Maximum move limit reached for this match.")
@@ -1173,220 +881,72 @@ class RoomManager:
         if raw_target is None:
             raise RoomError("INVALID_LINK", "Invalid link selected for the current article.")
 
-        if room.is_chess and room.is_link_blocked_for_team(team.team_id, raw_target):
-            rival = room.teams[self.other_team_id(team.team_id)]
-            msg = (
-                f"That link leads to {raw_target}, claimed by {rival.name}."
-                if room.chess_visibility == ChessVisibility.OPEN
-                else "That link leads to an unavailable page. Pick another move."
+        if chess_rules.is_link_blocked(room, team.team_id, raw_target):
+            raise RoomError(
+                "LINK_BLOCKED", chess_rules.blocked_link_message(room, team.team_id, raw_target)
             )
-            raise RoomError("LINK_BLOCKED", msg)
 
+        # Fetch BEFORE mutating any state so upstream errors leave state untouched
         next_article, pause_monotonic = await self._fetch_article_with_chess_pause(
-            room,
-            raw_target,
-            error_message="Could not load Wikipedia article. Please retry.",
+            room, raw_target, error_message="Could not load Wikipedia article. Please retry."
         )
 
         committed = False
         try:
             team = self._require_active_node(room, player_id, expected_node_id)
-            if room.is_chess and room.chess_active_turn != team.team_id:
-                raise RoomError("NOT_YOUR_TURN", "Wait for the other team to finish their move.")
+            if room.is_chess:
+                self._require_chess_turn(room, team)
 
             raw_target_norm = normalize_wiki_title(raw_target)
-            target_norm = normalize_wiki_title(room.target_title or "")
             next_norm = normalize_wiki_title(next_article.canonical_title)
-            reached_target = next_norm == target_norm
+            reached_target = next_norm == normalize_wiki_title(room.target_title or "")
 
             redirect_added = False
-            if (
-                room.is_chess
-                and raw_target_norm
-                and raw_target_norm != next_norm
-                and raw_target_norm not in room.shared_resolved_redirects
-                and len(room.shared_resolved_redirects) < 2000
-            ):
-                room.shared_resolved_redirects[raw_target_norm] = next_norm
-                redirect_added = True
-
-            # Post-fetch uncached redirect bounce in Chess mode
             if room.is_chess:
-                rival_id = self.other_team_id(team.team_id)
-                rival = room.teams[rival_id]
-                if (
-                    not room.is_start_or_target(next_norm)
-                    and next_norm in rival.claimed_canonical_titles
-                ):
-                    if pause_monotonic is not None:
-                        self._resume_chess_clock_after_pause(room, pause_monotonic)
-                    self._prune_blocked_suggestions(room, team.team_id)
-                    if not self._has_any_legal_chess_move(room, team.team_id):
-                        if room.chess_final_move_team_id == team.team_id:
-                            first_id = room.chess_first_mover or rival_id
-                            first_team = room.teams[first_id]
-                            move_word = "move" if first_team.total_moves == 1 else "moves"
-                            self._finalize_chess_reveal(
-                                room,
-                                winner_team_id=first_id,
-                                outcome="win",
-                                end_reason=(
-                                    f"{first_team.name} reached "
-                                    f"{room.target_title or 'the target'} "
-                                    f"in {first_team.total_moves} {move_word}."
-                                ),
-                            )
-                        else:
-                            self._finalize_chess_reveal(
-                                room,
-                                winner_team_id=None,
-                                outcome="draw",
-                                end_reason=f"Stalemate — {team.name} has no legal moves.",
-                            )
-                    msg = (
-                        f"That link leads to {next_article.display_title}, claimed by {rival.name}."
-                        if room.chess_visibility == ChessVisibility.OPEN
-                        else "That link leads to an unavailable page. Pick another move."
-                    )
-                    raise RoomError("LINK_BLOCKED", msg)
+                redirect_added = chess_rules.record_redirect(room, raw_target_norm, next_norm)
+                if chess_rules.is_claimed_by_rival(room, team.team_id, next_norm):
+                    self._bounce_claimed_redirect(room, team, next_article, pause_monotonic)
 
-            now_ms = room.elapsed_ms()
-            prev_node = team.nodes[expected_node_id]
-            prev_node.status = NodeStatus.ANCESTOR
-            prev_node.left_at_ms = now_ms
-
-            team.node_counter += 1
-            new_node_id = f"{team.team_id.value}_n{team.node_counter}"
-            new_node = TraceNode(
-                node_id=new_node_id,
-                parent_id=expected_node_id,
-                canonical_title=next_article.canonical_title,
-                display_title=next_article.display_title,
-                depth=prev_node.depth + 1,
-                status=NodeStatus.TARGET if reached_target else NodeStatus.ACTIVE,
-                entered_at_ms=now_ms,
-                clicked_link_id=link_id,
-            )
-            team.nodes[new_node_id] = new_node
-            team.current_node_id = new_node_id
-            team.suggestions.clear()
-            team.visited_canonical_titles.add(next_norm)
-            if raw_target_norm and raw_target_norm != next_norm:
-                team.resolved_redirects[raw_target_norm] = next_norm
-            team.total_moves += 1
-            team.last_move_at_ms = now_ms
-            room.node_articles[new_node_id] = next_article
-
-            room.events.append(
-                TraceEvent(
-                    seq=room.next_event_seq(),
-                    timestamp_ms=now_ms,
-                    team_id=team.team_id,
-                    kind="win" if reached_target else "move",
-                    from_node_id=expected_node_id,
-                    to_node_id=new_node_id,
-                    clicked_link_id=link_id,
-                )
+            new_node, now_ms = self._append_forward_node(
+                room,
+                team,
+                expected_node_id=expected_node_id,
+                link_id=link_id,
+                next_article=next_article,
+                raw_target_norm=raw_target_norm,
+                next_norm=next_norm,
+                reached_target=reached_target,
             )
 
-            own_alerts: list[DramaAlert] = []
-            opponent_alerts: list[DramaAlert] = []
-            both_alerts: list[DramaAlert] = []
-            won = False
+            alerts: tuple[list[DramaAlert], list[DramaAlert], list[DramaAlert]] = ([], [], [])
             rival_links_changed = False
-
             if room.is_chess:
-                if pause_monotonic is not None:
-                    self._commit_chess_clock_and_increment(room, team, pause_monotonic)
-                if not room.is_start_or_target(next_norm):
-                    newly_claimed = next_norm not in team.claimed_canonical_titles
-                    if newly_claimed:
-                        team.claimed_canonical_titles.add(next_norm)
-                    if newly_claimed or (
-                        redirect_added and next_norm in team.claimed_canonical_titles
-                    ):
-                        rival_links_changed = True
-                    rival_id = self.other_team_id(team.team_id)
-                    self._prune_blocked_suggestions(room, rival_id)
-                room.chess_last_move = {
-                    "team_id": team.team_id.value,
-                    "kind": "move",
-                    "steps": 0,
-                    "move_number": room.chess_turn_number,
-                    "canonical_title": next_article.canonical_title,
-                    "display_title": next_article.display_title,
-                }
-                won = self._complete_chess_turn(
-                    room, team.team_id, reached_target=reached_target, now_ms=now_ms
+                won, rival_links_changed = chess_rules.apply_move(
+                    room,
+                    team,
+                    next_article=next_article,
+                    next_norm=next_norm,
+                    redirect_added=redirect_added,
+                    reached_target=reached_target,
+                    pause_monotonic=pause_monotonic,
+                    now_ms=now_ms,
+                    max_moves=self._settings.max_moves_per_team,
                 )
             else:
-                if room.mode == GameMode.TWO_TEAM:
-                    opponent_alerts.append(
-                        DramaAlert(
-                            kind="move",
-                            team_id=team.team_id,
-                            message=f"{team.name} moved to a new page.",
-                        )
-                    )
-
-                    other_id = self.other_team_id(team.team_id)
-                    other_team = room.teams[other_id]
-                    start_norm = normalize_wiki_title(room.start_title or "")
-                    if (
-                        not reached_target
-                        and next_norm != start_norm
-                        and next_norm in other_team.visited_canonical_titles
-                        and next_norm not in room.crossed_titles
-                    ):
-                        room.crossed_titles.add(next_norm)
-                        both_alerts.append(
-                            DramaAlert(
-                                kind="paths_crossed",
-                                team_id=team.team_id,
-                                message="Paths crossed! Both teams hit the same page.",
-                            )
-                        )
-
-                    if not reached_target and has_match_point(next_article, room.target_aliases):
-                        opponent_alerts.append(
-                            DramaAlert(
-                                kind="match_point",
-                                team_id=team.team_id,
-                                message=f"Match point — {team.name} is 1 click away!",
-                            )
-                        )
-
-                if reached_target:
-                    team.finished_at_ms = now_ms
-                    if room.mode == GameMode.SOLO:
-                        won = True
-                        room.winner_team_id = team.team_id
-                        room.phase = RoomPhase.REVEAL
-                        room.node_articles.clear()
-                    elif room.winner_team_id is None:
-                        won = True
-                        room.winner_team_id = team.team_id
-                        room.phase = RoomPhase.WINNER_DECLARED
-                    else:
-                        # Runner-up finished during FINISHED_CONTINUE
-                        room.phase = RoomPhase.REVEAL
-                        room.node_articles.clear()
-
+                won, alerts = self._apply_race_move(
+                    room, team, next_article, next_norm, reached_target, now_ms
+                )
             committed = True
         except RoomError as exc:
             # Any error after the fetch follows a clock pause; clients must re-anchor.
             exc.clock_resynced = room.is_chess
             raise
         finally:
-            if (
-                not committed
-                and room.is_chess
-                and pause_monotonic is not None
-                and room.chess_move_in_flight
-            ):
-                self._resume_chess_clock_after_pause(room, pause_monotonic)
+            if not committed and room.chess_move_in_flight:
+                self._resume_chess_clock(room, pause_monotonic)
 
         room.touch()
+        own_alerts, opponent_alerts, both_alerts = alerts
         return NavigationResult(
             team_id=team.team_id,
             node=new_node,
@@ -1399,6 +959,143 @@ class RoomManager:
             rival_links_changed=rival_links_changed,
         )
 
+    def _bounce_claimed_redirect(
+        self,
+        room: Room,
+        team: TeamState,
+        next_article: ArticleData,
+        pause_monotonic: float,
+    ) -> None:
+        """An uncached redirect led to a rival-claimed page: refund the fetch and reject."""
+        self._resume_chess_clock(room, pause_monotonic)
+        chess_rules.prune_blocked_suggestions(room, team.team_id)
+        if not chess_rules.has_any_legal_move(room, team.team_id):
+            chess_rules.resolve_no_legal_moves(room, team.team_id)
+        raise RoomError(
+            "LINK_BLOCKED",
+            chess_rules.blocked_link_message(room, team.team_id, next_article.display_title),
+        )
+
+    @staticmethod
+    def _append_forward_node(
+        room: Room,
+        team: TeamState,
+        *,
+        expected_node_id: str,
+        link_id: str,
+        next_article: ArticleData,
+        raw_target_norm: str,
+        next_norm: str,
+        reached_target: bool,
+    ) -> tuple[TraceNode, int]:
+        """Record a forward hop in the team's trace tree (shared by every game mode)."""
+        now_ms = room.elapsed_ms()
+        prev_node = team.nodes[expected_node_id]
+        prev_node.status = NodeStatus.ANCESTOR
+        prev_node.left_at_ms = now_ms
+
+        team.node_counter += 1
+        new_node_id = f"{team.team_id.value}_n{team.node_counter}"
+        new_node = TraceNode(
+            node_id=new_node_id,
+            parent_id=expected_node_id,
+            canonical_title=next_article.canonical_title,
+            display_title=next_article.display_title,
+            depth=prev_node.depth + 1,
+            status=NodeStatus.TARGET if reached_target else NodeStatus.ACTIVE,
+            entered_at_ms=now_ms,
+            clicked_link_id=link_id,
+        )
+        team.nodes[new_node_id] = new_node
+        team.current_node_id = new_node_id
+        team.suggestions.clear()
+        team.visited_canonical_titles.add(next_norm)
+        if raw_target_norm and raw_target_norm != next_norm:
+            team.resolved_redirects[raw_target_norm] = next_norm
+        team.total_moves += 1
+        team.last_move_at_ms = now_ms
+        room.node_articles[new_node_id] = next_article
+
+        room.events.append(
+            TraceEvent(
+                seq=room.next_event_seq(),
+                timestamp_ms=now_ms,
+                team_id=team.team_id,
+                kind="win" if reached_target else "move",
+                from_node_id=expected_node_id,
+                to_node_id=new_node_id,
+                clicked_link_id=link_id,
+            )
+        )
+        return new_node, now_ms
+
+    @staticmethod
+    def _apply_race_move(
+        room: Room,
+        team: TeamState,
+        next_article: ArticleData,
+        next_norm: str,
+        reached_target: bool,
+        now_ms: int,
+    ) -> tuple[bool, tuple[list[DramaAlert], list[DramaAlert], list[DramaAlert]]]:
+        """Real-time Team Race / Solo: drama alerts and first-to-Target finish handling."""
+        opponent_alerts: list[DramaAlert] = []
+        both_alerts: list[DramaAlert] = []
+        won = False
+
+        if room.mode == GameMode.TWO_TEAM:
+            opponent_alerts.append(
+                DramaAlert(
+                    kind="move",
+                    team_id=team.team_id,
+                    message=f"{team.name} moved to a new page.",
+                )
+            )
+
+            other_team = room.teams[team.team_id.other]
+            start_norm = normalize_wiki_title(room.start_title or "")
+            if (
+                not reached_target
+                and next_norm != start_norm
+                and next_norm in other_team.visited_canonical_titles
+                and next_norm not in room.crossed_titles
+            ):
+                room.crossed_titles.add(next_norm)
+                both_alerts.append(
+                    DramaAlert(
+                        kind="paths_crossed",
+                        team_id=team.team_id,
+                        message="Paths crossed! Both teams hit the same page.",
+                    )
+                )
+
+            if not reached_target and has_match_point(next_article, room.target_aliases):
+                opponent_alerts.append(
+                    DramaAlert(
+                        kind="match_point",
+                        team_id=team.team_id,
+                        message=f"Match point — {team.name} is 1 click away!",
+                    )
+                )
+
+        if reached_target:
+            team.finished_at_ms = now_ms
+            if room.mode == GameMode.SOLO:
+                won = True
+                room.winner_team_id = team.team_id
+                room.phase = RoomPhase.REVEAL
+                room.node_articles.clear()
+            elif room.winner_team_id is None:
+                won = True
+                room.winner_team_id = team.team_id
+                room.phase = RoomPhase.WINNER_DECLARED
+            else:
+                # Runner-up finished during FINISHED_CONTINUE
+                room.phase = RoomPhase.REVEAL
+                room.node_articles.clear()
+
+        return won, ([], opponent_alerts, both_alerts)
+
     async def rollback(
         self,
         room_code: str,
@@ -1409,23 +1106,11 @@ class RoomManager:
         """Roll back 1 step (target_ancestor_id=None) or directly to any strict active ancestor."""
         room = self.get_room(room_code)
         team = self._require_active_node(room, player_id, expected_node_id)
-
         if room.is_chess:
-            self._require_chess_turn(room, team)
-            if self.effective_chess_remaining_ms(room, team.team_id) <= 0:
-                current_node = team.nodes[expected_node_id]
-                current_art = room.node_articles.get(expected_node_id)
-                self._finalize_chess_flag_loss(room, team.team_id)
+            if self._chess_preflight(room, team):
                 return RollbackResult(
                     team_id=team.team_id,
-                    node=current_node,
-                    article=current_art
-                    or ArticleData(
-                        canonical_title=current_node.canonical_title,
-                        display_title=current_node.display_title,
-                        source_url="",
-                        own_html="",
-                    ),
+                    node=team.nodes[expected_node_id],
                     steps_rolled_back=0,
                     flagged=True,
                 )
@@ -1455,7 +1140,8 @@ class RoomManager:
                 "Rollback target must be a strict ancestor on your current active path.",
             )
 
-        pause_monotonic: float | None = time.monotonic() if room.is_chess else None
+        # A cached ancestor needs no fetch: the clock is charged up to this instant.
+        pause_monotonic = time.monotonic()
         ancestor_article = room.node_articles.get(found_ancestor.node_id)
         fetched = ancestor_article is None
         if ancestor_article is None:
@@ -1468,8 +1154,8 @@ class RoomManager:
         committed = False
         try:
             team = self._require_active_node(room, player_id, expected_node_id)
-            if room.is_chess and room.chess_active_turn != team.team_id:
-                raise RoomError("NOT_YOUR_TURN", "Wait for the other team to finish their move.")
+            if room.is_chess:
+                self._require_chess_turn(room, team)
             room.node_articles[found_ancestor.node_id] = ancestor_article
 
             now_ms = room.elapsed_ms()
@@ -1503,48 +1189,25 @@ class RoomManager:
 
             opponent_alerts: list[DramaAlert] = []
             if room.is_chess:
-                if pause_monotonic is not None:
-                    self._commit_chess_clock_and_increment(room, team, pause_monotonic)
-                room.chess_last_move = {
-                    "team_id": team.team_id.value,
-                    "kind": "rollback",
-                    "steps": steps,
-                    "move_number": room.chess_turn_number,
-                    "canonical_title": found_ancestor.canonical_title,
-                    "display_title": found_ancestor.display_title,
-                }
-                self._complete_chess_turn(room, team.team_id, reached_target=False, now_ms=now_ms)
-            elif room.mode == GameMode.TWO_TEAM:
-                step_word = "step" if steps == 1 else "steps"
-                opponent_alerts.append(
-                    DramaAlert(
-                        kind="rollback",
-                        team_id=team.team_id,
-                        message=f"{team.name} went back {steps} {step_word}.",
-                        steps=steps,
-                    )
+                chess_rules.apply_rollback(
+                    room,
+                    team,
+                    found_ancestor,
+                    steps=steps,
+                    pause_monotonic=pause_monotonic,
+                    now_ms=now_ms,
+                    max_moves=self._settings.max_moves_per_team,
                 )
-                if has_match_point(ancestor_article, room.target_aliases):
-                    opponent_alerts.append(
-                        DramaAlert(
-                            kind="match_point",
-                            team_id=team.team_id,
-                            message=f"Match point — {team.name} is 1 click away!",
-                        )
-                    )
+            elif room.mode == GameMode.TWO_TEAM:
+                opponent_alerts = self._race_rollback_alerts(room, team, ancestor_article, steps)
             committed = True
         except RoomError as exc:
             # Only a fetched ancestor paused the clock; cached rollbacks change nothing.
             exc.clock_resynced = room.is_chess and fetched
             raise
         finally:
-            if (
-                not committed
-                and room.is_chess
-                and pause_monotonic is not None
-                and room.chess_move_in_flight
-            ):
-                self._resume_chess_clock_after_pause(room, pause_monotonic)
+            if not committed and room.chess_move_in_flight:
+                self._resume_chess_clock(room, pause_monotonic)
 
         room.touch()
         return RollbackResult(
@@ -1555,6 +1218,29 @@ class RoomManager:
             opponent_alerts=opponent_alerts,
             both_alerts=[],
         )
+
+    @staticmethod
+    def _race_rollback_alerts(
+        room: Room, team: TeamState, ancestor_article: ArticleData, steps: int
+    ) -> list[DramaAlert]:
+        step_word = "step" if steps == 1 else "steps"
+        alerts = [
+            DramaAlert(
+                kind="rollback",
+                team_id=team.team_id,
+                message=f"{team.name} went back {steps} {step_word}.",
+                steps=steps,
+            )
+        ]
+        if has_match_point(ancestor_article, room.target_aliases):
+            alerts.append(
+                DramaAlert(
+                    kind="match_point",
+                    team_id=team.team_id,
+                    message=f"Match point — {team.name} is 1 click away!",
+                )
+            )
+        return alerts
 
     def suggest_link(
         self,
@@ -1586,7 +1272,7 @@ class RoomManager:
         if target_title is None:
             raise RoomError("INVALID_LINK", "Invalid link selected for the current article.")
 
-        if room.is_chess and room.is_link_blocked_for_team(team.team_id, target_title):
+        if chess_rules.is_link_blocked(room, team.team_id, target_title):
             raise RoomError("LINK_BLOCKED", "That link is unavailable.")
 
         target_norm = normalize_wiki_title(target_title)
@@ -1711,7 +1397,7 @@ class RoomManager:
         room.race_started_epoch_ms = None
         room.countdown_ends_monotonic = None
         room.end_reason = None
-        self._reset_chess_state(room)
+        chess_rules.reset(room)
 
         for team in room.teams.values():
             team.draft_pick_title = None
