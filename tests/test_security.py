@@ -63,6 +63,7 @@ def test_versioned_assets_are_immutable_and_pages_revalidate() -> None:
             "session.js",
             "celebration.js",
             "access_gate.js",
+            "chess_clock.js",
         ):
             assert client.get(f"{base}/{module}").status_code == 200
         legacy = client.get("/static/js/app.js")
@@ -939,3 +940,84 @@ def test_monitoring_alerts_dual_env_finops_and_logging_runbook_guardrails() -> N
     assert "notification_channels = var.notification_channels" not in monitoring_tf
 
     assert (repo_root / "docs" / "adr" / "002-public-repo-gcp-hardening.md").is_file()
+
+
+def test_chess_fog_vs_open_privacy_invariants() -> None:
+    """Fog chess hides all rival titles/drafts/notes/links; Open still hides drafts/notes/links."""
+    from wiki_chase.models import ChessTimeControl, ChessVisibility, GameMode, TeamId
+    from wiki_chase.room_manager import RoomManager
+    from wiki_chase.ws_manager import project_room_state
+
+    pages = {
+        "Start": ["SecretBridge", "OtherBridge"],
+        "SecretBridge": ["Target"],
+        "OtherBridge": ["Target"],
+        "Target": ["Start"],
+    }
+    for vis in (ChessVisibility.FOG, ChessVisibility.OPEN):
+        mgr = RoomManager(
+            Settings(countdown_seconds=0, min_outgoing_links=1, min_incoming_links=1),
+            FakeWikiClient(pages=pages),
+        )
+        room = mgr.create_room(
+            mode=GameMode.TWO_TEAM_CHESS,
+            chess_time_control=ChessTimeControl.RAPID_5_5,
+            chess_visibility=vis,
+        )
+        p1 = mgr.join_room(room.room_code, "Alice", "tok-sec-1")
+        p2 = mgr.join_room(room.room_code, "Bob", "tok-sec-2")
+        mgr.assign_teams(room.room_code, p1.player_id)
+        mgr.confirm_teams(
+            room.room_code,
+            p1.player_id,
+            team_a_meeting_url="https://meet.example.com/private-a",
+            team_b_meeting_url="https://meet.example.com/private-b",
+            team_a_notes="TopSecretNoteA",
+            team_b_notes="TopSecretNoteB",
+        )
+        player_by_team = {
+            p1.team_id: p1,
+            p2.team_id: p2,
+        }
+        pa = player_by_team[TeamId.A]
+        pb = player_by_team[TeamId.B]
+        assert pa is not None and pb is not None
+
+        # PAGE_PICK: draft picks, meeting URLs, and notes must NEVER leak in either Fog or Open
+        mgr.set_draft_pick(room.room_code, pa.player_id, "ConfidentialDraftA")
+        pb_pick_proj = json.dumps(project_room_state(room, pb, mgr))
+        assert "ConfidentialDraftA" not in pb_pick_proj
+        assert "private-a" not in pb_pick_proj
+        assert "TopSecretNoteA" not in pb_pick_proj
+
+        # RACING: first mover steps onto SecretBridge
+        import asyncio
+
+        asyncio.run(mgr._prepare_countdown(room, "Start", "Target"))
+        asyncio.run(mgr.start_race(room.room_code))
+        first = room.chess_first_mover
+        assert first is not None
+        second = mgr.other_team_id(first)
+        first_player = player_by_team[first]
+        second_player = player_by_team[second]
+        assert first_player is not None and second_player is not None
+
+        node_id = room.teams[first].current_node_id or ""
+        start_art = room.node_articles[node_id]
+        lid = next(k for k, v in start_art.link_map.items() if v == "SecretBridge")
+        asyncio.run(mgr.navigate(room.room_code, first_player.player_id, node_id, lid))
+
+        sec_proj_dict = project_room_state(room, second_player, mgr)
+        sec_proj_str = json.dumps(sec_proj_dict)
+        # Private team links/notes NEVER leak in either visibility
+        first_note = "TopSecretNoteA" if first == TeamId.A else "TopSecretNoteB"
+        first_url = "private-a" if first == TeamId.A else "private-b"
+        assert first_note not in sec_proj_str
+        assert first_url not in sec_proj_str
+
+        if vis == ChessVisibility.FOG:
+            assert "SecretBridge" not in sec_proj_str
+            assert sec_proj_dict["chess"]["last_move"]["display_title"] is None
+        else:
+            assert "SecretBridge" in sec_proj_str
+            assert sec_proj_dict["chess"]["last_move"]["display_title"] == "SecretBridge"

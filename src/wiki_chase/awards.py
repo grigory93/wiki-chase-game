@@ -1,8 +1,21 @@
-"""Deterministic post-game awards calculator for Wiki Chase V1."""
+"""Deterministic post-game awards calculator for Wiki Chase."""
 
 from __future__ import annotations
 
-from wiki_chase.models import Award, NodeStatus, TeamId, TeamState
+from wiki_chase.models import Award, ChessOutcome, GameMode, NodeStatus, TeamId, TeamState
+
+
+def _format_clock_ms(ms: int) -> str:
+    clamped = max(0, ms)
+    if clamped <= 0:
+        return "0:00"
+    if clamped < 10_000:
+        tenths = max(1, clamped // 100)
+        secs, frac = divmod(tenths, 10)
+        return f"0:0{secs}.{frac}"
+    total_seconds = (clamped + 999) // 1000
+    minutes, seconds = divmod(total_seconds, 60)
+    return f"{minutes}:{seconds:02d}"
 
 
 def longest_dead_end_branch_depth(team: TeamState) -> int:
@@ -34,24 +47,39 @@ def longest_dead_end_branch_depth(team: TeamState) -> int:
 def compute_awards(
     teams: dict[TeamId, TeamState],
     winner_team_id: TeamId | None,
+    *,
+    mode: GameMode = GameMode.TWO_TEAM,
+    chess_outcome: ChessOutcome | None = None,
 ) -> list[Award]:
-    """Compute the 3 deterministic V1 awards: Winner, Biggest Rabbit Hole, and Most Detours."""
+    """Compute the 3 deterministic awards: Winner, Biggest Rabbit Hole, and Most Detours."""
     awards: list[Award] = []
 
-    # 1. Winner
+    # 1. Winner (omitted on draws)
     if winner_team_id is not None and winner_team_id in teams:
         winner = teams[winner_team_id]
-        seconds = (winner.finished_at_ms or 0) / 1000.0
-        hop_word = "hop" if winner.active_hops == 1 else "hops"
+        if mode == GameMode.TWO_TEAM_CHESS:
+            if chess_outcome == "win_on_time":
+                detail = f"{winner.name} won on time."
+            else:
+                move_word = "move" if winner.total_moves == 1 else "moves"
+                clock_str = _format_clock_ms(winner.chess_remaining_ms or 0)
+                detail = (
+                    f"{winner.name} reached the target in {winner.total_moves} {move_word} "
+                    f"({clock_str} left)."
+                )
+        else:
+            seconds = (winner.finished_at_ms or 0) / 1000.0
+            hop_word = "hop" if winner.active_hops == 1 else "hops"
+            detail = (
+                f"{winner.name} reached the target in {seconds:.1f}s "
+                f"({winner.active_hops} {hop_word})."
+            )
         awards.append(
             Award(
                 key="winner",
                 title="Winner",
                 team_ids=[winner_team_id],
-                detail=(
-                    f"{winner.name} reached the target in {seconds:.1f}s "
-                    f"({winner.active_hops} {hop_word})."
-                ),
+                detail=detail,
             )
         )
 
