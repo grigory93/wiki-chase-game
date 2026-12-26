@@ -436,6 +436,11 @@ export class RaceViewController {
   }
 
   _syncArticleLinkInteractivity(linksInteractive) {
+    // Memoized: rewriting every link (~2,000 on mega-articles) on each room_state is wasteful.
+    // Callers reset _lastSyncedLinkMode whenever the article or its link states change.
+    if (this._lastSyncedLinkMode === linksInteractive) {
+      return;
+    }
     this._lastSyncedLinkMode = linksInteractive;
     for (const link of this.ownBodyEl.querySelectorAll("a.wiki-link")) {
       const lid = link.getAttribute("data-link-id");
@@ -647,6 +652,7 @@ export class RaceViewController {
     const linksInteractive =
       (this.isDriver && this.canNavigate) ||
       (!this.isDriver && this.isRaceActive && !this.isSolo);
+    this._lastSyncedLinkMode = null;
     this._syncArticleLinkInteractivity(linksInteractive);
     this.linkNav.updateLinkBadges({
       linkStates: this.currentLinkStates,
