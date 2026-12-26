@@ -61,6 +61,12 @@ Instead of each team racing from the same page to a target, make the teams race 
 - **Idea:** In the Level 1 full-page Treemap overview, hovering or focusing a link tile (or hovering a row in `Page Links`) simultaneously highlights **all sibling instances of that same canonical link across every section** where it appears, turning cross-section duplication into an instant visual signal for article-wide hub concepts.
 - **Also candidate follow-ups:** Bi-directional hover sync between Treemap tiles and `Page Links` rows; optional visual badge for links appearing in 3+ sections.
 - **Why deferred:** Deferred from Treemap V1 (`010-wiki-page-treemap`) to keep the first shipping slice focused on 2-step Spotlight Zoom, `Page Links` parity, and Hover-Intent Concept Peek.
+
+### 12. Target-Link Auto-Highlight / Final-Hop Assist (All Modes)
+- **Idea:** When a team lands on an article that directly links to the `Target` article (i.e. `match_point`), reduce tedious link-hunting by automatically scrolling to and highlighting the target link (or surfacing a jump cue) instead of forcing manual scanning.
+- **Design caution:** Avoid **automatic final-hop clicking**, which would break turn parity in Chess mode (turning 1 move into 2 hops), auto-end matches if `Start` links to `Target`, skip `match_point` drama, and cause confusing accidental wins on piped/redirect links. Even auto-highlighting trades off the endgame "spot the link under pressure" sprint and `Matches` tab payoff, so decide whether it should be a room option or subtle cue.
+- **Why deferred:** Applies across all game modes (Solo, 2-Team Race, Chess) and kept out of Chess Mode V1 (`#21`) to maintain scope discipline.
+
 ---
 
 ## Shipped / Promoted to Specs
